@@ -1,6 +1,6 @@
 # Pseudopotentials for the examples and tutorials
 
-`H.psml`, `C.psml`, `O.psml` and `Si.psml` are unmodified files from the PseudoDojo project: optimised
+`H.psml`, `C.psml`, `O.psml`, `Si.psml`, `Sr.psml` and `V.psml` are unmodified files from the PseudoDojo project: optimised
 norm-conserving Vanderbilt (ONCVPSP) pseudopotentials, scalar-relativistic, PBE, "standard" accuracy, table
 `nc-sr-04_pbe_standard`, in PSML format (downloaded from http://www.pseudo-dojo.org).
 
@@ -13,3 +13,8 @@ norm-conserving Vanderbilt (ONCVPSP) pseudopotentials, scalar-relativistic, PBE,
 
 The full tables (all elements, other functionals, fully relativistic versions for spin-orbit calculations) are
 available from the PseudoDojo web site; choose "psml" as the format.
+
+`Sr.psml` (4s, 4p, 5s: 10 electrons) and `V.psml` (3s, 3p, 3d, 4s: 13 electrons) include the semicore shells; they
+were added for the SrVO3 reference case of the down-folding work (`docs/design/RPA_DOWNFOLDING_PLAN.md`).
+The same table is distributed in ABINIT's `psp8` format; for Si, O, Sr and V the two formats were compared
+(local potentials within 2.2e-7 Ha, same projector energies; `tests/fixtures/abinit_rpa/README.md`).

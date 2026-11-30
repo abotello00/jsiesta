@@ -1,0 +1,56 @@
+{
+  "system": "cubic SrVO3, three t2g Wannier functions on V, static (omega = 0) interaction, eV",
+  "definitions": {
+    "U": "on-site, same orbital: (ii|W|ii)",
+    "U_prime": "on-site, different orbitals: (ii|W|jj), i != j",
+    "J": "on-site exchange: (ij|W|ji), i != j",
+    "V": "nearest neighbour R = (1,0,0), average over orbital pairs of (i0 i0|W|jR jR)"
+  },
+  "references": [
+    {
+      "key": "respack_oncv_qe",
+      "source": "Nakamura et al., Comput. Phys. Commun. 261, 107781 (2021), arXiv:2001.02351, Table 9, column ONCV-QE",
+      "note": "PseudoDojo ONCV PBE pseudopotentials with semicore states for Sr and V (table version not stated), Quantum ESPRESSO + RESPACK, maximally localised Wannier functions; closest published set-up to jsiesta",
+      "conditions": {"a_angstrom": 3.8425, "k_mesh": [8, 8, 8], "n_bands": 50, "ecut_wfc_Ry": 100, "ecut_eps_Ry": 20, "broadening_eV": 0.1},
+      "bare": {"U": 15.73, "U_prime": 14.44, "J": 0.61, "V": 3.60},
+      "cRPA": {"U": 3.50, "U_prime": 2.43, "J": 0.51, "V": 0.65},
+      "RPA": {"U": 1.06, "U_prime": 0.25, "J": 0.39, "V": 0.02}
+    },
+    {
+      "key": "respack_tm_xtapp",
+      "source": "same paper, Table 3, row 8x8x8 (Troullier-Martins, valence configuration, xTAPP)",
+      "conditions": {"a_angstrom": 3.8425, "k_mesh": [8, 8, 8], "n_bands": 50, "ecut_wfc_Ry": 100, "ecut_eps_Ry": 10, "broadening_eV": 0.1},
+      "bare": {"U": 15.22, "U_prime": 13.93, "J": 0.60, "V": 3.60},
+      "cRPA": {"U": 3.50, "U_prime": 2.38, "J": 0.53, "V": 0.71},
+      "RPA": {"U": 1.21, "U_prime": 0.24, "J": 0.47, "V": 0.02},
+      "convergence_cRPA_U": {
+        "k_mesh": {"5": 3.37, "6": 3.38, "7": 3.42, "8": 3.50, "9": 3.47, "10": 3.46},
+        "n_bands": {"30": 3.59, "50": 3.50, "100": 3.47, "150": 3.46, "200": 3.46}
+      },
+      "hopping_eV": {"t1": -0.259, "t2": -0.026, "t3": -0.086, "t4": -0.012, "note": "Table 2; t1 to t4 are defined in Fig. 8 of the paper (not transcribed)"}
+    },
+    {
+      "key": "vasp_wiki",
+      "source": "https://vasp.at/wiki/CRPA_of_SrVO3 (read 2026-11-30), ALGO = CRPA",
+      "note": "PAW, PBE, 4x4x4 k (the page calls this not dense enough), 96 bands, Wannier projections V:dxy;dxz;dyz on bands 21-23; identifying the printed 'u' with U_prime is our reading of the labels",
+      "conditions": {"a_angstrom": 3.84652, "k_mesh": [4, 4, 4], "n_bands": 96},
+      "bare": {"U": 16.3485, "U_prime": 15.0984, "J": 0.5351},
+      "cRPA": {"U": 3.3459, "U_prime": 2.3455, "J": 0.4281}
+    },
+    {
+      "key": "amadon_2014_table_v",
+      "source": "Amadon, Applencourt, Bruneval, Phys. Rev. B 89, 125110 (2014), arXiv:1403.5386, Table V (t2g-t2g model)",
+      "note": "U_diag = average of (ii|W|ii); columns: Vaugier et al. PRB 86, 165105 (FLAPW), Nomura et al. PRB 86, 085117 (PAW), ABINIT (PAW, projected local orbitals, 6x6x6 k)",
+      "bare": {"U": {"vaugier_2012": 16.1, "nomura_2012": 16.0, "abinit": 16.1}},
+      "cRPA": {"U": {"vaugier_2012": 3.2, "nomura_2012": 3.4, "abinit": 3.4}}
+    },
+    {
+      "key": "abinit_tutorial",
+      "source": "ABINIT 10.9.0, doc/tutorial/ucalc_crpa.md, t2g-t2g column of the summary table",
+      "note": "PAW (JTH), a = 7.2605 Bohr, 4x4x4 k, 50 bands, ecuteps 5 Ha; 'U' there is the average over all orbital pairs (ii|W|jj) including i = j, 'U_diag' is our U; the tutorial states U is probably underestimated by 0.1 eV",
+      "bare": {"U": 16.0, "U_average": 15.3, "J": 0.86},
+      "cRPA": {"U": 3.4, "U_average": 2.8, "J": 0.76}
+    }
+  ],
+  "spread": "cRPA U between 3.2 and 3.5 eV, U_prime 2.3 to 2.5 eV, J 0.43 to 0.53 eV (0.76 with ABINIT's projected orbitals) across codes and local-orbital constructions"
+}

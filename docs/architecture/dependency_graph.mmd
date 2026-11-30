@@ -22,6 +22,12 @@ flowchart LR
     core --> core.protocols
     core.types["jax_siesta.core.types"]
     core --> core.types
+    downfold["jax_siesta.downfold"]
+    core --> downfold
+    downfold.planewaves["jax_siesta.downfold.planewaves"]
+    core --> downfold.planewaves
+    downfold.polarisation["jax_siesta.downfold.polarisation"]
+    core --> downfold.polarisation
     grid["jax_siesta.grid"]
     core --> grid
     grid.mesh["jax_siesta.grid.mesh"]

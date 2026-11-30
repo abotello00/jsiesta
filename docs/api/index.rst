@@ -45,6 +45,8 @@ function and class, generated from the source.
      - SCF driver, eigensolver, mixers
    * - :doc:`observables`
      - Final energy, forces, stress, band energies
+   * - :doc:`downfold`
+     - Down-folding to an effective Hamiltonian: plane-wave matrix elements between Bloch states
    * - :doc:`io`
      - FDF input, SIESTA restart files
    * - :doc:`testing`
@@ -73,6 +75,7 @@ Conventions used throughout
    symmetry
    scf
    observables
+   downfold
    io
    testing
    cpp

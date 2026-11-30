@@ -4,7 +4,7 @@
   (`jsiesta_v0.1`, D-001 to D-044) in one commit (D-045). Authorship: `AUTHORS_CONTRIBUTORS.md`.
 - **Current phase:** v0.1 complete: Phases 0–3 of `docs/design/IMPLEMENTATION_PLAN.md`, the review remediation and
   the GPU performance work (D-031 to D-044). Open items are listed under *Open issues*.
-- **Last updated:** 2026-11-24 (D-055 Libxc 7, D-056 hybrid functionals on branch `feature/hybrid-functionals`; D-046 to D-048 fixed costs, D-049 and D-050 basis optimisation, D-051 SIESTA restart files, D-052 projection table and test memory, D-053 user interface and documentation)
+- **Last updated:** 2026-11-30 (D-062, D-063 down-folding plan, references and plane-wave matrix elements; D-055 Libxc 7, D-056 hybrid functionals on branch `feature/hybrid-functionals`; D-046 to D-048 fixed costs, D-049 and D-050 basis optimisation, D-051 SIESTA restart files, D-052 projection table and test memory, D-053 user interface and documentation)
 - **Status rule:** every "validated" entry below names the test that checks it against an *external* reference.
   Self-consistency tests alone do not count. Run `make check` (ruff, mypy, Doxygen + Sphinx -W, KG rebuild, pytest
   with JUnit XML in `reports/`); `make test-refs` makes missing SIESTA references fatal.
@@ -46,6 +46,23 @@
   matrix repeats within the pattern). Screened kernels also use a bound from Gaussian envelopes of the pair densities
   (7 % fewer quartets on the standard pattern, 40 % on the doubled one). Open: half or more of the computed quartets are
   still negligible in hindsight; d shells, larger systems, diamond and PBE0 on an extended pattern.
+
+## RPA down-folding (branch `feature/rpa-downfolding`, D-062)
+
+- Plan and stage table: `docs/design/RPA_DOWNFOLDING_PLAN.md`. Decided: 2D materials and transition-metal oxides,
+  static `U` first, output for TRIQS. Stages 0 (references), 1 (plane-wave matrix elements, D-063) and 2 (static
+  polarisation and dielectric matrix, D-064) done. Next: Stage 3 (target space, `t(R)`), on the user's go-ahead.
+- Stage 2 result (Si against ABINIT, `tests/test_downfold_polarisation.py`): dielectric constant DZP 21.29, with an
+  f shell 21.81, ABINIT 22.08; short-wavelength screening 38 % (DZP) and 19 % (f shell) too weak, 6 % and 2 % with
+  `closure=True` (`StaticResponse.polarisation`; parameter-free, silicon only so far). The q -> 0 limit needs the
+  overlap correction (default).
+- Code: `jax_siesta/downfold/planewaves.py`, `polarisation.py`, `cpp/src/planewave.cpp`, `band_states` in `observables/bands.py`. Production
+  route: Bloch states on the mesh + FFT (Si DZP 5.4 s per q at 6x6x6 k); the sparse `a(Q)` route is the check (47 s).
+- References: ABINIT 10.9.0 (`~/Work/codes/abinit-install/bin/abinit`, no PSML reader: use the PseudoDojo `psp8`
+  twins) Si RPA screening frozen in `tests/fixtures/abinit_rpa` (dielectric constant 22.08 at 4x4x4, 15.32 at 6x6x6
+  Gamma-centred, with local fields); published SrVO3 `t2g` values in `tests/fixtures/crpa_published` (RESPACK with
+  PseudoDojo ONCV: `U` 3.50, `U'` 2.43, `J` 0.51 eV). `Sr.psml`, `V.psml` in `examples/pseudos`.
+- Open: the automatic basis polarises V 3d and Sr 4p instead of V 4s and Sr 5s; SrVO3 needs an explicit `PAO.Basis`.
 
 ## Environment
 

@@ -27,6 +27,8 @@ Matter **14**, 2745 (2002).
      - Forces and stress as derivatives of the energy at fixed density and energy-density matrices
    * - :doc:`../_generated/theory_hybrid_functionals`
      - Hybrid functionals: the exact-exchange matrix, Gaussian fits of the orbitals, the four-centre integrals
+   * - :doc:`../_generated/theory_rpa_downfolding`
+     - Down-folding with the constrained random phase approximation: the model and the plane-wave matrix elements
 
 .. toctree::
    :hidden:
@@ -37,3 +39,4 @@ Matter **14**, 2745 (2002).
    ../_generated/theory_symmetry_and_scf
    ../_generated/theory_variational_forces_stress
    ../_generated/theory_hybrid_functionals
+   ../_generated/theory_rpa_downfolding

@@ -69,6 +69,66 @@ def band_energies(
     SIESTA Mapping:
         The diagonalisation part of ``bands.F``.
     """
+    return _solve_bands(h_sparse, overlap, pattern, kpoints_frac, nspin, k_batch_size, False)[0]
+
+
+def band_states(
+    h_sparse: Any,
+    overlap: Any,
+    pattern: SparsePattern,
+    kpoints_frac: Any,
+    nspin: int,
+    k_batch_size: int = 64,
+) -> tuple[np.ndarray, np.ndarray]:
+    r"""Kohn-Sham eigenvalues and eigenvectors of a sparse Hamiltonian at the given k-points.
+
+    Theory:
+        Same eigenproblem as :func:`band_energies`. The eigenvectors are the coefficients of the Bloch states in
+        the convention of the sparse matrices,
+        :math:`\psi_{n\mathbf{k}}(\mathbf{r}) = \sum_{\mathbf{T}} e^{2\pi i\mathbf{k}\cdot\mathbf{T}}
+        \sum_\nu C_{\nu n}(\mathbf{k})\, \phi_\nu(\mathbf{r} - \boldsymbol{\tau}_\nu - \mathbf{A}\mathbf{T})`
+        (phase of the lattice vector only, none for the position inside the cell), normalised to
+        :math:`C^\dagger S(\mathbf{k}) C = 1`.
+
+    Algorithm:
+        As :func:`band_energies`, keeping the eigenvectors of ``batched_generalized_eigh``.
+
+    Parameters:
+        h_sparse: Hamiltonian ``(n_spin_mat, n_edges)`` in Hartree (e.g. ``SCFState.h_sparse``).
+        overlap: Overlap ``(n_edges,)`` on the same pattern.
+        pattern: ``SparsePattern`` of both matrices.
+        kpoints_frac: k-points ``(n_k, 3)`` in fractional reciprocal coordinates.
+        nspin: Spin mode ``1, 2, 4, 8``.
+        k_batch_size: Number of k-points diagonalised at once.
+
+    Returns:
+        ``(energies, coefficients)``. Energies in Hartree, ``(n_channels, n_k, n_bands)`` as in
+        :func:`band_energies`. Coefficients, complex, ``(n_channels, n_k, n_basis, n_bands)`` with bands as
+        columns; ``n_basis`` is ``n_orb``, or ``2 n_orb`` (up block, then down block) for ``nspin`` 4 and 8.
+
+    Invariants:
+        - :math:`H(\mathbf{k}) C = S(\mathbf{k}) C \varepsilon` and :math:`C^\dagger S(\mathbf{k}) C = 1`.
+        - The phase of each eigenvector, and the basis inside a degenerate subspace, are arbitrary.
+
+    SIESTA Mapping:
+        The eigenvectors of ``diagk`` (``WFS.Write.For.Bands`` output), in SIESTA's phase convention for the
+        lattice vectors.
+    """
+    energies, coeffs = _solve_bands(h_sparse, overlap, pattern, kpoints_frac, nspin, k_batch_size, True)
+    assert coeffs is not None
+    return energies, coeffs
+
+
+def _solve_bands(
+    h_sparse: Any,
+    overlap: Any,
+    pattern: SparsePattern,
+    kpoints_frac: Any,
+    nspin: int,
+    k_batch_size: int,
+    want_vectors: bool,
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Bloch assembly and diagonalisation in batches of k-points; eigenvectors only when asked for."""
     kpts = np.atleast_2d(np.asarray(kpoints_frac, dtype=np.float64))
     n_orb = pattern.n_orb
     src, dst = pattern.src_orb, pattern.dst_unit_orb
@@ -81,11 +141,12 @@ def band_energies(
         return _bloch_assemble(edges.astype(jnp.complex128), src, dst, shifts, k_block, n_orb, plan)
 
     out: list[np.ndarray] = []
+    vecs: list[np.ndarray] = []
     for start in range(0, kpts.shape[0], max(int(k_batch_size), 1)):
         k_block = jnp.asarray(kpts[start : start + max(int(k_batch_size), 1)])
         s_k = _bloch(s_edges, k_block)
         if nspin in (1, 2):
-            evals = [batched_generalized_eigh(_bloch(h_edges[i], k_block), s_k)[0] for i in range(nspin)]
+            solved = [batched_generalized_eigh(_bloch(h_edges[i], k_block), s_k) for i in range(nspin)]
         else:
             h_ud = _bloch(h_edges[2] + 1j * h_edges[3], k_block)
             h_2n = jnp.concatenate(
@@ -99,9 +160,13 @@ def band_energies(
             s_2n = jnp.concatenate(
                 [jnp.concatenate([s_k, z_k], axis=2), jnp.concatenate([z_k, s_k], axis=2)], axis=1
             )
-            evals = [batched_generalized_eigh(h_2n, s_2n)[0]]
-        out.append(np.stack([np.asarray(e, dtype=np.float64) for e in evals], axis=0))
-    return np.concatenate(out, axis=1)
+            solved = [batched_generalized_eigh(h_2n, s_2n)]
+        out.append(np.stack([np.asarray(e, dtype=np.float64) for e, _ in solved], axis=0))
+        if want_vectors:
+            vecs.append(np.stack([np.asarray(c, dtype=np.complex128) for _, c in solved], axis=0))
+    return np.concatenate(out, axis=1), (np.concatenate(vecs, axis=1) if want_vectors else None)
 
 
-__all__ = ["band_energies"]
+
+
+__all__ = ["band_energies", "band_states"]

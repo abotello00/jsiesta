@@ -1444,3 +1444,91 @@
   the extended pattern with symmetry reduction (the option is passed to the symmetry set-up, no test runs it); the effect of
   the bound on the gradient separately from the build; HONPAS with a matching range (it has no such option).
 
+## D-062: RPA down-folding: plan and references (2026-11-30)
+
+- **Why:** The user wants an effective Hamiltonian for a subset of bands (hopping and screened interaction) from
+  jsiesta, for two-dimensional materials and transition-metal oxides, to be read by TRIQS; static interaction
+  first. Before any code, the method has to be fixed and something external has to exist to compare with.
+- **Decision:** Constrained RPA in a plane-wave product basis, with plane-wave matrix elements integrated on the
+  existing mesh and stored as sparse matrices on the pattern; projected localised orbitals; stages and risks in
+  `docs/design/RPA_DOWNFOLDING_PLAN.md`. References: for the full RPA dielectric matrix, ABINIT 10.9.0 on Si,
+  frozen in `tests/fixtures/abinit_rpa` (ABINIT here cannot read PSML; it uses the `psp8` file of the same
+  PseudoDojo table); for the constrained interaction, published SrVO3 `t2g` values in
+  `tests/fixtures/crpa_published/srvo3_t2g.json`, the primary one being the ONCV column of the RESPACK paper
+  because it uses the same pseudopotential family. ABINIT's own cRPA is PAW-based and is kept as a method-level
+  reference that is not run. `Sr.psml` and `V.psml` (PseudoDojo, semicore) added to `examples/pseudos`.
+- **Effect (measured):** PSML against `psp8` for Si, O, Sr, V: local potentials within 2.2e-7 Ha between 0.02 and
+  5 Bohr, projector energies identical to six digits. ABINIT, Si, a = 5.43 Ang, PBE, 20 Ha, 150 bands, 6 Ha for
+  the dielectric matrix: dielectric constant 22.0834 (4x4x4 Gamma-centred) and 15.3241 (6x6x6) with local fields,
+  24.2684 and 16.8974 without; 30 bands change it by 0.07 and 0.04, a 10 Ha dielectric matrix by 0.002. Runs:
+  1.4 and 6.1 minutes on 4 cores of the laptop. jsiesta reads the Sr and V files and sets up SrVO3 (81 orbitals,
+  DZP). `tests/test_downfold_references.py` (2 tests) checks the frozen data for internal consistency.
+- **Not checked:** Nothing of jsiesta is compared with these references yet. No SrVO3 SCF was run. The PseudoDojo
+  table version used in the RESPACK paper is not stated there. The index order (`G`, `G'`) of ABINIT's stored
+  matrix is not established (it matters only through a complex conjugation). The automatic basis for SrVO3
+  polarises V 3d and Sr 4p instead of V 4s and Sr 5s; left as it is. ABINIT's cRPA was not run. The full test
+  suite was not rerun (no library code changed).
+
+## D-063: Plane-wave matrix elements between Bloch states; the mesh route is the production route (2026-11-30)
+
+- **Why:** Stage 1 of `docs/design/RPA_DOWNFOLDING_PLAN.md`: the polarisation needs
+  `M_nm(k,q,G) = <psi_nk| exp(-i(q+G).r) |psi_mk+q>`, and nothing in the code gave eigenvectors at arbitrary k or
+  a mesh integral with a wavevector that is not a reciprocal lattice vector.
+- **Decision:** `band_states` returns eigenvalues and eigenvectors (`band_energies` now calls the same routine).
+  New C++ file `cpp/src/planewave.cpp` with two kernels on the cached grid plan, called through `ctypes`:
+  `jsiesta_bloch_states_on_mesh` (Bloch states on the points of the cell) and `jsiesta_planewave_gather` (sparse
+  matrices `a(Q)` on the pattern; both put the phase of the lattice vector on each periodic image). New package
+  `jax_siesta/downfold` (`PlaneWaveMatrices`, `pair_matrix_elements`, `pair_matrix_elements_from_mesh`,
+  `plane_wave_vectors`, `uniform_kmesh`). The plan assumed the sparse route for production; measured, the route
+  through the states on the mesh and one FFT per pair of states is faster, so it becomes the production route and
+  the sparse route the check. `nspin` 1 and 2 only (one channel at a time); no spinor version.
+- **Effect (measured, laptop i7-10510U, 8 threads):** The two routes agree to 1e-13 or better. `a(0)` against the
+  two-centre overlap: 3.5e-5, 1.0e-5, 6.3e-6 at 16^3, 24^3, 36^3 mesh points (Si SZP). On-site elements of one Si
+  atom against radial integrals `int R^2 j0(Qr) r^2 dr`: within 2e-4 (40^3 points, 7 Ang box). Cost per q-point,
+  Si DZP, 6x6x6 k, 172 plane waves, 100 Ry mesh: 5.4 s (mesh route) against 47.3 s (sparse route: 14.5 s gather,
+  84 ms per plane wave, and 32.8 s for the Bloch sums and contractions). Mesh dependence of the matrix elements
+  against 400 Ry: 1.3e-3 at 100 Ry, 3.3e-4 at 200 Ry. SrVO3 DZP, all pairs of one `(k, q)`: 4.2 s at 150 Ry.
+  Tests: `tests/test_downfold_planewaves.py` (4 tests, 5 s). Full suite: 203 passed, 47 skipped, 1 deselected
+  (1283 s, peak 4734 MiB); a first run failed the two knowledge-graph tests because `planewave.cpp` had no
+  file-level documentation block.
+- **Not checked:** No comparison with another code yet (Stage 2, ABINIT). The Hamiltonian in the tests and timings
+  is the kinetic matrix, not a self-consistent one. The effect of the mesh error on the dielectric matrix. Meshes
+  whose plan has no atom-block representation (very large patterns) are refused. No GPU version; the FFTs are
+  NumPy on one thread. The gather was not optimised (the symmetric pair of images is computed twice).
+
+## D-064: Static RPA polarisation and dielectric matrix; overlap correction at long wavelength; closure term for the missing empty states (2026-11-30)
+
+- **Why:** Stage 2 of `docs/design/RPA_DOWNFOLDING_PLAN.md`, and its decision point: whether the sum over the
+  empty states of an orbital basis gives the screening well enough to build the constrained RPA on it.
+- **Decision:** New module `jax_siesta/downfold/polarisation.py` (NumPy on top of the Stage 1 kernels):
+  `StaticResponse` (states on a uniform k mesh, static `P_GG'(q)` for any `q` with the states at `k+q` from a
+  diagonalisation, time reversal used for the occupied-empty block, `dielectric_constant` at a small finite `q`),
+  `symmetrised_dielectric_matrix`, `inverse_dielectric_matrix`. Two corrections. (1) For plane waves with
+  `|q+G|` below 0.1 of the shortest reciprocal vector the matrix elements are corrected by the mesh error of the
+  overlap, `a_mesh(0) - S`, carried at the centre of each orbital pair; on by default. (2) `closure=True` adds the
+  screening of the transitions outside the basis as one effective transition per plane wave: weight from
+  completeness, energy from the f-sum rule (kinetic part only), no fitted parameter; skipped where the missing
+  weight is below 1e-8, the moment is not positive, the basis carries more than 90 % of the sum rule, or
+  `q+G -> 0`. An earlier version with one fitted energy was rejected (too sensitive to the value). Proposed for
+  the next stages: closure on for `U`, and a basis with one more angular-momentum shell as the recommended setting.
+- **Effect (measured, laptop i7-10510U; Si, a = 5.43 Ang, PBE, 100 Ry mesh, 181 plane waves at 6 Ha, ABINIT
+  fixture of D-062):** The index order of ABINIT's stored matrix is `(G, G')` (off-diagonal error 0.014 against
+  about 0.08 transposed). Dielectric constant with / without local fields at 4x4x4 k (ABINIT 22.08 / 24.27): SZ
+  13.62 / 14.95, DZ 13.89 / 15.23, SZP 19.76 / 21.89, DZP 21.29 / 23.50, TZP 21.44 / 23.66, TZ2P 21.33 / 23.52,
+  QZ2P 21.32 / 23.52, DZP with an extra d and an f shell (50 orbitals) 21.81 / 24.00; DZP at 250 Ry 21.30 / 23.51.
+  At 6x6x6 (ABINIT 15.32 / 16.90): DZP 14.80 / 16.40, with f shell 15.14 / 16.72. Limit: 21.2927 at `|q|` = 1e-3
+  and 21.2945 at 1e-4 with the overlap correction, 25.2 at 1e-4 without. `eps^-1` at the five q-points of the
+  fixture, largest error of the head and of `1 - eps^-1_GG` beyond the head: DZP 4.6 % and 38 %; TZ2P 2.8 % and
+  29 %; f shell 0.9 % and 19 %. With the closure term: DZP 2.6 % and 6.0 % (6x6x6: 2.7 % and 6.1 %), SZP 2.6 % and
+  6.9 %, TZ2P 2.5 % and 3.7 %, f shell 0.8 % and 2.0 % (6x6x6: 0.8 % and 2.1 %); largest off-diagonal error DZP
+  0.0139 -> 0.0077. Lowest conduction bands against ABINIT: DZP up to 1.86 eV too high, f shell 0.13 eV. Identities:
+  `P` Hermitian to 1e-17, negative, the same with and without the use of time reversal (6e-17). Cost, plain plus
+  closure, five q-points and the limit: DZP 4x4x4 99 s, f shell 4x4x4 215 s, DZP 6x6x6 672 s, f shell 6x6x6 1514 s.
+  Tests: `tests/test_downfold_polarisation.py` (4 tests, 21 s, peak 987 MiB). Full suite: 207 passed, 47 skipped,
+  1 deselected (1235 s, peak 4701 MiB).
+- **Not checked:** Anything but silicon: no metal, no 3d or semicore states, no second spin channel (the code
+  takes one channel). The closure term with the constrained polarisation, and the size of the non-local
+  commutator it neglects. The long-orbital f basis is slightly worse with closure (3.0 %) than the short one;
+  not understood. The limit uses one direction `(1,2,3)`, enough for a cubic crystal only. The finite-field check
+  of the plan (Section 5) was not done. No frequency dependence. Not optimised: the polarisation is a Python loop
+  over k-points with NumPy FFTs, and `q` is not reduced by symmetry.

@@ -1,0 +1,101 @@
+# Down-folding with the Constrained Random Phase Approximation
+
+## TheoryNode: theory.downfold_effective_model
+For a chosen set of bands (the target space) the aim is a lattice model with hopping integrals $t_{ij}(\mathbf R)$
+between localised orbitals $w_{i\mathbf R}$ of those bands and an interaction $U_{ijkl}(\mathbf R)$ screened by every
+electronic transition that is not inside the target space (constrained random phase approximation, Aryasetiawan
+*et al.*, Phys. Rev. B 70, 195104 (2004)). With the independent-particle polarisation $P = P_t + P_r$ split into the
+transitions inside the target space and the rest, and the bare interaction $v$,
+
+$$W_r = (1 - v P_r)^{-1} v, \qquad U_{ijkl}(\mathbf R) = \langle w_{i\mathbf 0} w_{j\mathbf 0} | W_r | w_{k\mathbf R} w_{l\mathbf R} \rangle .$$
+
+With $P$ in place of $P_r$ this is the fully screened interaction of the random phase approximation, and
+$1 - vP$ is its dielectric matrix. The static $P$ and the dielectric matrix exist so far; the stages are listed in
+`docs/design/RPA_DOWNFOLDING_PLAN.md`.
+
+## TheoryNode: theory.plane_wave_matrix_elements
+In a plane-wave product basis, with cell volume $V$, spin degeneracy $g_s$, occupations $f$ and energies
+$\varepsilon$,
+
+$$P_{\mathbf G\mathbf G'}(\mathbf q, \omega) = \frac{g_s}{N_k V} \sum_{\mathbf k n m} \frac{(f_{n\mathbf k} - f_{m\mathbf k+\mathbf q})\, M_{nm}(\mathbf k,\mathbf q,\mathbf G)^*\, M_{nm}(\mathbf k,\mathbf q,\mathbf G')}{\omega + \varepsilon_{n\mathbf k} - \varepsilon_{m\mathbf k+\mathbf q} + i\eta}, \qquad M_{nm}(\mathbf k,\mathbf q,\mathbf G) = \langle \psi_{n\mathbf k} | e^{-i(\mathbf q+\mathbf G)\cdot\mathbf r} | \psi_{m\mathbf k+\mathbf q} \rangle ,$$
+
+where the integral runs over one cell. The Bloch states are those of the sparse matrices,
+$\psi_{n\mathbf k}(\mathbf r) = \sum_{\mathbf T} e^{i\mathbf k\cdot\mathbf T} \sum_\nu C_{\nu n}(\mathbf k)\, \phi_\nu(\mathbf r - \boldsymbol\tau_\nu - \mathbf T)$
+(`band_states`), with the phase of the lattice vector only. Inserting them,
+
+$$M_{nm}(\mathbf k,\mathbf q,\mathbf G) = C_n(\mathbf k)^\dagger\, A(\mathbf k+\mathbf q;\, \mathbf q+\mathbf G)\, C_m(\mathbf k+\mathbf q), \qquad A_{\mu\nu}(\mathbf k';\mathbf Q) = \sum_{\mathbf R} e^{i\mathbf k'\cdot\mathbf R}\, a_{\mu,\nu\mathbf R}(\mathbf Q), \qquad a_{\mu,\nu\mathbf R}(\mathbf Q) = \int \phi_\mu(\mathbf r)\, e^{-i\mathbf Q\cdot\mathbf r}\, \phi_\nu(\mathbf r - \mathbf R)\, d\mathbf r .$$
+
+The matrix $a(\mathbf Q)$ lives on the sparse pattern of the overlap, and $a(0) = S$. Because the orbitals are real,
+$a_{\nu,\mu(-\mathbf R)}(\mathbf Q) = e^{i\mathbf Q\cdot\mathbf R}\, a_{\mu,\nu\mathbf R}(\mathbf Q)$, which gives
+$M_{nm}(\mathbf k,\mathbf q,\mathbf G)^* = M_{mn}(\mathbf k+\mathbf q,-\mathbf q,-\mathbf G)$. Since the basis at
+$\mathbf k+\mathbf q$ is not complete, $\sum_m |M_{nm}|^2 \le 1$: the part of $e^{i\mathbf Q\cdot\mathbf r}\psi_{n\mathbf k}$
+outside the basis is missing from the sum over states, which is the basis-set error of the screening.
+
+## TheoryNode: theory.plane_wave_mesh_quadrature
+Both quantities are integrated on the real-space mesh of the self-consistent calculation, with points
+$\mathbf r_p$ in the home cell and volume $\Delta V$ per point. The mesh stores, for every point, the periodic
+images of the atoms whose orbitals reach it. An image with lattice vector $\mathbf T$ holds
+$\phi(\mathbf r_p - \boldsymbol\tau - \mathbf T)$, the value of the home-cell orbital at $\mathbf r_p - \mathbf T$.
+For $\mathbf q \ne 0$ the plane wave is not periodic, so every image carries the phase of its lattice vector:
+
+$$a_{\mu,\nu\mathbf R}(\mathbf q+\mathbf G) \approx \Delta V \sum_p e^{-i(\mathbf q+\mathbf G)\cdot\mathbf r_p} \sum_{\mathbf T} e^{i\mathbf q\cdot\mathbf T}\, \phi_\mu(\mathbf r_p - \boldsymbol\tau_\mu - \mathbf T)\, \phi_\nu(\mathbf r_p - \boldsymbol\tau_\nu - \mathbf T - \mathbf R), \qquad \psi_{n\mathbf k}(\mathbf r_p) = \sum_{\mathbf T} e^{i\mathbf k\cdot\mathbf T} \sum_\nu C_{\nu n}\, \phi_\nu(\mathbf r_p - \boldsymbol\tau_\nu - \mathbf T) .$$
+
+The second expression gives the matrix elements directly: $\psi^*_{n\mathbf k}\psi_{m\mathbf k+\mathbf q}\, e^{-i\mathbf q\cdot\mathbf r}$
+is periodic, and its discrete Fourier transform is $M_{nm}(\mathbf k,\mathbf q,\mathbf G)/\Delta V$ for all
+$\mathbf G$ at once. The two routes are the same quadrature (they agree to rounding, which tests the phases), and
+the second is the faster one: for silicon with 26 orbitals, 172 plane waves and a 6x6x6 mesh of k-points, 5.4 s
+per $\mathbf q$ against 47 s on a laptop. The quadrature error decreases slowly with the mesh cut-off (largest
+change of a matrix element against a 400 Ry mesh: $1.3\times10^{-3}$ at 100 Ry, $3\times10^{-4}$ at 200 Ry), as for
+the other mesh integrals of the method.
+
+## TheoryNode: theory.static_polarisation_dielectric_matrix
+At zero frequency the polarisation is real in the sense of a Hermitian, negative semi-definite matrix,
+
+$$P_{\mathbf G\mathbf G'}(\mathbf q) = \frac{g_s}{N_k V} \sum_{\mathbf k n m} \frac{f_{n\mathbf k} - f_{m\mathbf k+\mathbf q}}{\varepsilon_{n\mathbf k} - \varepsilon_{m\mathbf k+\mathbf q}}\, M_{nm}(\mathbf k,\mathbf q,\mathbf G)^*\, M_{nm}(\mathbf k,\mathbf q,\mathbf G') .$$
+
+All bands of the basis enter, and the states at $\mathbf k+\mathbf q$ come from diagonalising the Hamiltonian
+there, so $\mathbf q$ does not have to belong to the mesh. For a pair of equal energies the ratio is the derivative
+of the occupation function. With time-reversal symmetry the pairs (occupied, empty) and (empty, occupied) give the
+same contribution, so only one of them is computed. The symmetrised dielectric matrix and the macroscopic
+dielectric constant are
+
+$$\tilde\varepsilon_{\mathbf G\mathbf G'}(\mathbf q) = \delta_{\mathbf G\mathbf G'} - \frac{4\pi}{|\mathbf q+\mathbf G|\,|\mathbf q+\mathbf G'|}\, P_{\mathbf G\mathbf G'}(\mathbf q), \qquad \varepsilon_M = \lim_{\mathbf q\to 0} \frac{1}{[\tilde\varepsilon^{-1}(\mathbf q)]_{\mathbf 0\mathbf 0}} ,$$
+
+and $1/\tilde\varepsilon_{\mathbf 0\mathbf 0}$ in place of the inverse gives the value without local fields. The
+matrix $\tilde\varepsilon^{-1}$ is what ABINIT stores in its screening file, with the index order
+$(\mathbf G, \mathbf G')$ of this formula.
+
+## TheoryNode: theory.long_wavelength_overlap_correction
+For $\mathbf q \to 0$ the head of $P$ must vanish as $|\mathbf q|^2$, because
+$M_{nm}(\mathbf k,\mathbf q,\mathbf 0) \to \langle\psi_{n\mathbf k}|\psi_{m\mathbf k}\rangle = 0$ for $n \ne m$. The
+limit is taken at a small finite $\mathbf q$ (default $10^{-3}$ in units of the reciprocal vectors), which avoids the
+velocity operator and its commutator with the non-local pseudopotential. The states are orthogonal with the
+two-centre overlap $S$, but the mesh integral uses the mesh overlap $a^{\rm mesh}(0) \ne S$ (difference
+$10^{-5}$ at usual cut-offs), which leaves a constant in $M$ and a $1/|\mathbf q|^2$ divergence in the dielectric
+constant. For the plane waves with $|\mathbf q+\mathbf G|$ below a tenth of the shortest reciprocal vector the
+matrix element is therefore corrected with the mesh error of the overlap, carried at the centre $\mathbf c_e$ of
+each orbital pair $e = (\mu, \nu\mathbf R)$:
+
+$$M_{nm} \leftarrow M_{nm} - C_n(\mathbf k)^\dagger \Big[ \sum_{\mathbf R} e^{i(\mathbf k+\mathbf q)\cdot\mathbf R}\, \big(a^{\rm mesh}_{\mu,\nu\mathbf R}(0) - S_{\mu,\nu\mathbf R}\big)\, e^{-i(\mathbf q+\mathbf G)\cdot\mathbf c_e} \Big] C_m(\mathbf k+\mathbf q) .$$
+
+For silicon the dielectric constant then changes by $2\times10^{-3}$ between $|\mathbf q| = 10^{-3}$ and $10^{-4}$;
+without the correction it goes from 21.3 to 25.2.
+
+## TheoryNode: theory.polarisation_closure_correction
+The sum over empty states stops at the bands of the orbital basis. For an occupied state $v$ the weight missing
+from the sum is known exactly from the completeness of the full Hilbert space, and the f-sum rule gives the first
+energy moment of the missing transitions (with $\mathbf Q = \mathbf q+\mathbf G$, in Hartree atomic units, the
+commutator of the non-local pseudopotential neglected):
+
+$$D^v_{\mathbf G\mathbf G'} = \langle v | e^{i\mathbf Q\cdot\mathbf r} e^{-i\mathbf Q'\cdot\mathbf r} | v \rangle - \sum_{m \in \text{basis}} M_{vm}(\mathbf G)^* M_{vm}(\mathbf G'), \qquad \Delta^v_{\mathbf G} = \frac{1}{D^v_{\mathbf G\mathbf G}} \Big[ \tfrac12 |\mathbf Q|^2 + \mathbf Q\cdot\langle v|\mathbf p|v\rangle - \sum_{m \in \text{basis}} (\varepsilon_m - \varepsilon_v)\, |M_{vm}(\mathbf G)|^2 \Big] .$$
+
+The missing transitions are replaced by one effective transition per plane wave at the energy $\Delta$, which adds
+
+$$\delta P_{\mathbf G\mathbf G'}(\mathbf q) = -\frac{2 g_s}{N_k V} \sum_{\mathbf k v} f_{v\mathbf k}\, \frac{D^v_{\mathbf G\mathbf G'}}{\sqrt{\Delta^v_{\mathbf G}\, \Delta^v_{\mathbf G'}}}$$
+
+to the polarisation. Nothing is fitted. The term is left out where it is a ratio of two small numbers: for a missing
+weight below $10^{-8}$, a non-positive moment, a plane wave for which the basis already carries more than 90 % of
+the sum rule, and the head at $\mathbf q \to 0$. Measured for silicon against ABINIT (4x4x4 mesh of k-points,
+largest error of the screening $1 - \tilde\varepsilon^{-1}_{\mathbf G\mathbf G}$ over the plane waves beyond the
+head, five wave vectors): DZP 38 % without and 6 % with the term; a basis with an f shell 19 % and 2 %. It is an
+estimate of the missing screening, not a converged sum, and has been tested on silicon only.

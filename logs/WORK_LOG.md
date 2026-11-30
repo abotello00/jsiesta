@@ -447,3 +447,54 @@
   for better screening is a factor two to three.
 - Scripts and logs of the measurements: `reports/honpas_compare/` (`ext.py`, `ext_hse*.log`, `ext_dist.log`, `bench*.py`).
 
+
+### 2026-11-27 — RPA down-folding: plan (Claude Code)
+- Branch `feature/rpa-downfolding` created from the commit of `main`; the uncommitted hybrid-functional work is in
+  the same working tree. Plan written, no code: `docs/design/RPA_DOWNFOLDING_PLAN.md` (constrained RPA in a
+  plane-wave product basis through the mesh, plane-wave matrix elements as sparse matrices on the pattern,
+  projected localised orbitals, stages 0 to 8).
+- Found while planning: the grid plan stores the lattice shift of every image, so a gather with a phase per image
+  is possible; `band_energies` returns no eigenvectors; ABINIT 10.9 is installed (reference for the RPA dielectric
+  matrix), no cRPA reference code is.
+- Decided by the user: 2D materials and transition-metal oxides; ABINIT and published SrVO3 values as references;
+  TRIQS reads the model; static `U` first. The hybrid work was committed and pushed first and this branch moved on
+  top of it. Nothing measured.
+
+### 2026-11-30 — RPA down-folding, stage 0: references (Claude Code)
+- D-062. ABINIT Si screening runs (4x4x4, 6x6x6) frozen in `tests/fixtures/abinit_rpa` with inputs, extraction
+  script and README; published SrVO3 `t2g` interaction parameters with sources in `tests/fixtures/crpa_published`;
+  `Sr.psml`, `V.psml` in `examples/pseudos`; `tests/test_downfold_references.py`.
+- Found: this ABINIT build has no PSML reader (the `psp8` twin is used and was compared with the PSML file);
+  ABINIT's cRPA rests on PAW local orbitals; the RESPACK paper has a column computed with PseudoDojo ONCV
+  pseudopotentials, which is the closest published reference; the SCR NetCDF file stores the reciprocal vectors
+  only for the first q-point; `U' = U - 2J` holds only to about 0.2 eV in the published Wannier values.
+- Open: the choice of the shell to polarise in the automatic basis for Sr and V. Hand runs: `reports/abinit_ref/`,
+  `reports/downfold/srvo3/` (input only).
+- Next: Stage 1 (eigenvectors on the full mesh, gather with a phase per image, plane-wave matrix elements).
+
+### 2026-11-30 — RPA down-folding, stage 1: plane-wave matrix elements (Claude Code)
+- D-063. `band_states`; `cpp/src/planewave.cpp` (two kernels on the grid plan); package `jax_siesta/downfold`;
+  `tests/test_downfold_planewaves.py`; API and theory pages (`docs/api/downfold.rst`, `docs/theory/rpa_downfolding.md`).
+- Found: both routes worked at the first run and agree to rounding, which checks the image phases. The plan's
+  assumption about which route is cheaper was wrong: the states on the mesh with FFTs are 9 times faster on Si than
+  the sparse matrices, whose cost is in the gather (one pass over all image pairs per plane wave) and in the Bloch
+  sums of 172 sparse matrices per k-point. The mesh error of the matrix elements decreases slowly with the cut-off.
+- Scripts: `reports/downfold/try1.py`, `bench1.py`, `meshconv.py`.
+- Next: Stage 2 (polarisation, long wavelength limit, dielectric matrix; Si against the ABINIT fixture as a basis
+  series). Needs a self-consistent Si Hamiltonian with the ABINIT settings (a = 5.43 Ang, PBE, Gamma-centred mesh).
+
+### 2026-11-30 — RPA down-folding, stage 2: polarisation and dielectric matrix (Claude Code)
+- D-064. `jax_siesta/downfold/polarisation.py` (`StaticResponse`, dielectric-matrix functions),
+  `tests/test_downfold_polarisation.py`, theory nodes for the static polarisation, the overlap correction and the
+  closure term, plan updated (Section 4.4, risk 1 with the measured table, stage table).
+- Found: (1) the plain mesh matrix elements make the dielectric constant diverge as q -> 0, because two states
+  orthogonal with the two-centre overlap are not orthogonal on the mesh; subtracting the mesh error of the overlap
+  cures it. (2) More zetas do not improve the screening, higher angular momentum does; the long-wavelength error is
+  1 to 4 %, but the short-wavelength screening is 19 to 38 % too weak. (3) A closure term from completeness and the
+  f-sum rule brings that to 2 to 6 % without a fitted parameter; a version with a fitted energy was dropped, and the
+  term had to be guarded where it is a ratio of small numbers (head at q -> 0). (4) ABINIT stores the inverse
+  dielectric matrix in the order (G, G').
+- Scripts and data: `reports/downfold/si_scf.py`, `eps1.py` to `eps4.py`, `closure.py`, `closure2.py`, logs
+  `eps4_k4.log`, `eps4_k6.log`, basis blocks `spd2.basis`, `spdf.basis`, `spdf_long.basis`.
+- Open: the closure term is tested on silicon only; the user decides whether to go on to Stage 3 with it.
+- Next: Stage 3 (target space for separated bands, projected orbitals, `t(R)`).

@@ -1,0 +1,52 @@
+# Silicon, PBE, PseudoDojo nc-sr-04 standard (psp8 twin of examples/pseudos/Si.psml).
+# RPA screening at zero frequency: macroscopic dielectric constant and inverse dielectric matrix.
+ndtset 6
+# 1: ground state
+nband1 8
+tolvrs1 1.0e-12
+# 2: all bands needed below
+iscf2 -2
+getden2 1
+nband2 170
+nbdbuf2 20
+tolwfr2 1.0d-14
+# 3 to 5: screening, convergence with the number of bands
+optdriver3 3
+getwfk3 2
+nband3 30
+ecuteps3 6.0
+optdriver4 3
+getwfk4 2
+nband4 60
+ecuteps4 6.0
+optdriver5 3
+getwfk5 2
+nband5 150
+ecuteps5 6.0
+# 6: larger dielectric matrix
+optdriver6 3
+getwfk6 2
+nband6 150
+ecuteps6 10.0
+
+ecutwfn 20.0
+inclvkb 2
+acell 3*5.43 angstrom
+rprim 0.0 0.5 0.5
+      0.5 0.0 0.5
+      0.5 0.5 0.0
+ntypat 1
+znucl 14
+natom 2
+typat 1 1
+xred 0.0 0.0 0.0
+     0.25 0.25 0.25
+ngkpt 4 4 4
+nshiftk 1
+shiftk 0.0 0.0 0.0
+istwfk *1
+ecut 20.0
+nstep 50
+diemac 12.0
+pp_dirpath "../psp"
+pseudos "Si.psp8"
