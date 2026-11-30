@@ -28,6 +28,8 @@ flowchart LR
     core --> downfold.planewaves
     downfold.polarisation["jax_siesta.downfold.polarisation"]
     core --> downfold.polarisation
+    downfold.target["jax_siesta.downfold.target"]
+    core --> downfold.target
     grid["jax_siesta.grid"]
     core --> grid
     grid.mesh["jax_siesta.grid.mesh"]

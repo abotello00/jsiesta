@@ -1532,3 +1532,36 @@
   not understood. The limit uses one direction `(1,2,3)`, enough for a cubic crystal only. The finite-field check
   of the plan (Section 5) was not done. No frequency dependence. Not optimised: the polarisation is a Python loop
   over k-points with NumPy FFTs, and `q` is not reduced by symmetry.
+
+## D-065: Target space of separated bands: projected localised orbitals and hopping integrals (2026-11-30)
+
+- **Why:** Stage 3 of `docs/design/RPA_DOWNFOLDING_PLAN.md`: the one-body part of the model and the orbitals in
+  which the screened interaction will be expressed.
+- **Decision:** New module `jax_siesta/downfold/target.py` (NumPy): `project_target_space` (projection of trial
+  orbitals on a fixed set of bands, symmetric orthonormalisation by a singular value decomposition, refused when a
+  singular value falls below 1e-3), `TargetSpace` (`hamiltonian_k`, `hopping`, `interpolate`, `occupations`,
+  `orbitals_on_mesh`, `centres_and_spreads`), `wigner_seitz_vectors` (shortest lattice vectors of the supercell of
+  the k-mesh with degeneracies, as in Wannier90's `hr.dat`), `bands_in_window` (refuses a window that other bands
+  cross), `orbital_index`. A trial orbital is a basis orbital or a list of `(orbital, lattice shift, coefficient)`
+  terms, so bond orbitals over two atoms are possible. Choosing the lattice-vector image by the distance between
+  the orbital centres instead of `|R|` was tried for the interpolation and dropped (not better for Si).
+- **Effect (measured, laptop i7-10510U):** Si valence bands, four sp3 bond orbitals, DZP: model bands equal the
+  target bands at the mesh points to 1e-15 Ha; `t(R)` real to 6e-17 and Hermitian under `R -> -R` to 1e-17;
+  occupations 2 per orbital; singular values 1.22 to 2.29; error of the model bands at the half-shifted mesh 0.27,
+  0.11, 0.05 eV for 4, 6, 8 divisions; spread 6.9 (4x4x4) and 7.7 Bohr^2 (6x6x6), four equal values; mesh norm
+  1 - 2e-6. Cubic SrVO3 (a = 3.8425 Ang, PBE, automatic DZP basis with 81 orbitals, 300 Ry, 6x6x6 k, 300 K; SCF
+  149 s): `t2g` bands 20 to 22, -0.92 to 1.61 eV around the Fermi level, separated by index from the bands below
+  (1.54 eV) and above (0.37 eV) although the `eg` bands start at 1.34 eV; trial orbitals V 3d xy, yz, xz (first
+  zeta), singular values 0.82 to 1.00. Hoppings of the xy orbital: (1,0,0) -0.270 eV, (0,0,1) -0.023 eV, (1,1,0)
+  -0.080 eV, (1,1,1) -0.006 eV, (2,0,0) +0.003 eV; published `t1`, `t2`, `t3` (RESPACK paper, Table 2, fixture of
+  D-062) -0.259, -0.026, -0.086 eV. On-site energy 0.652 eV above the Fermi level, occupation 1/3 per orbital
+  (one electron), spread 1.86 Ang^2, centres on V to 2e-6 Bohr, error at the half-shifted mesh 8.7 meV. Projection
+  and analysis of SrVO3: 7 s diagonalisation, 43 s for the orbitals on the mesh. Tests:
+  `tests/test_downfold_target.py` (5 tests, 14 s). Full suite: 212 passed, 47 skipped, 1 deselected
+  (1097 s, peak 4776 MiB).
+- **Not checked:** The published hoppings are for maximally localised orbitals and another pseudopotential, and
+  the assignment of `t1` to `t3` to lattice vectors follows the usual convention (the figure of the paper is not
+  transcribed), so the 4 to 12 % differences are not attributed. The SrVO3 comparison is a hand run
+  (`reports/downfold/srvo3_scf.py`, `srvo3_t2g.py`), not a test. Entangled bands (Stage 5), `nspin` 2, spinors.
+  No maximal localisation. Spreads are not converged with the k-mesh for Si. The automatic SrVO3 basis still
+  lacks V 4s and Sr 5s polarisation choices (risk 8).

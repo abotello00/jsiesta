@@ -10,7 +10,7 @@ transitions inside the target space and the rest, and the bare interaction $v$,
 $$W_r = (1 - v P_r)^{-1} v, \qquad U_{ijkl}(\mathbf R) = \langle w_{i\mathbf 0} w_{j\mathbf 0} | W_r | w_{k\mathbf R} w_{l\mathbf R} \rangle .$$
 
 With $P$ in place of $P_r$ this is the fully screened interaction of the random phase approximation, and
-$1 - vP$ is its dielectric matrix. The static $P$ and the dielectric matrix exist so far; the stages are listed in
+$1 - vP$ is its dielectric matrix. The static $P$, the dielectric matrix and the one-body part $t$ for separated bands exist so far; the stages are listed in
 `docs/design/RPA_DOWNFOLDING_PLAN.md`.
 
 ## TheoryNode: theory.plane_wave_matrix_elements
@@ -99,3 +99,26 @@ the sum rule, and the head at $\mathbf q \to 0$. Measured for silicon against AB
 largest error of the screening $1 - \tilde\varepsilon^{-1}_{\mathbf G\mathbf G}$ over the plane waves beyond the
 head, five wave vectors): DZP 38 % without and 6 % with the term; a basis with an f shell 19 % and 2 %. It is an
 estimate of the missing screening, not a converged sum, and has been tested on silicon only.
+
+## TheoryNode: theory.projected_localised_orbitals
+For $N_w$ bands separated from all others and $N_w$ trial orbitals $g_j$ (linear combinations of basis orbitals,
+with Bloch sums $g_{j\mathbf k}$), the projections onto the target bands and their symmetric orthonormalisation are
+
+$$A_{nj}(\mathbf k) = \langle \psi_{n\mathbf k} | g_{j\mathbf k} \rangle = \big[ C(\mathbf k)^\dagger S(\mathbf k)\, g(\mathbf k) \big]_{nj}, \qquad T(\mathbf k) = A\,(A^\dagger A)^{-1/2} .$$
+
+$T$ is unitary and depends only on the projector onto the target bands, not on the phases of the eigenvectors, so
+the rotated states $\tilde\psi_{j\mathbf k} = \sum_n \psi_{n\mathbf k} T_{nj}(\mathbf k)$ are smooth in $\mathbf k$
+as long as the singular values of $A$ stay away from zero. They define the localised orbitals and the one-body part
+of the model:
+
+$$w_{j\mathbf R}(\mathbf r) = \frac{1}{N_k} \sum_{\mathbf k} e^{-i\mathbf k\cdot\mathbf R}\, \tilde\psi_{j\mathbf k}(\mathbf r), \qquad t_{ij}(\mathbf R) = \langle w_{i\mathbf 0} | H | w_{j\mathbf R} \rangle = \frac{1}{N_k} \sum_{\mathbf k} e^{-i\mathbf k\cdot\mathbf R}\, \big[ T^\dagger \varepsilon\, T \big]_{ij}(\mathbf k), \qquad n_{ij} = \frac{g_s}{N_k} \sum_{\mathbf k} \big[ T^\dagger f\, T \big]_{ij}(\mathbf k) .$$
+
+A mesh of $N_1 N_2 N_3$ k-points resolves lattice vectors modulo the corresponding supercell; the representative
+inside the Wigner-Seitz cell of the supercell is used, with weight one over the number of equivalent
+representatives on its surface. The sum $\sum_{\mathbf R} e^{i\mathbf k\cdot\mathbf R} t(\mathbf R)$ then gives the
+target bands exactly at the mesh points and interpolates between them, with an error set by the decay of
+$t(\mathbf R)$. These are the projected Wannier functions used as the starting point of Wannier90 and as projectors
+in DFT+DMFT; they are not maximally localised. The orbital on the real-space mesh of the supercell follows from
+$\tilde\psi_{j\mathbf k}(\mathbf r + \mathbf T) = e^{i\mathbf k\cdot\mathbf T}\tilde\psi_{j\mathbf k}(\mathbf r)$ by
+one discrete Fourier transform over the k-mesh; the centre and the quadratic spread
+$\langle r^2\rangle - \langle\mathbf r\rangle^2$ are integrated there with the nearest image of each point.

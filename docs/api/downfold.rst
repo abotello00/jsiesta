@@ -24,4 +24,11 @@ and the first energy moment that are missing in the basis. Silicon against ABINI
 constant is 3.6 % low and the screening at short wavelength up to 38 % low; with the closure term the latter is
 within 6 %, and within 2 % for a basis with an f shell.
 
+``project_target_space`` takes a set of bands that is separated from the others and as many trial orbitals (basis
+orbitals found with ``orbital_index``, or linear combinations of them on several atoms) and returns a
+``TargetSpace``: the bands rotated to localised orbitals. Its methods give the hopping integrals ``t(R)`` on the
+lattice vectors of ``wigner_seitz_vectors``, the bands of the model at any k-point, the occupation matrix, and the
+orbitals on the real-space mesh with their centres and spreads. The orbitals are projected ones, not maximally
+localised. ``bands_in_window`` selects the bands by energy and refuses a window that other bands cross.
+
 .. include:: ../_generated/api/downfold.inc

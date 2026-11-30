@@ -498,3 +498,16 @@
   `eps4_k4.log`, `eps4_k6.log`, basis blocks `spd2.basis`, `spdf.basis`, `spdf_long.basis`.
 - Open: the closure term is tested on silicon only; the user decides whether to go on to Stage 3 with it.
 - Next: Stage 3 (target space for separated bands, projected orbitals, `t(R)`).
+
+### 2026-11-30 — RPA down-folding, stage 3: target space and hopping integrals (Claude Code)
+- Stages 0 to 2 committed (`7e415f2`, full suite 207 passed, 47 skipped). D-065: `jax_siesta/downfold/target.py`,
+  `tests/test_downfold_target.py`, theory node `theory.projected_localised_orbitals`, API page, plan.
+- Found: the projection worked at the first run. Si valence bond orbitals have slowly decaying hoppings (model
+  bands 0.27 eV off between mesh points at 4x4x4, 0.05 eV at 8x8x8); SrVO3 `t2g` is well localised (9 meV at
+  6x6x6) and its hoppings are within 4 to 12 % of the published ones. The SrVO3 `t2g` bands overlap the `eg`
+  bands in energy but not by index, so they are selected by index, not by window. The minimum image for the
+  spread must be taken in Cartesian distance (rounding fractional coordinates is wrong for the FCC supercell).
+- First SrVO3 SCF of the project: converged, 149 s on the laptop (81 orbitals, 48^3 mesh), saved as
+  `reports/downfold/srvo3_DZP.pkl`.
+- Next: Stage 4 (constrained polarisation, `W_r`, `U_ijkl(R)`, bare interaction, singularity; SrVO3 `t2g` against
+  the published `U`). Needs the decision on the basis for SrVO3 (risk 8) and Snellius for the 8x8x8 run.

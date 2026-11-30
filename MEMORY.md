@@ -51,12 +51,16 @@
 
 - Plan and stage table: `docs/design/RPA_DOWNFOLDING_PLAN.md`. Decided: 2D materials and transition-metal oxides,
   static `U` first, output for TRIQS. Stages 0 (references), 1 (plane-wave matrix elements, D-063) and 2 (static
-  polarisation and dielectric matrix, D-064) done. Next: Stage 3 (target space, `t(R)`), on the user's go-ahead.
+  polarisation and dielectric matrix, D-064) and 3 (target space, `t(R)`, D-065) done; 0 to 2 committed (`7e415f2`).
+  Next: Stage 4 (cRPA `U` for SrVO3 `t2g`), on the user's go-ahead.
+- Stage 3 result (`tests/test_downfold_target.py`; SrVO3 by hand, `reports/downfold/srvo3_t2g.py`): SrVO3 `t2g`
+  hoppings -0.270, -0.023, -0.080 eV (published -0.259, -0.026, -0.086), bands 20 to 22 of the automatic DZP basis,
+  selected by index (they overlap `eg` in energy).
 - Stage 2 result (Si against ABINIT, `tests/test_downfold_polarisation.py`): dielectric constant DZP 21.29, with an
   f shell 21.81, ABINIT 22.08; short-wavelength screening 38 % (DZP) and 19 % (f shell) too weak, 6 % and 2 % with
   `closure=True` (`StaticResponse.polarisation`; parameter-free, silicon only so far). The q -> 0 limit needs the
   overlap correction (default).
-- Code: `jax_siesta/downfold/planewaves.py`, `polarisation.py`, `cpp/src/planewave.cpp`, `band_states` in `observables/bands.py`. Production
+- Code: `jax_siesta/downfold/planewaves.py`, `polarisation.py`, `target.py`, `cpp/src/planewave.cpp`, `band_states` in `observables/bands.py`. Production
   route: Bloch states on the mesh + FFT (Si DZP 5.4 s per q at 6x6x6 k); the sparse `a(Q)` route is the check (47 s).
 - References: ABINIT 10.9.0 (`~/Work/codes/abinit-install/bin/abinit`, no PSML reader: use the PseudoDojo `psp8`
   twins) Si RPA screening frozen in `tests/fixtures/abinit_rpa` (dielectric constant 22.08 at 4x4x4, 15.32 at 6x6x6

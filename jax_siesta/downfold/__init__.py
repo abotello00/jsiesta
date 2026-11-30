@@ -31,14 +31,26 @@ from jax_siesta.downfold.planewaves import (
     plane_wave_vectors,
     uniform_kmesh,
 )
+from jax_siesta.downfold.target import (
+    TargetSpace,
+    bands_in_window,
+    orbital_index,
+    project_target_space,
+    wigner_seitz_vectors,
+)
 
 __all__ = [
     "PlaneWaveMatrices",
     "StaticResponse",
+    "TargetSpace",
+    "bands_in_window",
     "inverse_dielectric_matrix",
+    "orbital_index",
     "pair_matrix_elements",
     "pair_matrix_elements_from_mesh",
     "plane_wave_vectors",
+    "project_target_space",
     "symmetrised_dielectric_matrix",
     "uniform_kmesh",
+    "wigner_seitz_vectors",
 ]

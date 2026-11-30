@@ -121,6 +121,10 @@ the basis*. Whether the basis is complete enough for the screening is the main r
   (Loewdin) orthonormalisation. These are the "projected" Wannier functions used as the starting point of
   Wannier90 and as projectors in DFT+DMFT; they are not maximally localised. Their spread and the decay of
   `t(R)` are reported.
+  Measured (D-065): SrVO3 `t2g` from V 3d trial orbitals, 6x6x6 k: hoppings -0.270, -0.023, -0.080 eV against the
+  published -0.259, -0.026, -0.086 (maximally localised, another pseudopotential); spread 1.86 Ang^2; bands between
+  the mesh points within 9 meV. Si valence bands with bond orbitals decay slowly: 0.27, 0.11, 0.05 eV at 4, 6, 8
+  divisions.
 - Stage 5 (entangled bands): two published variants are implemented and compared, because they are known to give
   different `U`: (a) disentanglement (Miyake, Aryasetiawan, Imada, Phys. Rev. B 80, 155134 (2009)): the target
   space is a projected subspace inside an outer energy window, the Hamiltonian is made block diagonal between it
@@ -269,7 +273,7 @@ External references:
 | 0 | Reference set-up: ABINIT Si screening runs; ABINIT cRPA requirements; published SrVO3 values; Sr and V PSML files | `tests/test_downfold_references.py` | done (D-062) |
 | 1 | Eigenvectors at any k (`band_states`); Bloch states on the mesh and `M_nm(k,q,G)` by FFT; sparse `a(Q)` with image phases as the second route | `tests/test_downfold_planewaves.py`; Section 4.9 measured | done (D-063) |
 | 2 | Full RPA: static `P`, long wavelength limit with overlap correction, dielectric matrix, macroscopic dielectric constant, closure term for the missing empty states | `tests/test_downfold_polarisation.py`; ABINIT, basis series for Si (risk 1) | done (D-064) |
-| 3 | Target space for separated bands: projection, `t(R)`, occupations | bands reproduced; spreads | open |
+| 3 | Target space for separated bands: projection on trial orbitals, `t(R)` on the Wigner-Seitz set, occupations, orbitals on the mesh with centres and spreads | `tests/test_downfold_target.py`; SrVO3 `t2g` hoppings against published values | done (D-065) |
 | 4 | cRPA: `P_r`, `W_r`, `U_ijkl(R)`, bare `v`, singularity treatment, q convergence | bare limit; SrVO3 `t2g` against ABINIT and published values | open |
 | 5 | Entangled bands: disentanglement and weighted method | separated-band limit recovered; literature case | open |
 | 6 | Two-dimensional materials: truncated Coulomb kernel, q convergence, long-range `U(R)` | vacuum-height independence; published layer | open |
