@@ -24,6 +24,17 @@ from jax_siesta.downfold.polarisation import (
     inverse_dielectric_matrix,
     symmetrised_dielectric_matrix,
 )
+from jax_siesta.downfold.interaction import (
+    PairDensities,
+    ScreeningMatrix,
+    coulomb_integrals,
+    kanamori_parameters,
+    map_screening_matrix,
+    pair_densities,
+    reduce_wavevectors,
+    screening_matrix,
+    singular_term_weight,
+)
 from jax_siesta.downfold.planewaves import (
     PlaneWaveMatrices,
     pair_matrix_elements,
@@ -40,16 +51,25 @@ from jax_siesta.downfold.target import (
 )
 
 __all__ = [
+    "PairDensities",
     "PlaneWaveMatrices",
+    "ScreeningMatrix",
     "StaticResponse",
     "TargetSpace",
     "bands_in_window",
+    "coulomb_integrals",
     "inverse_dielectric_matrix",
+    "kanamori_parameters",
+    "map_screening_matrix",
     "orbital_index",
+    "pair_densities",
     "pair_matrix_elements",
     "pair_matrix_elements_from_mesh",
     "plane_wave_vectors",
     "project_target_space",
+    "reduce_wavevectors",
+    "screening_matrix",
+    "singular_term_weight",
     "symmetrised_dielectric_matrix",
     "uniform_kmesh",
     "wigner_seitz_vectors",

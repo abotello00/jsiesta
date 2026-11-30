@@ -10,7 +10,7 @@ transitions inside the target space and the rest, and the bare interaction $v$,
 $$W_r = (1 - v P_r)^{-1} v, \qquad U_{ijkl}(\mathbf R) = \langle w_{i\mathbf 0} w_{j\mathbf 0} | W_r | w_{k\mathbf R} w_{l\mathbf R} \rangle .$$
 
 With $P$ in place of $P_r$ this is the fully screened interaction of the random phase approximation, and
-$1 - vP$ is its dielectric matrix. The static $P$, the dielectric matrix and the one-body part $t$ for separated bands exist so far; the stages are listed in
+$1 - vP$ is its dielectric matrix. The static $P$, the dielectric matrix, the one-body part $t$ and the static interaction $U$ for separated bands exist so far; the stages are listed in
 `docs/design/RPA_DOWNFOLDING_PLAN.md`.
 
 ## TheoryNode: theory.plane_wave_matrix_elements
@@ -122,3 +122,37 @@ in DFT+DMFT; they are not maximally localised. The orbital on the real-space mes
 $\tilde\psi_{j\mathbf k}(\mathbf r + \mathbf T) = e^{i\mathbf k\cdot\mathbf T}\tilde\psi_{j\mathbf k}(\mathbf r)$ by
 one discrete Fourier transform over the k-mesh; the centre and the quadratic spread
 $\langle r^2\rangle - \langle\mathbf r\rangle^2$ are integrated there with the nearest image of each point.
+
+## TheoryNode: theory.constrained_rpa_interaction
+With the pair densities $\rho_{ij}(\mathbf r) = w_{i\mathbf 0}(\mathbf r)^* w_{j\mathbf 0}(\mathbf r)$ of the localised
+orbitals and their Fourier coefficients
+$\rho_{ij}(\mathbf Q) = \int \rho_{ij}(\mathbf r)\, e^{-i\mathbf Q\cdot\mathbf r}\, d\mathbf r$, the Coulomb integrals in
+charge-density order are
+
+$$(ij|W|kl)(\mathbf R) = \int\!\!\int w_{i\mathbf 0}(\mathbf r)^* w_{j\mathbf 0}(\mathbf r)\, W(\mathbf r,\mathbf r')\, w_{k\mathbf R}(\mathbf r')^* w_{l\mathbf R}(\mathbf r')\, d\mathbf r\, d\mathbf r' = \frac{1}{N_q V} \sum_{\mathbf q} e^{i\mathbf q\cdot\mathbf R} \sum_{\mathbf G\mathbf G'} \rho_{ij}(\mathbf q+\mathbf G)\, W_{\mathbf G\mathbf G'}(\mathbf q)\, \rho_{lk}(\mathbf q+\mathbf G')^*, \qquad W_{\mathbf G\mathbf G'}(\mathbf q) = \frac{4\pi\, \tilde\varepsilon^{-1}_{\mathbf G\mathbf G'}(\mathbf q)}{|\mathbf q+\mathbf G|\,|\mathbf q+\mathbf G'|} ,$$
+
+with the matrices in the index convention of the polarisation above. The bare interaction has
+$\tilde\varepsilon^{-1} = 1$; the interaction $U$ of the model uses the dielectric matrix of the constrained
+polarisation $P_r$, the sum over all transitions except those between two target bands. The usual on-site
+parameters are $U = (ii|ii)$, $U' = (ii|jj)$ and $J = (ij|ji)$. The localised orbital is periodic in the supercell of
+the k-mesh, so one Fourier transform of $w_i^* w_j$ on the real-space mesh of that supercell gives
+$\rho_{ij}(\mathbf q+\mathbf G)$ for every wavevector of the mesh. The bare part is summed up to a high cut-off and
+the screening part $\tilde\varepsilon^{-1} - 1$ in the smaller product basis of the dielectric matrix.
+
+The term $\mathbf q+\mathbf G = 0$ is an integrable singularity. It is replaced by the difference between the integral
+and the mesh sum of an auxiliary function with the same singularity (Gygi and Baldereschi, Phys. Rev. B 34, 4405
+(1986)):
+
+$$\frac{1}{N_q V}\, \frac{4\pi}{Q^2}\Big|_{\mathbf Q = 0} \;\to\; 4\pi D, \qquad D = \frac{1}{(2\pi)^3} \int \frac{e^{-\alpha Q^2}}{Q^2}\, d\mathbf Q - \frac{1}{N_q V} \Big[ \sum_{\mathbf Q \ne 0} \frac{e^{-\alpha Q^2}}{Q^2} - \alpha \Big] ,$$
+
+multiplied by $\tilde\varepsilon^{-1}_{\mathbf 0\mathbf 0}(\mathbf q \to 0)$ for the screened interaction, which is
+taken at a small finite wavevector; the wings of the matrix at $\mathbf q = 0$, odd in the direction of $\mathbf q$,
+are left out. For a Gaussian charge in a cubic cell of 6 Bohr the sum with this term is within $3.6\times10^{-3}$ and
+$4.5\times10^{-4}$ Ha of the exact self-interaction for 2 and 4 divisions (without it, 0.23 and 0.12 Ha away).
+
+A space-group operation $\{\mathbf W|\mathbf t\}$ relates the matrices at $\mathbf Q' = \mathbf W^{-T}\mathbf Q$
+(fractional reciprocal coordinates) to those at $\mathbf Q$, and time reversal those at $-\mathbf Q$:
+
+$$X(\mathbf Q'_1, \mathbf Q'_2) = e^{2\pi i\mathbf Q'_1\cdot\mathbf t}\, X(\mathbf Q_1, \mathbf Q_2)\, e^{-2\pi i\mathbf Q'_2\cdot\mathbf t}, \qquad X(-\mathbf Q_1, -\mathbf Q_2) = X(\mathbf Q_1, \mathbf Q_2)^* ,$$
+
+so the dielectric matrix is computed only for the wavevectors that are not related by symmetry.

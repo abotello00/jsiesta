@@ -148,6 +148,7 @@ class StaticResponse:
         time_reversal: bool = True,
         closure: bool = False,
         closure_max_exhaustion: float = 0.9,
+        exclude_bands: Any | None = None,
     ) -> np.ndarray:
         r"""Static polarisation matrix :math:`P_{\mathbf{G}\mathbf{G}'}(\mathbf{q})`.
 
@@ -174,6 +175,8 @@ class StaticResponse:
                 ``_closure_term``); it needs ``time_reversal``.
             closure_max_exhaustion: The correction of a state and plane wave is skipped when the states of the
                 basis already carry more than this fraction of the f-sum rule.
+            exclude_bands: Band indices of a target space. Transitions between two of these bands are left out,
+                which gives the constrained polarisation :math:`P_r = P - P_t` of a set of separated bands.
 
         Returns:
             Complex Hermitian matrix ``(n_g, n_g)`` in atomic units (Hartree\ :sup:`-1` Bohr\ :sup:`-3`).
@@ -200,16 +203,23 @@ class StaticResponse:
         else:
             raise ValueError(f"correct_overlap must be 'head', 'all' or 'none', not {correct_overlap!r}")
 
+        excluded: np.ndarray | None = None
+        if exclude_bands is not None:
+            excluded = np.zeros(self.energies.shape[1], dtype=bool)
+            excluded[np.asarray(list(exclude_bands), dtype=np.int64)] = True
         if closure and not time_reversal:
             raise ValueError("the closure correction assumes time-reversal symmetry")
         small = qg_norm < 0.1 * np.linalg.norm(self.recip, axis=0).min()
         p = np.zeros((g.shape[0], g.shape[0]), dtype=np.complex128)
         for ik, k in enumerate(self.kpoints):
+            shared: tuple[np.ndarray, np.ndarray] | None = None
             if closure:
-                p += self._closure_term(
+                term, m_all, rows_all = self._closure_term(
                     k, q, g, self.energies[ik], self.occupations[ik], self.coefficients[ik], e_kq_all[ik],
                     c_kq_all[ik], fix, small, closure_max_exhaustion,
                 )
+                p += term
+                shared = (m_all, rows_all)  # matrix elements of the occupied states with every state at k + q
             blocks = [(self.energies[ik], self.occupations[ik], self.coefficients[ik], e_kq_all[ik], f_kq_all[ik], c_kq_all[ik], False)]
             if not time_reversal:
                 blocks.append(blocks[0][:6] + (True,))
@@ -228,14 +238,19 @@ class StaticResponse:
                     weight = weight * np.where(both_partial, 1.0, 2.0)
                 elif reverse:
                     weight = np.where(both_partial, 0.0, weight)  # counted in the forward block
+                if excluded is not None:
+                    weight = np.where(excluded[rows][:, None] & excluded[cols][None, :], 0.0, weight)
                 if not np.any(weight):
                     continue
-                psi_k = pw.states_on_mesh(k, c_k[:, rows])
-                psi_q = pw.states_on_mesh(k + q, c_q[:, cols])
-                m = pair_matrix_elements_from_mesh(psi_k, psi_q, q, g, pw.mesh_shape, pw.dvol)
-                if fix.size:
-                    err = self._overlap_correction(q, g[fix], k + q)
-                    m[fix] -= np.einsum("an,gab,bm->gnm", np.conj(c_k[:, rows]), err, c_q[:, cols])
+                if shared is not None and np.array_equal(shared[1], rows):
+                    m = shared[0][:, :, cols]
+                else:
+                    psi_k = pw.states_on_mesh(k, c_k[:, rows])
+                    psi_q = pw.states_on_mesh(k + q, c_q[:, cols])
+                    m = pair_matrix_elements_from_mesh(psi_k, psi_q, q, g, pw.mesh_shape, pw.dvol)
+                    if fix.size:
+                        err = self._overlap_correction(q, g[fix], k + q)
+                        m[fix] -= np.einsum("an,gab,bm->gnm", np.conj(c_k[:, rows]), err, c_q[:, cols])
                 flat = m.reshape(g.shape[0], -1)
                 p += (np.conj(flat) * weight.reshape(1, -1)) @ flat.T
         return p * (self.spin_degeneracy / (len(self.kpoints) * self.volume))
@@ -253,7 +268,7 @@ class StaticResponse:
         fix: np.ndarray,
         small: np.ndarray,
         max_exhaustion: float,
-    ) -> np.ndarray:
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         r"""Completeness correction of one k-point for the states that the orbital basis does not contain.
 
         The sum over states runs over the bands of the basis only. For an occupied state :math:`v` and plane waves
@@ -274,7 +289,7 @@ class StaticResponse:
         rows = np.flatnonzero(f_k > _OCC_TOL)
         out = np.zeros((g.shape[0], g.shape[0]), dtype=np.complex128)
         if rows.size == 0:
-            return out
+            return out, np.zeros((g.shape[0], 0, c_q.shape[1]), dtype=np.complex128), rows
         psi_v = pw.states_on_mesh(k, c_k[:, rows])
         m = pair_matrix_elements_from_mesh(psi_v, pw.states_on_mesh(k + q, c_q), q, g, n, pw.dvol)
         if fix.size:
@@ -297,7 +312,7 @@ class StaticResponse:
             ok = (moment > 0.0) & (weight > 1e-8) & (total - moment < max_exhaustion * total) & ~small
             inv_root = np.where(ok, np.sqrt(np.maximum(weight, 0.0) / np.where(ok, moment, 1.0)), 0.0)
             out -= 2.0 * f_k[v] * deficit * (inv_root[:, None] * inv_root[None, :])
-        return out
+        return out, m, rows
 
     def _weights(self, de: np.ndarray, df: np.ndarray, e_mid: np.ndarray) -> np.ndarray:
         """``(f_n - f_m)/(e_n - e_m)``, with the derivative of the occupation where the energies coincide."""

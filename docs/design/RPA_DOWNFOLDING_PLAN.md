@@ -109,6 +109,10 @@ the basis*. Whether the basis is complete enough for the screening is the main r
   term; not planned in the first stages, and refused with a message.
 - The `1/q^2` singularity in the Brillouin-zone sum for `U`: an auxiliary-function treatment (Gygi and
   Baldereschi) for the `G = G' = 0` term. Convergence with the q mesh is measured, not assumed.
+  Measured (D-066): bare self-energy of a Gaussian charge 3.6e-3 off at 2 divisions and 4.5e-4 at 4; SrVO3 `t2g`
+  cRPA `U` 3.447 (4x4x4, 5 Ha), 3.564 (6x6x6, 10 Ha), 3.525 eV (8x8x8, 10 Ha), nearest-neighbour `V` 0.724, 0.767,
+  0.762 eV. The screened `Q = 0` term uses `eps^-1_00` at a small `q` along one direction and drops the wings,
+  which is correct for cubic cells only; the directional average is open.
 - Two-dimensional materials (Stage 6): Coulomb kernel truncated along the direction normal to the layer,
   `v_G(q) = (4 pi / |q+G|^2) [1 - exp(-|q_par + G_par| L/2) cos(G_z L/2)]` for a cell of height `L` (Ismail-Beigi,
   Phys. Rev. B 73, 233103 (2006)). The screening then depends strongly on `q` near zero, so the q-mesh convergence
@@ -184,6 +188,11 @@ are occupied-empty this is about 0.8 s per k-point at 150 Ry, that is of the ord
 6x6x6 mesh and of an hour for the whole polarisation if the q-points are reduced by symmetry (estimate from these
 numbers, not a run). The FFTs are NumPy on one thread; moving them to JAX (and to the GPU) is the first thing to
 do when SrVO3 is run.
+
+Measured in Stage 4 (D-066), SrVO3, 81 orbitals, constrained polarisation with closure term, FFT through
+`scipy.fft` with threads, wavevectors reduced by symmetry: laptop, 4x4x4, 5 Ha (203 plane waves), 10 irreducible
+wavevectors, about 4 minutes each on 8 threads; Snellius genoa, 10 Ha (587 plane waves), 6x6x6, 20 wavevectors,
+2450 s each on one thread; 8x8x8, 35 wavevectors, 3 h for the set with 18 processes. No JAX or GPU version yet.
 
 ## 5. Validation
 
@@ -265,6 +274,10 @@ External references:
 8. **Basis for SrVO3** (found in Stage 0): the automatic DZP basis has 81 orbitals and polarises V 3d (an `f`
    shell) and Sr 4p (a `4d` shell) instead of V 4s and Sr 5s. The empty Sr `d` and V `p` states take part in the
    screening, so Stage 4 needs an explicit `PAO.Basis` and a look at how the generator chooses the shell to polarise.
+   **Measured in Stage 4 (D-066):** an explicit basis with these shells (92 orbitals) lowers the total energy by
+   2.56 eV and the cRPA `U` by 0.12 eV (3.328 against 3.447 eV at 4x4x4, 5 Ha); the automatic basis at 8x8x8 gives
+   `U` 3.525 eV and the explicit basis 3.382 eV against the published 3.50 (`U'` 2.526 and 2.394 against 2.43, `V`
+   0.762 and 0.695 against 0.65). The generator's choice of the shell to polarise is not changed.
 
 ## 7. Stages
 
@@ -274,7 +287,7 @@ External references:
 | 1 | Eigenvectors at any k (`band_states`); Bloch states on the mesh and `M_nm(k,q,G)` by FFT; sparse `a(Q)` with image phases as the second route | `tests/test_downfold_planewaves.py`; Section 4.9 measured | done (D-063) |
 | 2 | Full RPA: static `P`, long wavelength limit with overlap correction, dielectric matrix, macroscopic dielectric constant, closure term for the missing empty states | `tests/test_downfold_polarisation.py`; ABINIT, basis series for Si (risk 1) | done (D-064) |
 | 3 | Target space for separated bands: projection on trial orbitals, `t(R)` on the Wigner-Seitz set, occupations, orbitals on the mesh with centres and spreads | `tests/test_downfold_target.py`; SrVO3 `t2g` hoppings against published values | done (D-065) |
-| 4 | cRPA: `P_r`, `W_r`, `U_ijkl(R)`, bare `v`, singularity treatment, q convergence | bare limit; SrVO3 `t2g` against ABINIT and published values | open |
+| 4 | cRPA: `P_r`, `W_r`, `U_ijkl(R)`, bare `v`, singularity treatment, q convergence | `tests/test_downfold_interaction.py`; SrVO3 `t2g` against published values (ABINIT cRPA not run) | done (D-066) |
 | 5 | Entangled bands: disentanglement and weighted method | separated-band limit recovered; literature case | open |
 | 6 | Two-dimensional materials: truncated Coulomb kernel, q convergence, long-range `U(R)` | vacuum-height independence; published layer | open |
 | 7 | `nspin` 2; imaginary-frequency `U` | static limit; spin-degenerate limit | open |

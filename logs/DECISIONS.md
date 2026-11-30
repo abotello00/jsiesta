@@ -1565,3 +1565,63 @@
   (`reports/downfold/srvo3_scf.py`, `srvo3_t2g.py`), not a test. Entangled bands (Stage 5), `nspin` 2, spinors.
   No maximal localisation. Spreads are not converged with the k-mesh for Si. The automatic SrVO3 basis still
   lacks V 4s and Sr 5s polarisation choices (risk 8).
+
+## D-066: Constrained RPA: screened and bare interaction between localised orbitals, singular term, symmetry reduction of the wavevectors (2026-11-30)
+
+- **Why:** Stage 4 of `docs/design/RPA_DOWNFOLDING_PLAN.md`: the two-body part of the model, with SrVO3 `t2g` as the
+  case that has published numbers.
+- **Decision:** `StaticResponse.polarisation(..., exclude_bands=...)`: transitions between two excluded (target) bands
+  get weight zero; everything else, the overlap correction and the closure term are unchanged. With the closure term
+  the matrix elements of the occupied rows are computed once and shared with the sum over states. New module
+  `jax_siesta/downfold/interaction.py` (NumPy). `pair_densities`: `rho_ij(q+G)` of the localised orbitals from one FFT
+  of `w_i^* w_j` on the supercell mesh of the k-mesh. `screening_matrix`: `eps^-1 - 1` in the symmetrised form for one
+  wavevector; `q = 0` is taken at a small finite `q` (direction (1,2,3), length 1e-3) and its wings are dropped.
+  `coulomb_integrals`: `(ij|W|kl)(R)` in charge-density order, array `[R, i, j, k, l]`, Hartree; bare part summed over
+  all pair-density wavevectors, screened correction over the plane waves of the screening matrix.
+  `kanamori_parameters`: `U`, `U'`, `J`. Singular term: Gygi-Baldereschi auxiliary function `exp(-alpha Q^2)/Q^2`
+  (`singular_term_weight`); the `Q = 0` term of the screened part carries `eps^-1_00(q -> 0)`. Symmetry:
+  `reduce_wavevectors` (space group and time reversal) and `map_screening_matrix` (rotation of the plane-wave indices
+  with the phase of the fractional translation); only the irreducible wavevectors are computed. The stored matrices
+  follow the convention of the polarisation, `X(G,G')` with `e^{+i(q+G)r}` on the left; the first version of the
+  mapping and of the sum used the opposite one and failed for glide operations. FFTs of the matrix elements through
+  `scipy.fft` with threads (`JSIESTA_FFT_THREADS`, default all cores). The index order for TRIQS and the fdf interface
+  stay in Stage 8.
+- **Effect (measured):** Tests (`tests/test_downfold_interaction.py`, 6 tests, 21 s, laptop i7-10510U). Bare
+  self-energy of a Gaussian charge: error 3.6e-3 relative at 2 divisions, 4.5e-4 at 4, independent of `alpha`.
+  Hydrogen 1s-like orbital against the radial Slater integral: 0.62947 against 0.62897 Ha. Pair densities equal the
+  k-sum of the matrix elements. Screening matrix mapped by a glide operation or by time reversal against the direct
+  calculation: 2e-6 at 100 Ry, 3e-5 at 60 Ry (mesh). Symmetry-reduced against full wavevector sum: 5e-7. Si valence
+  bond orbitals, 4x4x4: bare `U` 12.24 eV, screened 3.19 (no closure) and 3.04 eV (closure). SrVO3 `t2g`, hand runs
+  (`reports/downfold/srvo3_u.py`; PBE, a = 3.8425 Ang, SCF at 6x6x6 k, bands 20 to 22 excluded, screening cut-off 10
+  Ha = 587 plane waves, bare cut-off 60 Ha, automatic DZP basis with 81 orbitals; Snellius genoa). Published: RESPACK
+  with PseudoDojo ONCV at 8x8x8 (fixture of D-062). Values in eV. `U`, `U'`, `J`, `V(100)` in this order: bare, 6x6x6:
+  15.968, 14.663, 0.610, 3.805; bare, 8x8x8: 15.959, 14.655, 0.610, 3.778; published 15.73, 14.44, 0.61, 3.60. cRPA,
+  6x6x6, closure: 3.564, 2.563, 0.473, 0.767 (`eps^-1_00(q -> 0)` 0.1863); no closure: 3.597, 2.560, 0.490, 0.769
+  (0.1867). cRPA, 8x8x8, closure: 3.525, 2.526, 0.473, 0.762 (0.1921); published 3.50, 2.43, 0.51, 0.65. full RPA,
+  6x6x6, closure: 1.048, 0.275, 0.371, 0.012; published 1.06, 0.25, 0.39, 0.02. Further neighbours, cRPA 8x8x8: V(110)
+  0.510, V(111) 0.415, V(200) 0.395 eV. Imaginary parts below 5e-9 eV. The closure term changes `U` by 0.03 eV here
+  (the 3d screening comes from states the basis has), against 0.15 eV for Si. Explicit `PAO.Basis` (92 orbitals: Sr 5s
+  polarised and 4d double zeta, V 4s and 3d polarised, O 2p polarised; `reports/downfold/srvo3/srvo3_explicit.fdf`):
+  total energy 2.56 eV lower than the automatic basis; hoppings -0.2625, -0.0311, -0.0842 eV; spread 1.986 Ang^2; bare
+  `U` 15.907, `U'` 14.614, `J` 0.607, `V` 3.916 eV (4x4x4). cRPA at 4x4x4 with a 5 Ha screening cut-off: `U` 3.328,
+  `U'` 2.246, `J` 0.526, `V` 0.666 eV, against 3.447, 2.354, 0.530, 0.724 eV for the automatic basis with the same
+  settings. Explicit basis at 8x8x8, 10 Ha, closure (3 h 53 min for the 35 wavevectors): bare `U` 15.839, `U'` 14.549,
+  `J` 0.605, `V` 3.766 eV; cRPA `U` 3.382, `U'` 2.394, `J` 0.469, `V(100)` 0.695, `V(110)` 0.467, `V(111)` 0.380,
+  `V(200)` 0.359 eV; `eps^-1_00(q -> 0)` 0.1756. Against the published 3.50, 2.43, 0.51, 0.65 the automatic basis is
+  closer in `U` (+0.03 against -0.12 eV) and the explicit basis in `U'` and `V` (-0.04 and +0.05 against +0.10 and
+  +0.11 eV). Cost: laptop (8 threads), 4x4x4, 5 Ha, 10 irreducible wavevectors of 64: about 4 minutes each. Snellius,
+  81 orbitals, 10 Ha: 6x6x6, 20 irreducible wavevectors of 216, 2450 s each on one thread (42 minutes for the set, 20
+  in parallel); 8x8x8, 35 of 512, 3 h for the set with 18 in parallel. Full suite
+  (`reports/full_suite_downfold4.log`): 216 passed, 47 skipped, 1 deselected, 2 failed (1108 s, peak 4900 MiB); the
+  two failures were the knowledge-graph tests naming two methods of `PairDensities` without docstring sections; after
+  adding them, `tests/test_phase0.py` and the down-folding tests pass (16 passed, 1 skipped); the whole suite was not
+  run again after that docstring-only change.
+- **Not checked:** The published values come from maximally localised orbitals, another pseudopotential and a band
+  cut-off of their own; the remaining differences (`V` 0.11 eV, `U'` 0.10 eV, `J` -0.04 eV) are not attributed, and
+  the comparison with ABINIT's cRPA was not run. The SrVO3 comparison is a hand run, not a test. The Hamiltonian of
+  the 6x6x6 SCF is used on the 8x8x8 mesh. Convergence with the screening cut-off beyond 10 Ha and with the mesh
+  cut-off for SrVO3. The `q -> 0` term uses one direction and drops the wings: correct for cubic crystals only; no
+  directional average. A metal whose Fermi surface is not inside the target space (no intraband term). `nspin` 2,
+  spinors, two-dimensional kernel. The closure term for 3d and semicore states was only compared with its absence, not
+  with a converged sum. No JAX or GPU version; the response of one wavevector is not parallel over k beyond the FFT
+  threads.

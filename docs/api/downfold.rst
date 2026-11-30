@@ -31,4 +31,13 @@ lattice vectors of ``wigner_seitz_vectors``, the bands of the model at any k-poi
 orbitals on the real-space mesh with their centres and spreads. The orbitals are projected ones, not maximally
 localised. ``bands_in_window`` selects the bands by energy and refuses a window that other bands cross.
 
+The interaction of the model comes from four steps. ``pair_densities`` gives the Fourier coefficients of all
+products of two localised orbitals. ``screening_matrix`` gives the screening part of the inverse dielectric matrix at
+one wavevector of the mesh; with ``exclude_bands`` set to the target bands it is the constrained one, which leaves
+out the transitions inside the target space. ``reduce_wavevectors`` and ``map_screening_matrix`` use the space group
+and time reversal so that only the wavevectors not related by symmetry need a calculation. ``coulomb_integrals``
+then gives the bare or screened integrals for any lattice vector, and ``kanamori_parameters`` the orbital averages
+``U``, ``U'`` and ``J``. The integrals are returned in charge-density order, ``[R, i, j, k, l]`` for
+``(ij|W|kl)(R)``.
+
 .. include:: ../_generated/api/downfold.inc

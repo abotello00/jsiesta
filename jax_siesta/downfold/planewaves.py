@@ -33,10 +33,12 @@ SIESTA Mapping:
 from __future__ import annotations
 
 import ctypes
+import os
 from typing import Any
 
 import jax.numpy as jnp
 import numpy as np
+import scipy.fft
 
 from jax_siesta.core.ffi import load_ffi_library
 from jax_siesta.core.types import BasisData, SparsePattern, Structure
@@ -51,6 +53,7 @@ __all__ = [
     "uniform_kmesh",
 ]
 
+_FFT_THREADS = int(os.environ.get("JSIESTA_FFT_THREADS", "-1"))
 _DPTR = ctypes.POINTER(ctypes.c_double)
 _IPTR = ctypes.POINTER(ctypes.c_int32)
 _PLAN_ARGTYPES: list[Any] = [
@@ -341,7 +344,8 @@ def pair_matrix_elements_from_mesh(
         :math:`\mathbf{G}` at once.
 
     Algorithm:
-        One FFT per pair of states.
+        One FFT per pair of states, in batches over the second state. The transforms of a batch run on the
+        number of threads given by the environment variable ``JSIESTA_FFT_THREADS`` (default: all cores).
 
     Parameters:
         psi_k: States at :math:`\mathbf{k}` on the mesh, ``(n_bands, n_grid)``.
@@ -370,5 +374,5 @@ def pair_matrix_elements_from_mesh(
     out = np.empty((g.shape[0], a.shape[0], b.shape[0]), dtype=np.complex128)
     for n in range(a.shape[0]):
         prod = (np.conj(a[n])[None, :] * b_periodic).reshape(b.shape[0], *mesh_shape)
-        out[:, n, :] = dvol * np.fft.fftn(prod, axes=(1, 2, 3))[:, idx[0], idx[1], idx[2]].T
+        out[:, n, :] = dvol * scipy.fft.fftn(prod, axes=(1, 2, 3), workers=_FFT_THREADS)[:, idx[0], idx[1], idx[2]].T
     return out

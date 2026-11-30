@@ -511,3 +511,20 @@
   `reports/downfold/srvo3_DZP.pkl`.
 - Next: Stage 4 (constrained polarisation, `W_r`, `U_ijkl(R)`, bare interaction, singularity; SrVO3 `t2g` against
   the published `U`). Needs the decision on the basis for SrVO3 (risk 8) and Snellius for the 8x8x8 run.
+
+### 2026-11-30 — RPA down-folding, stage 4: constrained RPA interaction (Claude Code)
+- Stage 3 committed (`4475dd5`). D-066: `jax_siesta/downfold/interaction.py`, `exclude_bands` in the polarisation,
+  `tests/test_downfold_interaction.py`, theory node `theory.constrained_rpa_interaction`, API page, plan.
+- Found: (1) SrVO3 `t2g` at 8x8x8 with the automatic DZP basis: `U` 3.53, `U'` 2.53, `J` 0.47, `V` 0.76 eV against
+  the published 3.50, 2.43, 0.51, 0.65; full RPA 1.05, 0.28, 0.37, 0.01 against 1.06, 0.25, 0.39, 0.02. (2) The
+  closure term matters little for SrVO3 (0.03 eV in `U`). (3) The explicit basis with V 4s and Sr 5s polarisation
+  screens more (`U` lower by 0.12 eV at 4x4x4). (4) The symmetry mapping of the screening matrices needs the
+  convention of the polarisation (`e^{+i(q+G)r}` on the left); the opposite one passes for symmorphic operations
+  and fails for glides. (5) The matrix elements were the cost; sharing them with the closure term and threading
+  the FFT made the SrVO3 run possible (4 minutes per wavevector at 4x4x4 on the laptop).
+- Snellius runs: working tree copied to `~/wdir/jsiesta_downfold`, `reports/downfold/snellius_srvo3.sbatch`
+  (jobs 29872250, 29875810, 29876033), one process per irreducible wavevector.
+- Open: `q -> 0` for non-cubic cells (directional average, wings); ABINIT cRPA comparison not run; the published
+  d-p model values are not in the fixture yet.
+- Next: Stage 5 (entangled bands: disentanglement and weighted method), literature case SrVO3 d-p model (user's
+  choice).
