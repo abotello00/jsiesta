@@ -291,6 +291,7 @@ def screening_matrix(
     closure: bool = True,
     small_q_direction: Any = (1.0, 2.0, 3.0),
     small_q_length: float = 1e-3,
+    exclude_probability: Any | None = None,
 ) -> ScreeningMatrix:
     r"""Screening matrix :math:`\tilde\epsilon^{-1} - 1` at a wavevector of the k-mesh.
 
@@ -311,6 +312,8 @@ def screening_matrix(
         closure: Add the completeness correction for the states outside the orbital basis.
         small_q_direction: Direction of the small wavevector, fractional reciprocal coordinates.
         small_q_length: Its length in Bohr^-1.
+        exclude_probability: Band probabilities of the weighted method, passed to
+            ``StaticResponse.polarisation``.
 
     Returns:
         The ``ScreeningMatrix``.
@@ -327,7 +330,7 @@ def screening_matrix(
     if np.all(q_i == 0):
         d = np.asarray(small_q_direction, dtype=np.float64)
         q = d * (small_q_length / np.linalg.norm(response.recip @ d))
-    p = response.polarisation(q, g_int, closure=closure, exclude_bands=exclude_bands)
+    p = response.polarisation(q, g_int, closure=closure, exclude_bands=exclude_bands, exclude_probability=exclude_probability)
     inverse = inverse_dielectric_matrix(p, response.cell, q, g_int)
     return ScreeningMatrix(q_int=q_i, g_int=g_int, matrix=inverse - np.eye(g_int.shape[0]))
 

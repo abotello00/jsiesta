@@ -47,3 +47,20 @@ def test_published_srvo3_interactions_are_ordered() -> None:
             assert ref["bare"]["U"] > ref["cRPA"]["U"]
             if "RPA" in ref:
                 assert ref["cRPA"]["U"] > ref["RPA"]["U"]
+
+
+def test_published_srvo3_dp_model_values_are_consistent() -> None:
+    """The d-p model fixture: the tabulated matrices reproduce the tabulated averages of the same paper."""
+    data = json.loads((_FIXTURES / "crpa_published" / "srvo3_dp.json").read_text())
+    refs = {ref["key"]: ref for ref in data["references"]}
+    ddp = refs["vaugier_2012"]["d-dp"]
+    opposite, same = np.array(ddp["U_sigma_sigmabar"]), np.array(ddp["U_sigma_sigma"])
+    assert np.allclose(opposite, opposite.T) and np.allclose(same, same.T)
+    exchange = (opposite - same)[~np.eye(5, dtype=bool)]
+    assert abs(opposite.mean() - ddp["slater"]["F0"]) < 0.05  # U = F0 is the average over the 25 pairs
+    assert abs(1.4 * exchange.mean() - ddp["slater"]["J"]) < 0.03  # J = (F2 + F4)/14 = 7/5 of the mean exchange
+    assert abs(opposite.diagonal()[2:].mean() - ddp["t2g_direct"]["U_mm"]) < 0.05
+    assert abs(exchange.reshape(5, 4)[2:].mean() - 0.6) < 0.1
+    amadon = refs["amadon_2014"]
+    assert abs(amadon["d-dp"]["U"] - ddp["slater"]["F0"]) <= 0.2 and abs(amadon["d-dp"]["v"] - ddp["slater"]["F0_bare"]) <= 0.2
+    assert amadon["dp-dp"]["U"] > amadon["d-dp"]["U_diag"] > amadon["d-dp"]["U"] > 0

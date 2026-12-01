@@ -156,3 +156,34 @@ A space-group operation $\{\mathbf W|\mathbf t\}$ relates the matrices at $\math
 $$X(\mathbf Q'_1, \mathbf Q'_2) = e^{2\pi i\mathbf Q'_1\cdot\mathbf t}\, X(\mathbf Q_1, \mathbf Q_2)\, e^{-2\pi i\mathbf Q'_2\cdot\mathbf t}, \qquad X(-\mathbf Q_1, -\mathbf Q_2) = X(\mathbf Q_1, \mathbf Q_2)^* ,$$
 
 so the dielectric matrix is computed only for the wavevectors that are not related by symmetry.
+
+## TheoryNode: theory.entangled_bands_constrained_rpa
+When the bands of the model cross other bands, the target space is not a set of band indices. With $N_w$ trial
+orbitals and the $N_b(\mathbf k) \ge N_w$ bands of an outer set, the projections $A = C^\dagger S g$ on these bands
+give an $N_w$-dimensional subspace with the orthonormal basis
+
+$$T(\mathbf k) = A\,(A^\dagger A)^{-1/2}, \qquad T^\dagger T = 1, \qquad T\ \text{of size}\ N_b \times N_w ,$$
+
+and the model Hamiltonian $T^\dagger \varepsilon T$. Bands inside a frozen energy window are kept in the subspace
+exactly; the trial orbitals then supply only the remaining directions, the leading left singular vectors of their
+projections on the other bands. Two definitions of the constrained polarisation are in use.
+
+Disentanglement (Miyake, Aryasetiawan and Imada, Phys. Rev. B 80, 155134 (2009)). The Hamiltonian is diagonalised
+inside the subspace and inside its orthogonal complement within the outer bands, and the coupling between the two is
+dropped:
+
+$$\tilde\psi_{a\mathbf k} = \sum_n \psi_{n\mathbf k}\, [T V]_{na}, \quad V^\dagger (T^\dagger \varepsilon T) V = \tilde\varepsilon^{\,d}; \qquad \tilde\psi_{r\mathbf k} = \sum_n \psi_{n\mathbf k}\, [T_\perp V_\perp]_{nr}, \quad V_\perp^\dagger (T_\perp^\dagger \varepsilon T_\perp) V_\perp = \tilde\varepsilon^{\,r} .$$
+
+In this band structure the model states are separated from the rest by construction, and $P_r$ is the polarisation
+of all its transitions except those between two model states. The rotation is unitary within the outer bands, so
+the space of all states is unchanged.
+
+Weighted method (Şaşıoğlu, Friedrich and Blügel, Phys. Rev. B 83, 121101 (2011)). The Kohn-Sham states are kept and
+each transition is weighted with the probability that not both of its states are in the target space,
+
+$$P_r = \sum_{n\mathbf k,\, m\mathbf k+\mathbf q} \big[ 1 - p_n(\mathbf k)\, p_m(\mathbf k+\mathbf q) \big]\, (\ldots), \qquad p_n(\mathbf k) = \sum_{j \in \mathrm{corr}} |T_{nj}(\mathbf k)|^2 ,$$
+
+where the sum over $j$ runs over the orbitals whose mutual screening is removed (all of them, or the correlated
+shell of a larger model). For separated bands $T$ is unitary, the disentangled states are the target bands and
+$p_n = 1$ for them, so both definitions reduce to the exclusion of the target bands; this limit is tested. For
+entangled bands they differ by construction, and both are reported.

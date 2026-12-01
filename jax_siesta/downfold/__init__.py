@@ -8,8 +8,9 @@ Theory:
 
 Algorithm:
     ``planewaves`` gives the plane-wave matrix elements between Bloch states, ``polarisation`` the static
-    polarisation and the RPA dielectric matrix. The localised orbitals and the screened interaction follow in
-    later stages.
+    polarisation and the RPA dielectric matrix, ``target`` the localised orbitals and hopping integrals of
+    separated bands, ``entangled`` the same for bands that cross others, and ``interaction`` the bare and
+    screened Coulomb integrals.
 
 Invariants:
     Nothing here changes the self-consistent calculation; every function is a post-processing step on a converged
@@ -19,6 +20,7 @@ SIESTA Mapping:
     None in SIESTA.
 """
 
+from jax_siesta.downfold.entangled import Disentanglement
 from jax_siesta.downfold.polarisation import (
     StaticResponse,
     inverse_dielectric_matrix,
@@ -51,6 +53,7 @@ from jax_siesta.downfold.target import (
 )
 
 __all__ = [
+    "Disentanglement",
     "PairDensities",
     "PlaneWaveMatrices",
     "ScreeningMatrix",

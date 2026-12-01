@@ -188,15 +188,16 @@ class TargetSpace:
         cell: Lattice vectors as columns, Bohr.
         k_divisions: Divisions of the Gamma-centred k-mesh.
         kpoints: Fractional k-points ``(n_k, 3)`` in the order of ``uniform_kmesh``.
-        bands: Indices of the target bands.
-        energies: Energies of the target bands ``(n_k, n_w)``, Hartree.
-        rotation: :math:`T(\mathbf{k})`, ``(n_k, n_w, n_w)`` (band index first).
+        bands: Indices of the bands that carry the target space (the target bands, or the outer bands of a
+            disentangled space).
+        energies: Energies of these bands ``(n_k, n_b)``, Hartree.
+        rotation: :math:`T(\mathbf{k})`, ``(n_k, n_b, n_w)`` (band index first); square for separated bands.
         coefficients: Rotated states in the orbital basis ``(n_k, n_orb, n_w)``.
         singular_values: Singular values of the projections ``(n_k, n_w)``.
         centres_guess: Centres of the trial orbitals ``(n_w, 3)``, Bohr.
 
     Invariants:
-        ``rotation`` is unitary at every k-point.
+        ``rotation`` has orthonormal columns at every k-point (it is unitary for separated bands).
 
     SIESTA Mapping:
         None.
@@ -216,6 +217,42 @@ class TargetSpace:
     def n_orbitals(self) -> int:
         """Number of localised orbitals per cell."""
         return int(self.rotation.shape[2])
+
+    def select(self, orbitals: Sequence[int]) -> TargetSpace:
+        r"""The same target space restricted to some of its localised orbitals.
+
+        Theory:
+            The columns of :math:`T(\mathbf{k})` of the chosen orbitals. The orbitals themselves are unchanged, so
+            their interaction integrals are those of the full set; the Hamiltonian of the restricted set is the
+            corresponding block of :math:`T^\dagger \varepsilon T`.
+
+        Algorithm:
+            Slices of the stored arrays.
+
+        Parameters:
+            orbitals: Indices of the orbitals to keep, in the order wanted.
+
+        Returns:
+            A ``TargetSpace`` with a rectangular ``rotation``.
+
+        Invariants:
+            ``orbitals_on_mesh`` of the result equals that of the corresponding orbital of the full set.
+
+        SIESTA Mapping:
+            None.
+        """
+        keep = [int(j) for j in orbitals]
+        return TargetSpace(
+            cell=self.cell,
+            k_divisions=self.k_divisions,
+            kpoints=self.kpoints,
+            bands=self.bands,
+            energies=self.energies,
+            rotation=self.rotation[:, :, keep],
+            coefficients=self.coefficients[:, :, keep],
+            singular_values=self.singular_values,
+            centres_guess=self.centres_guess[keep],
+        )
 
     def hamiltonian_k(self) -> np.ndarray:
         r"""Hamiltonian in the gauge of the localised orbitals on the k-mesh.
@@ -421,6 +458,33 @@ class TargetSpace:
         return np.array(centres), np.array(spreads), np.array(norms)
 
 
+def _trial_terms(trial: Sequence[int | Sequence[TrialTerm]]) -> list[list[TrialTerm]]:
+    """Trial orbitals as lists of ``(orbital, lattice shift, coefficient)`` terms."""
+    return [
+        [(int(entry), (0, 0, 0), 1.0)] if isinstance(entry, (int, np.integer)) else [(int(o), (int(s[0]), int(s[1]), int(s[2])), float(c)) for o, s, c in entry]
+        for entry in trial
+    ]  # fmt: skip
+
+
+def _trial_centres(terms: list[list[TrialTerm]], cell: np.ndarray, positions: np.ndarray, orb_atom: np.ndarray) -> np.ndarray:
+    """Centres of the trial orbitals ``(n_w, 3)`` in Bohr, weighted with the squared coefficients."""
+    centres = np.zeros((len(terms), 3))
+    for j, orbital_terms in enumerate(terms):
+        weights = np.array([c * c for _, _, c in orbital_terms])
+        where = np.array([positions[orb_atom[o]] + cell @ np.asarray(s, dtype=np.float64) for o, s, _ in orbital_terms])
+        centres[j] = weights @ where / weights.sum()
+    return centres
+
+
+def _trial_bloch(terms: list[list[TrialTerm]], n_orb: int, k: np.ndarray) -> np.ndarray:
+    """Bloch sums of the trial orbitals in the orbital basis ``(n_orb, n_w)`` at the fractional wavevector ``k``."""
+    g = np.zeros((n_orb, len(terms)), dtype=np.complex128)
+    for j, orbital_terms in enumerate(terms):
+        for o, s, c in orbital_terms:
+            g[o, j] += c * np.exp(-2j * np.pi * float(k @ np.asarray(s, dtype=np.float64)))
+    return g
+
+
 def project_target_space(
     structure: Structure,
     basis: BasisData,
@@ -469,10 +533,7 @@ def project_target_space(
         None.
     """
     band_list = tuple(int(b) for b in bands)
-    terms: list[list[TrialTerm]] = [
-        [(int(entry), (0, 0, 0), 1.0)] if isinstance(entry, (int, np.integer)) else [(int(o), (int(s[0]), int(s[1]), int(s[2])), float(c)) for o, s, c in entry]
-        for entry in trial
-    ]  # fmt: skip
+    terms = _trial_terms(trial)
     if len(terms) != len(band_list):
         raise ValueError(f"{len(band_list)} target bands need as many trial orbitals, not {len(terms)}")
     cell = np.asarray(structure.cell, dtype=np.float64)
@@ -484,20 +545,13 @@ def project_target_space(
     s_sparse = np.asarray(overlap, dtype=np.float64).reshape(1, -1)
     n_orb, n_w = c_all.shape[1], len(band_list)
 
-    centres = np.zeros((n_w, 3))
-    for j, orbital_terms in enumerate(terms):
-        weights = np.array([c * c for _, _, c in orbital_terms])
-        where = np.array([positions[orb_atom[o]] + cell @ np.asarray(s, dtype=np.float64) for o, s, _ in orbital_terms])
-        centres[j] = weights @ where / weights.sum()
+    centres = _trial_centres(terms, cell, positions, orb_atom)
 
     rotation = np.empty((kpoints.shape[0], n_w, n_w), dtype=np.complex128)
     rotated = np.empty((kpoints.shape[0], n_orb, n_w), dtype=np.complex128)
     singular = np.empty((kpoints.shape[0], n_w))
     for ik, k in enumerate(kpoints):
-        g = np.zeros((n_orb, n_w), dtype=np.complex128)
-        for j, orbital_terms in enumerate(terms):
-            for o, s, c in orbital_terms:
-                g[o, j] += c * np.exp(-2j * np.pi * float(k @ np.asarray(s, dtype=np.float64)))
+        g = _trial_bloch(terms, n_orb, k)
         s_k = np.asarray(planewaves.bloch(s_sparse, k))[0]
         c_t = c_all[ik][:, list(band_list)]
         x, sigma, yh = np.linalg.svd(c_t.conj().T @ s_k @ g)

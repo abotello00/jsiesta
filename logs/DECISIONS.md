@@ -1625,3 +1625,52 @@
   spinors, two-dimensional kernel. The closure term for 3d and semicore states was only compared with its absence, not
   with a converged sum. No JAX or GPU version; the response of one wavevector is not parallel over k beyond the FFT
   threads.
+
+## D-067: Entangled bands: projected subspace with frozen window, disentanglement and weighted constrained RPA (2026-11-30)
+
+- **Why:** Stage 5 of `docs/design/RPA_DOWNFOLDING_PLAN.md`: target bands that cross other bands. The literature case
+  chosen by the user is the d-p model of SrVO3 (V 3d and O 2p orbitals; the `eg` bands cross higher bands).
+- **Decision:** New module `jax_siesta/downfold/entangled.py`, class `Disentanglement`. For a set of outer bands with
+  more bands than trial orbitals the subspace at each k-point is `T = A (A^dagger A)^-1/2` (rectangular) from the
+  projections of the trial orbitals on the outer bands. Bands in a frozen energy window are kept exactly (frozen bands
+  plus the leading left singular vectors of the projections on the other bands; gauge from the polar factor).
+  `TargetSpace` accepts the rectangular rotation and has `select` for a subset of the orbitals (the d shell of the
+  d-p model). Two constrained polarisations. (a) Disentanglement (Miyake, Aryasetiawan, Imada 2009):
+  `StaticResponse(..., state_transform=dis.states)` replaces the outer bands by the eigenstates of the model block and
+  of the orthogonal complement (coupling dropped) at every k-point, also off the mesh, and the model states go into
+  `exclude_bands`. (b) Weighted method (Sasioglu, Friedrich, Bluegel 2011): `polarisation(...,
+  exclude_probability=dis.probabilities)` multiplies each transition by one minus the product of the probabilities of
+  its two states to be in the correlated orbitals. No spread minimisation; windows and outer bands are chosen by hand.
+- **Effect (tests):** `tests/test_downfold_entangled.py` (Si SZP, 3 tests, 7 s): with as many outer bands as orbitals
+  both methods equal `exclude_bands` to 1e-10; with 13 outer bands the subspace is orthonormal to 1e-12, frozen bands
+  are reproduced to 1e-10, the state rotation is unitary and keeps the trace of the energies, the probabilities sum
+  to the number of orbitals and do not depend on eigenvector phases, and the removed polarisation is negative
+  semi-definite for both methods. Published d-p values (Vaugier 2012, Amadon 2014) are in
+  `tests/fixtures/crpa_published/srvo3_dp.json` with a consistency test. Full suite: 222 passed, 47 skipped, 1
+  deselected, 1100 s (`reports/full_suite_downfold5.log`).
+- **Effect (SrVO3 d-p model, by hand, `reports/downfold/srvo3_dp.py`):** explicit basis (92 orbitals), outer bands
+  11 to 30, frozen window from 9 eV below to 1.3 eV above the Fermi level, 14 trial orbitals (V d, O p). Smallest
+  tested singular value 0.764. Model bands equal the Kohn-Sham bands 11 to 19 exactly and deviate at most 0.006,
+  0.084, 0.186 eV (`t2g`) and 0.307 eV (`eg`). At 6x6x6 the bands 11 to 30 hold 19.000 electrons before and after
+  disentanglement; d occupation 3.06, p 15.94; on-site energies relative to the Fermi level `eg` 0.98, `t2g` -0.46,
+  p -3.65 and -3.85 eV; largest d-p hopping 2.41 eV; d spreads 0.65 and 0.84 Ang^2.
+- **Effect (d-dp interaction on the d shell, 6x6x6, 10 Ha, bare cut-off 60 Ha, closure, Snellius job 29893607,
+  about 50 minutes per variant on 24 cores):** bare `F0` 18.92, `U_diag` 20.23, Slater `J` 1.12, `t2g` `U_mm` 19.45
+  eV (published bare `F0` 19.5 and 19.4, `J` 1.06, `t2g` `v_mm` 20.7). Disentanglement: `F0` 3.35, `U_diag` 4.40,
+  Slater `J` 0.90, `t2g` `U_mm` 4.21, `U_mm'` 2.92, `J_m` 0.64, `eg` `U_mm` 4.67 eV, against Vaugier `F0` 3.2, `J`
+  0.85, `t2g` `U_mm` 4.0, `J_m` 0.60 and Amadon `U` 3.3, `U_diag` 4.3. With the mesh (2, 4, 6 divisions; the first two
+  at 5 Ha) the disentanglement `F0` is 4.00, 3.16, 3.35.
+- **Effect (dp-dp, all transitions among the 14 model states removed, 6x6x6):** `F0` on the d shell 10.17
+  (disentanglement) and 10.04 eV (weighted), against 10.1 (Amadon) and 9.9 to 11 (Vaugier).
+- **Effect (weighted method for d-dp, a negative result):** `F0` 2.98, 2.43, 1.40 eV at 2, 4, 6 divisions, and the
+  head of the inverse dielectric matrix at long wavelength is 0.155, 0.0001, 0.0000. It does not converge with the
+  mesh. Interpretation (not verified by a separate calculation): the bands at the Fermi level have a d probability of
+  about 0.8, so the transitions within these bands keep a weight of about 0.36 and screen like a metal; in dp-dp the
+  bands at the Fermi level are inside the frozen window with probability one, and the head is 0.378, close to the
+  0.374 of the disentanglement. The weighted method is kept in the code for this comparison; for a correlated shell
+  that is only part of a metallic band the disentanglement method is the one to use.
+- **Not checked:** the published values use LDA, another basis, other windows and projectors without the
+  disentangled band structure, so the agreement of about 5 % is not a parity test. Convergence beyond 6x6x6 and
+  10 Ha. Dependence on the frozen window and on the outer bands. Maximally localised orbitals. The literature case
+  is a hand run, not a test. The interpretation of the weighted result. Another material, a non-cubic cell, `nspin`
+  2. The intraband (Drude) term of the screening outside the model is absent as before.

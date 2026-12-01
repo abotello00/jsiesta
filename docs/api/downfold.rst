@@ -40,4 +40,13 @@ then gives the bare or screened integrals for any lattice vector, and ``kanamori
 ``U``, ``U'`` and ``J``. The integrals are returned in charge-density order, ``[R, i, j, k, l]`` for
 ``(ij|W|kl)(R)``.
 
+For bands that cross others, ``Disentanglement`` takes a set of outer bands with more bands than trial orbitals,
+optionally an energy window and a frozen window whose bands are kept exactly. ``target_space`` returns the
+``TargetSpace`` of the model (``TargetSpace.select`` restricts it to some orbitals, for example the d shell of a d-p
+model). The constrained polarisation has two definitions. In the disentanglement method the response is built with
+``StaticResponse(..., state_transform=dis.states)`` and the model states ``dis.model_bands`` (or some of them) are
+passed as ``exclude_bands``. In the weighted method the response is the ordinary one and
+``exclude_probability=dis.probabilities`` weights every transition with the probability that not both of its states
+are in the target space. With as many outer bands as orbitals both give the result of separated bands.
+
 .. include:: ../_generated/api/downfold.inc

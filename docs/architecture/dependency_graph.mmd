@@ -24,6 +24,8 @@ flowchart LR
     core --> core.types
     downfold["jax_siesta.downfold"]
     core --> downfold
+    downfold.entangled["jax_siesta.downfold.entangled"]
+    core --> downfold.entangled
     downfold.interaction["jax_siesta.downfold.interaction"]
     core --> downfold.interaction
     downfold.planewaves["jax_siesta.downfold.planewaves"]

@@ -1,0 +1,57 @@
+{
+  "system": "cubic SrVO3, d-p models: localised orbitals built from the V 3d and O 2p bands (14 bands, the eg bands are entangled with higher bands in most band structures), static (omega = 0) interaction, eV",
+  "model_names": {
+    "convention": "first label: bands whose mutual transitions are removed from the polarisation; second label: bands from which the localised orbitals are built (Vaugier et al. 2012)",
+    "t2g-t2g": "t2g bands only, t2g-t2g transitions removed",
+    "d-dp": "orbitals from the d and p bands in the window; only d-d transitions removed; interaction on the five d orbitals",
+    "dp-dp": "orbitals from the d and p bands; d-d, d-p and p-p transitions removed; interaction on the five d orbitals"
+  },
+  "definitions": {
+    "U_sigma_sigmabar[m][m']": "(mm|W|m'm'), density-density, opposite spins; diagonal is the intra-orbital U",
+    "U_sigma_sigma[m][m']": "(mm|W|m'm') - (mm'|W|m'm), same spin",
+    "F0": "average of U_sigma_sigmabar over all 25 orbital pairs (Slater parametrisation, U = F0)",
+    "J_slater": "(F2 + F4)/14",
+    "U_diag": "average of the intra-orbital elements (mm|W|mm) (Amadon et al. 2014, Table V, 'U diag')",
+    "orbital_order": ["dz2", "dx2-y2", "dxy", "dxz", "dyz"]
+  },
+  "references": [
+    {
+      "key": "vaugier_2012",
+      "source": "Vaugier, Jiang, Biermann, Phys. Rev. B 86, 165105 (2012), arXiv:1206.3533; Tables I to III, Section IV, Appendix C",
+      "note": "LDA, full-potential (L)APW+lo (Wien2k), projected local orbitals in an energy window, not maximally localised. The paper assumes separated subspaces; the window [-7.5, 5.5] eV takes the Kohn-Sham states inside it, no disentanglement step is described. k-mesh and number of bands not transcribed.",
+      "conditions": {"a_angstrom": 3.842, "functional": "LDA", "window_dp_eV": [-7.5, 5.5], "window_t2g_eV": [-1.8, 1.8]},
+      "d-dp": {
+        "slater": {"F0": 3.2, "F4_over_F2": 0.795, "J": 0.85, "F0_bare": 19.5, "F4_over_F2_bare": 0.652, "J_bare": 1.06, "F2_appendix": 6.6, "F4_appendix": 5.3},
+        "t2g_slater_symmetrised": {"U_mm": 4.1, "U_mm_prime": 2.8, "J_m": 0.65, "v_mm": 20.7, "v_mm_prime": 19.1, "J_m_bare": 0.81},
+        "t2g_direct": {"U_mm": 4.0, "J_m": 0.60, "v_mm": 20.7, "W_mm": 1.4},
+        "U_sigma_sigmabar": [
+          [4.43, 2.88, 2.73, 3.19, 3.19],
+          [2.88, 4.43, 3.35, 2.88, 2.88],
+          [2.73, 3.35, 3.97, 2.75, 2.75],
+          [3.19, 2.88, 2.75, 3.97, 2.75],
+          [3.19, 2.88, 2.75, 2.75, 3.97]
+        ],
+        "U_sigma_sigma": [
+          [0, 2.10, 2.01, 2.70, 2.70],
+          [2.10, 0, 2.94, 2.24, 2.24],
+          [2.01, 2.94, 0, 2.15, 2.15],
+          [2.70, 2.24, 2.15, 0, 2.15],
+          [2.70, 2.24, 2.15, 2.15, 0]
+        ]
+      },
+      "dp-dp": {"U_text": 11.0, "note": "text of Section IV: 'after the elimination of all pd transitions (as well as dd), one gets 11 eV in SrVO3'; Amadon et al. quote 9.9 eV for this reference (Table V, row 'U dp')"},
+      "t2g-t2g": {"U": 3.2, "J": 0.44, "V_bare": 16.1, "J_bare": 0.55, "W": 0.9, "J_screened": 0.30, "note": "the text gives J = 0.46"}
+    },
+    {
+      "key": "amadon_2014",
+      "source": "Amadon, Applencourt, Bruneval, Phys. Rev. B 89, 125110 (2014), arXiv:1403.5386, Appendix B, Table V (column 'This work')",
+      "note": "ABINIT, PAW, projected local orbitals; model names of Vaugier et al.; stated precision better than 0.1 eV on U and J",
+      "conditions": {"k_mesh": [6, 6, 6], "ecut_wfc_Ha": 15, "ecut_eps_Ha": 7, "ecut_bare_Ha": 35},
+      "t2g-t2g": {"v_diag": 16.1, "U_diag": 3.4},
+      "d-dp": {"v": 19.4, "U": 3.3, "U_diag": 4.3},
+      "dp-dp": {"U": 10.1},
+      "quoted_vaugier_2012": {"t2g-t2g": {"v_diag": 16.1, "U_diag": 3.2}, "d-dp": {"v": 19.5, "U": 3.2, "U_diag": 4.1}, "dp-dp": {"U": 9.9}},
+      "quoted_nomura_2012": {"t2g-t2g": {"v_diag": 16.0, "U_diag": 3.4}}
+    }
+  ]
+}

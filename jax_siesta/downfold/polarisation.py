@@ -35,6 +35,7 @@ SIESTA Mapping:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -79,6 +80,9 @@ class StaticResponse:
         fermi_level_ha: Fermi level in Hartree.
         temperature_ha: Electronic temperature in Hartree (zero for a step function).
         spin_degeneracy: 2 for a spin-unpolarised calculation, 1 for one channel of a spin-polarised one.
+        state_transform: Optional function ``(k_frac, energies, coefficients) -> (energies, coefficients)`` applied
+            to the states of every k-point after the diagonalisation, for example ``Disentanglement.states``. The
+            occupations follow the transformed energies at the same Fermi level.
 
     Invariants:
         The polarisation does not depend on the phases of the eigenvectors nor on the basis chosen inside a
@@ -99,6 +103,7 @@ class StaticResponse:
         fermi_level_ha: float,
         temperature_ha: float = 0.0,
         spin_degeneracy: float = 2.0,
+        state_transform: Callable[[np.ndarray, np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]] | None = None,
     ) -> None:
         self.planewaves = planewaves
         self.pattern = pattern
@@ -112,8 +117,9 @@ class StaticResponse:
         self.spin_degeneracy = float(spin_degeneracy)
         self._h = np.asarray(h_sparse, dtype=np.float64).reshape(1, -1)
         self._s = np.asarray(overlap, dtype=np.float64)
+        self._transform = state_transform
         energies, coeffs = band_states(self._h, self._s, pattern, self.kpoints, 1)
-        self.energies, self.coefficients = energies[0], coeffs[0]
+        self.energies, self.coefficients = self._transformed(self.kpoints, energies[0], coeffs[0])
         self.occupations = _fermi(self.energies, self.fermi_level_ha, self.temperature_ha)
         # Centre of each orbital pair (row orbital in the home cell), for the overlap correction.
         positions = np.asarray(structure.positions, dtype=np.float64)
@@ -130,7 +136,17 @@ class StaticResponse:
             flat = (idx[:, 0] * n[1] + idx[:, 1]) * n[2] + idx[:, 2]
             return self.energies[flat], self.coefficients[flat]
         energies, coeffs = band_states(self._h, self._s, self.pattern, self.kpoints + q_frac[None, :], 1)
-        return energies[0], coeffs[0]
+        return self._transformed(self.kpoints + q_frac[None, :], energies[0], coeffs[0])
+
+    def _transformed(self, kpoints: np.ndarray, energies: np.ndarray, coeffs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The states after ``state_transform`` (unchanged without one); arrays over the k-points."""
+        if self._transform is None:
+            return np.asarray(energies), np.asarray(coeffs)
+        e_out = np.array(energies, dtype=np.float64)
+        c_out = np.array(coeffs, dtype=np.complex128)
+        for ik, k in enumerate(kpoints):
+            e_out[ik], c_out[ik] = self._transform(np.asarray(k, dtype=np.float64), e_out[ik], c_out[ik])
+        return e_out, c_out
 
     def _overlap_correction(self, q_frac: np.ndarray, g_int: np.ndarray, kq: np.ndarray) -> np.ndarray:
         """Bloch sums of the mesh error of the overlap, carried to ``q + G`` with the phase of each pair centre."""
@@ -149,6 +165,7 @@ class StaticResponse:
         closure: bool = False,
         closure_max_exhaustion: float = 0.9,
         exclude_bands: Any | None = None,
+        exclude_probability: Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray] | None = None,
     ) -> np.ndarray:
         r"""Static polarisation matrix :math:`P_{\mathbf{G}\mathbf{G}'}(\mathbf{q})`.
 
@@ -177,6 +194,11 @@ class StaticResponse:
                 basis already carry more than this fraction of the f-sum rule.
             exclude_bands: Band indices of a target space. Transitions between two of these bands are left out,
                 which gives the constrained polarisation :math:`P_r = P - P_t` of a set of separated bands.
+            exclude_probability: Function ``(k_frac, energies, coefficients) -> p`` with the probability
+                :math:`p_n(\mathbf{k})` of every band to belong to the target space, for example
+                ``Disentanglement.probabilities``. A transition between the bands :math:`n\mathbf{k}` and
+                :math:`m\mathbf{k}+\mathbf{q}` is then weighted with :math:`1 - p_n p_m` (weighted method for
+                entangled bands). Not to be combined with ``exclude_bands``.
 
         Returns:
             Complex Hermitian matrix ``(n_g, n_g)`` in atomic units (Hartree\ :sup:`-1` Bohr\ :sup:`-3`).
@@ -207,11 +229,17 @@ class StaticResponse:
         if exclude_bands is not None:
             excluded = np.zeros(self.energies.shape[1], dtype=bool)
             excluded[np.asarray(list(exclude_bands), dtype=np.int64)] = True
+        if excluded is not None and exclude_probability is not None:
+            raise ValueError("give either exclude_bands or exclude_probability, not both")
         if closure and not time_reversal:
             raise ValueError("the closure correction assumes time-reversal symmetry")
         small = qg_norm < 0.1 * np.linalg.norm(self.recip, axis=0).min()
         p = np.zeros((g.shape[0], g.shape[0]), dtype=np.complex128)
         for ik, k in enumerate(self.kpoints):
+            p_k = p_q = None
+            if exclude_probability is not None:
+                p_k = np.asarray(exclude_probability(k, self.energies[ik], self.coefficients[ik]))
+                p_q = np.asarray(exclude_probability(k + q, e_kq_all[ik], c_kq_all[ik]))
             shared: tuple[np.ndarray, np.ndarray] | None = None
             if closure:
                 term, m_all, rows_all = self._closure_term(
@@ -240,6 +268,8 @@ class StaticResponse:
                     weight = np.where(both_partial, 0.0, weight)  # counted in the forward block
                 if excluded is not None:
                     weight = np.where(excluded[rows][:, None] & excluded[cols][None, :], 0.0, weight)
+                if p_k is not None and p_q is not None:
+                    weight = weight * (1.0 - p_k[rows][:, None] * p_q[cols][None, :])
                 if not np.any(weight):
                     continue
                 if shared is not None and np.array_equal(shared[1], rows):

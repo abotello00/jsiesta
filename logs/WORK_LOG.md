@@ -528,3 +528,17 @@
   d-p model values are not in the fixture yet.
 - Next: Stage 5 (entangled bands: disentanglement and weighted method), literature case SrVO3 d-p model (user's
   choice).
+
+### 2026-11-30 — RPA down-folding, stage 5: entangled bands (Claude Code)
+- Stage 4 committed (`628d641`). D-067: `jax_siesta/downfold/entangled.py` (`Disentanglement`), `state_transform`
+  and `exclude_probability` in the polarisation, `TargetSpace.select`, `tests/test_downfold_entangled.py`,
+  `tests/fixtures/crpa_published/srvo3_dp.json`, theory node `theory.entangled_bands_constrained_rpa`, API page.
+- Found: (1) SrVO3 d-dp at 6x6x6 with the disentanglement method: `F0` 3.35, `U_diag` 4.40, `t2g` `U_mm` 4.21, `J_m`
+  0.64 eV against published 3.2 to 3.3, 4.3, 4.0, 0.60; dp-dp 10.17 against 10.1. (2) The weighted method agrees for
+  dp-dp (10.04) and fails for d-dp: `F0` 2.98, 2.43, 1.40 eV at 2, 4, 6 divisions with a vanishing long-wavelength
+  head, read as metallic screening left by partial weights of the bands at the Fermi level (not verified). (3) The
+  disentangled bands keep the electron count (19.000 in the outer bands at 6x6x6).
+- Snellius: `reports/downfold/snellius_srvo3_dp.sbatch`, job 29893607 (3 h 22 min, four variants); the mesh size must
+  be passed with `sbatch --export=ALL,NK=6`.
+- Full suite 222 passed, 47 skipped. Stage 5 not committed yet.
+- Next: Stage 6 of the plan.

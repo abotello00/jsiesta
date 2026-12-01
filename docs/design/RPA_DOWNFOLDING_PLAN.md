@@ -266,6 +266,11 @@ External references:
    Wannier90 interface (Stage 9) is the remedy if this matters for the target systems.
 3. **Entangled bands**: the two variants give different numbers by construction; the plan implements both and
    reports both.
+   **Measured in Stage 5 (D-067), SrVO3 d-p model at 6x6x6:** d-dp `F0` 3.35 eV with the disentanglement (published
+   3.2 and 3.3); dp-dp 10.17 and 10.04 eV with the two methods (published 10.1). The weighted method does not
+   converge with the mesh for d-dp (`F0` 2.98, 2.43, 1.40 eV at 2, 4, 6 divisions; the long-wavelength screening
+   becomes metallic), so the disentanglement is the method to use when the correlated shell is only part of a
+   metallic band.
 4. **Long wavelength limit and q convergence** of `U` (slow, like exact exchange in plane-wave codes).
 5. **Mesh integration of the plane-wave matrix elements**: same quality as the other mesh integrals (the plane-wave
    cut-off is far below the mesh cut-off); checked by the mesh-cut-off dependence of `M`.
@@ -288,7 +293,7 @@ External references:
 | 2 | Full RPA: static `P`, long wavelength limit with overlap correction, dielectric matrix, macroscopic dielectric constant, closure term for the missing empty states | `tests/test_downfold_polarisation.py`; ABINIT, basis series for Si (risk 1) | done (D-064) |
 | 3 | Target space for separated bands: projection on trial orbitals, `t(R)` on the Wigner-Seitz set, occupations, orbitals on the mesh with centres and spreads | `tests/test_downfold_target.py`; SrVO3 `t2g` hoppings against published values | done (D-065) |
 | 4 | cRPA: `P_r`, `W_r`, `U_ijkl(R)`, bare `v`, singularity treatment, q convergence | `tests/test_downfold_interaction.py`; SrVO3 `t2g` against published values (ABINIT cRPA not run) | done (D-066) |
-| 5 | Entangled bands: disentanglement and weighted method | separated-band limit recovered; literature case | open |
+| 5 | Entangled bands: disentanglement and weighted method | `tests/test_downfold_entangled.py`; SrVO3 d-p model against published values (by hand) | done (D-067) |
 | 6 | Two-dimensional materials: truncated Coulomb kernel, q convergence, long-range `U(R)` | vacuum-height independence; published layer | open |
 | 7 | `nspin` 2; imaginary-frequency `U` | static limit; spin-degenerate limit | open |
 | 8 | Interface: `Results.downfold`, fdf keys, `_hr.dat` and HDF5 output for TRIQS, theory page, tutorial | docs build, round trip of the files | open |
