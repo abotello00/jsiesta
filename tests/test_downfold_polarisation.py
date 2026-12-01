@@ -138,3 +138,19 @@ def test_silicon_dielectric_matrix_against_abinit() -> None:
     # measured: head 2.3 % -> 1.5 %; screening of the other plane waves 18.5 % -> 3.5 %
     assert errors[False][0] < 0.03 and 0.12 < errors[False][1] < 0.22
     assert errors[True][0] < 0.02 and errors[True][1] < 0.05
+
+    # imaginary frequencies (ABINIT with contour-deformation frequencies 0.3 and 3 Ha, ``scr_k4_imfreq.abi``)
+    ref_w = np.load(REFERENCE.with_name("si_rpa_imfreq_reference.npz"))
+    assert np.abs(ref_w["k4_epsm1"][:, 0] - ref["k4_epsm1"]).max() < 1e-7 and np.all(ref_w["k4_g"] == ref["k4_g"])
+    for iw, bound_without, bound_with in ((2, (0.20, 0.30), 0.045), (4, (0.40, 0.55), 0.065)):
+        omega = float(ref_w["k4_frequencies_ha"][iw])
+        em1_ref = ref_w["k4_epsm1"][iq, iw]
+        screening_ref = 1.0 - np.diag(em1_ref).real
+        for closure in (False, True):
+            p = resp.polarisation(q, g_int, closure=closure, frequency_ha=omega)
+            em1 = inverse_dielectric_matrix(p, cell, q, g_int)[np.ix_(pos, pos)]
+            rel = (np.abs((1.0 - np.diag(em1).real) - screening_ref) / screening_ref)[1:].max()
+            # measured without closure 25.0 % (0.3 Ha) and 47.2 % (3 Ha): the states missing in the basis carry
+            # the high-frequency response; with closure 3.4 % and 5.3 %
+            assert (rel < bound_with) if closure else (bound_without[0] < rel < bound_without[1])
+            assert abs(em1[0, 0].real - em1_ref[0, 0].real) < 0.005

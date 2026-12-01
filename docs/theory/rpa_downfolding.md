@@ -223,3 +223,32 @@ $$\Big\langle (\tilde\epsilon^{-1}_{\mathbf{00}} - 1)\, v \Big\rangle = -2\pi L 
 
 with $a$ from the head at a small wavevector in the plane. At long distance the interaction of the model is the
 bare one, $1/R$.
+
+## TheoryNode: theory.frequency_and_spin_dependent_screening
+
+At an imaginary frequency $i\omega$ the polarisation is
+
+$$P_{\mathbf G\mathbf G'}(\mathbf q, i\omega) = \frac{g_s}{N_k V} \sum_{\mathbf k} \sum_{nm} \frac{f_{n\mathbf k} - f_{m\mathbf k+\mathbf q}}{\varepsilon_{n\mathbf k} - \varepsilon_{m\mathbf k+\mathbf q} + i\omega}\, M_{nm}^*(\mathbf G)\, M_{nm}(\mathbf G') .$$
+
+With time-reversal symmetry a transition and its reversed partner have the same matrix elements, and their sum
+replaces $1/\Delta$ by a real, even function of the frequency,
+
+$$\frac{1}{\Delta + i\omega} + \frac{1}{\Delta - i\omega} = \frac{2\Delta}{\Delta^2 + \omega^2}, \qquad \Delta = \varepsilon_{n\mathbf k} - \varepsilon_{m\mathbf k+\mathbf q} ,$$
+
+so the matrix stays Hermitian and negative semi-definite, decreases in magnitude with the frequency and falls as
+$\omega^{-2}$. No broadening enters. The closure term for the states outside the basis uses the same function of
+its mean excitation energy; because it is built from the missing part of the f-sum rule, the coefficient of
+$\omega^{-2}$ is then the complete one. The screened interaction $W_r(i\omega)$ rises from the static value to the
+bare interaction.
+
+For a spin-polarised calculation each spin channel has its own states and its own polarisation $P^\sigma$ (the
+formula above with $g_s = 1$). The screening acts on the charge, so the dielectric matrix contains their sum,
+
+$$\tilde\epsilon = 1 - v^{1/2} \big( P^\uparrow + P^\downarrow \big) v^{1/2} ,$$
+
+with the transitions inside the target bands left out in each channel. The localised orbitals depend on the spin,
+and the interaction is given for every pair of spins,
+
+$$U^{\sigma\sigma'}_{ijkl}(\mathbf R) = \frac{1}{N_q V} \sum_{\mathbf q} e^{-i\mathbf q\cdot\mathbf R} \sum_{\mathbf G\mathbf G'} \rho^{\sigma}_{ji}(\mathbf q+\mathbf G)^*\, W_{\mathbf G\mathbf G'}(\mathbf q)\, \rho^{\sigma'}_{kl}(\mathbf q+\mathbf G') .$$
+
+For equal channels this is the interaction of the unpolarised calculation.

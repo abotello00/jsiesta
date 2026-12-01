@@ -555,3 +555,20 @@
   vectors as columns to `make_structure`, which takes rows; the library was not at fault.
 - Full suite 226 passed, 47 skipped.
 - Next: Stage 7 (`nspin` 2, imaginary-frequency `U`).
+
+### 2026-12-01 — RPA down-folding, stage 7: imaginary frequency and spin-polarised screening (Claude Code)
+- Stage 6 committed (`09b86f2`). D-069: `frequency_ha` in the polarisation, its closure term and
+  `screening_matrix`; several spin channels in `screening_matrix`, `densities_right` in `coulomb_integrals`;
+  `tests/test_downfold_spin_frequency.py`; ABINIT reference at imaginary frequencies
+  (`tests/fixtures/abinit_rpa/si_rpa_imfreq_reference.npz`, run with the local ABINIT 10.9.0 in
+  `reports/abinit_ref/si_k4_imw`); published graphene values in `tests/fixtures/crpa_published/graphene_pz.json`;
+  theory node `theory.frequency_and_spin_dependent_screening`, API page, plan.
+- Found: (1) Si against ABINIT at imaginary frequencies: within 5.3 % with the closure term, up to 47 % off
+  without it at 3 Ha. (2) SrVO3 `t2g` `U(i w)` at 6x6x6: 3.41 (static), 3.86, 7.45, 12.97, 15.43 eV at 0.1, 0.5, 2,
+  8 Ha, bare 15.85. (3) The symmetry `(ij|W|kl) = (kl|W|ij)` of the screened integrals holds only to first order
+  in the small wavevector used for `q = 0`. (4) With a minimal basis the pi orbitals of O2 are the same for both
+  spins by construction; the test uses DZ.
+- Open: a fully spin-polarised hydrogen lattice (one atom per cell, PBE, `nspin` 2) does not converge in the SCF and
+  its minority Hamiltonian is unphysical; not investigated. No magnetic solid was down-folded.
+- Full suite 230 passed, 47 skipped. Stage 7 not committed yet.
+- Next: Stage 8 (interface, fdf keys, files for TRIQS, tutorial).

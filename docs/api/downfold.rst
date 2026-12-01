@@ -56,4 +56,11 @@ nor interact. The k-mesh must have one division along the normal. The bands of t
 symmetry with ``Disentanglement(..., min_projection=1e-6)``, which leaves out the bands without a component on the
 trial orbitals (the bands that are even under the mirror plane when the trial orbitals are ``pz`` orbitals).
 
+``frequency_ha`` in ``StaticResponse.polarisation`` and ``screening_matrix`` gives the screening at an imaginary
+frequency, and with it ``U(i omega)`` from ``coulomb_integrals``. For a spin-polarised calculation one
+``StaticResponse`` is built per spin channel (from the Hamiltonian of that channel, with ``spin_degeneracy=1``) and
+the list is passed to ``screening_matrix`` with one set of excluded bands per channel; the target space and the pair
+densities are built per channel, and ``coulomb_integrals(densities, ..., densities_right=...)`` gives the interaction
+between the orbitals of two spins.
+
 .. include:: ../_generated/api/downfold.inc

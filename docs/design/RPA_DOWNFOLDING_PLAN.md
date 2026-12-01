@@ -156,6 +156,10 @@ built from `U` and `n`. A constrained-GW one-body part is out of scope.
 Static first. Then `U(i w)` on an imaginary-frequency grid (smooth, no broadening parameter); real frequencies with
 a broadening only if needed.
 
+Measured in Stage 7 (D-069): silicon against ABINIT at imaginary frequencies up to 3 Ha, screening within 5.3 % with
+the closure term (up to 47 % without it at 3 Ha). SrVO3 `t2g` `U(i w)`: 3.41, 3.86, 7.45, 12.97, 15.43 eV at 0, 0.1,
+0.5, 2, 8 Ha, bare 15.85. Real frequencies are not implemented.
+
 ### 4.8 Components and interface
 
 | Piece | Where | Language |
@@ -299,7 +303,7 @@ External references:
 | 4 | cRPA: `P_r`, `W_r`, `U_ijkl(R)`, bare `v`, singularity treatment, q convergence | `tests/test_downfold_interaction.py`; SrVO3 `t2g` against published values (ABINIT cRPA not run) | done (D-066) |
 | 5 | Entangled bands: disentanglement and weighted method | `tests/test_downfold_entangled.py`; SrVO3 d-p model against published values (by hand) | done (D-067) |
 | 6 | Two-dimensional materials: truncated Coulomb kernel, q convergence, long-range `U(R)` | `tests/test_downfold_layer.py` (vacuum-height independence); graphene `pz` against published values (by hand) | done (D-068) |
-| 7 | `nspin` 2; imaginary-frequency `U` | static limit; spin-degenerate limit | open |
+| 7 | `nspin` 2; imaginary-frequency `U` | `tests/test_downfold_spin_frequency.py` (spin-degenerate limit, triplet molecule, frequency identities); Si at imaginary frequencies against ABINIT | done (D-069) |
 | 8 | Interface: `Results.downfold`, fdf keys, `_hr.dat` and HDF5 output for TRIQS, theory page, tutorial | docs build, round trip of the files | open |
 | 9 | Optional: Wannier90 interface; GPU gather; symmetry reduction of `q` | measured | open |
 

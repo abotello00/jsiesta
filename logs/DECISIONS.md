@@ -1716,3 +1716,44 @@
   without a mirror plane or with a polar axis (wings dropped). A metallic layer: the head model assumes a gapped
   constrained polarisation. Anisotropic layers (the disc average is isotropic). Wires and molecules. A second
   material (a transition-metal dichalcogenide). Symmetry mapping was used for the hexagonal group only in this stage.
+
+## D-069: Imaginary-frequency screening and spin-polarised constrained RPA (2026-12-01)
+
+- **Why:** Stage 7 of `docs/design/RPA_DOWNFOLDING_PLAN.md`: the interaction of the model as a function of the
+  frequency, `U(i omega)`, and the down-folding of a spin-polarised calculation.
+- **Decision (frequency):** `StaticResponse.polarisation(..., frequency_ha=omega)` and `screening_matrix(...,
+  frequency_ha=omega)`. With time-reversal symmetry a transition of energy `Delta` and its reversed partner give
+  the weight `2 (f_n - f_m) Delta / (Delta^2 + omega^2)`, so the matrix stays Hermitian and no broadening is
+  needed; without time reversal a non-zero frequency is refused. The closure term uses the same function of its
+  mean excitation energy. Real frequencies are not implemented.
+- **Decision (spin):** `screening_matrix` accepts one `StaticResponse` per spin channel (each from the Hamiltonian
+  of its channel with `spin_degeneracy=1`) and sums their polarisations, with one set of excluded bands or
+  probabilities per channel. Target space and pair densities are built per channel with the existing functions;
+  `coulomb_integrals(densities, ..., densities_right=other)` gives `U` between the orbitals of two spins. No new
+  class. `nspin` 4 and 8 (spinors) are not covered.
+- **Effect (ABINIT, silicon, new reference):** `tests/fixtures/abinit_rpa/si_rpa_imfreq_reference.npz` (ABINIT
+  10.9.0, 4x4x4, 150 bands, 6 Ha, imaginary frequencies 0.1, 0.3, 1, 3 Ha; input and extraction script beside it).
+  jsiesta DZP against it, head at long wavelength for the frequencies 0, 0.1, 0.3, 1, 3 Ha: 0.0467, 0.0738, 0.2258,
+  0.7097, 0.9541 with closure against 0.0453, 0.0725, 0.2252, 0.7089, 0.9533. At `q` = (1/4, 0, 0), largest error
+  of the screening of the other plane waves: without closure 18.5, 20.0, 25.0, 37.1, 47.2 %; with closure 3.5,
+  3.5, 3.4, 0.7, 5.3 %. The states missing in the orbital basis carry a growing share of the response at high
+  frequency, and the closure term supplies it. Two of the frequencies are in
+  `tests/test_downfold_polarisation.py::test_silicon_dielectric_matrix_against_abinit`.
+- **Effect (tests, `tests/test_downfold_spin_frequency.py`, 3 tests, 26 s, 890 MiB):** silicon computed with two
+  spin channels gives the screening matrices and the direct integrals of the unpolarised calculation to 1e-5; the
+  polarisation is continuous at zero frequency, Hermitian, decreasing, and falls as the inverse square; `W(i omega)`
+  of the full RPA rises to within 1 % of the bare value at 50 Ha; triplet O2 (DZ): the bare interaction is exactly
+  symmetric between the spin pairs and differs between the channels, the screened one is symmetric to first order
+  in the small wavevector of `q = 0` (3.4e-4 Ha of 0.75). Full suite: 230 passed, 47 skipped, 1 deselected, 1191 s
+  (`reports/full_suite_downfold7.log`).
+- **Effect (SrVO3 `t2g`, by hand, explicit basis, 6x6x6, 10 Ha, closure, Snellius jobs 29933868 to 29933871 and
+  29936801, about 50 to 60 minutes each on 24 cores):** `U`, `U'`, `J`, `V(100)` in eV at the imaginary frequencies
+  0, 0.1, 0.5, 2, 8 Ha: 3.41, 2.42, 0.47, 0.70; 3.86, 2.86, 0.48, 0.84; 7.45, 6.39, 0.51, 1.77; 12.97, 11.83, 0.54,
+  3.16; 15.43, 14.19, 0.58, 3.73; bare 15.85, 14.56, 0.61, 3.79. Head of the inverse dielectric matrix 0.170, 0.207,
+  0.454, 0.827, 0.982.
+- **Not checked:** no published `U(i omega)` was compared (published curves are on the real axis). No magnetic
+  solid was run: the spin-polarised path is tested by the degenerate limit and on a molecule only. A fully polarised
+  hydrogen lattice did not converge in the SCF with PBE (empty minority channel), which is outside this work and
+  not investigated. Spin-flip (transverse) screening and `nspin` 4 and 8. Real frequencies, analytic continuation,
+  a frequency grid and its integration weights. The closure term at finite frequency was compared with ABINIT for
+  silicon only. Layers at finite frequency (the head model assumes a gapped constrained polarisation).

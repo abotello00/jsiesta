@@ -312,28 +312,33 @@ class ScreeningMatrix:
 
 
 def screening_matrix(
-    response: StaticResponse,
+    response: StaticResponse | Sequence[StaticResponse],
     q_int: Any,
     cutoff_ha: float,
-    exclude_bands: Sequence[int] | None = None,
+    exclude_bands: Any | None = None,
     closure: bool = True,
     small_q_direction: Any = (1.0, 2.0, 3.0),
     small_q_length: float = 1e-3,
     exclude_probability: Any | None = None,
     truncation: int | None = None,
+    frequency_ha: float = 0.0,
 ) -> ScreeningMatrix:
     r"""Screening matrix :math:`\tilde\epsilon^{-1} - 1` at a wavevector of the k-mesh.
 
     Theory:
         The inverse of :math:`\delta - 4\pi P/(|\mathbf{q}+\mathbf{G}||\mathbf{q}+\mathbf{G}'|)` minus the
-        identity, with the full polarisation or the constrained one.
+        identity, with the full polarisation or the constrained one. For a spin-polarised calculation the
+        polarisation is the sum of those of the two spin channels: the screening acts on the charge and is the
+        same for both spins.
 
     Algorithm:
         ``StaticResponse.polarisation`` and a dense inversion. At :math:`\mathbf{q} = 0` the polarisation is
         computed at a small wavevector along ``small_q_direction`` with the plane waves of :math:`\mathbf{q} = 0`.
 
     Parameters:
-        response: Static response of the converged Hamiltonian on the k-mesh.
+        response: Static response of the converged Hamiltonian on the k-mesh, or one response per spin channel
+            (each built with ``spin_degeneracy=1`` from the Hamiltonian of its channel). With several responses
+            ``exclude_bands`` and ``exclude_probability`` are sequences with one entry per response.
         q_int: Wavevector in units of the mesh spacing (integers, component ``a`` between 0 and ``N_a - 1``).
         cutoff_ha: Cut-off of the product basis, :math:`|\mathbf{q}+\mathbf{G}|^2/2` in Hartree.
         exclude_bands: Target bands whose mutual transitions are left out (constrained polarisation); ``None``
@@ -345,6 +350,7 @@ def screening_matrix(
             ``StaticResponse.polarisation``.
         truncation: Lattice vector normal to a layer, for the truncated interaction of ``coulomb_kernel``. The
             small wavevector is then taken in the plane of the layer.
+        frequency_ha: Imaginary frequency in Hartree; zero for the static screening.
 
     Returns:
         The ``ScreeningMatrix``.
@@ -355,6 +361,19 @@ def screening_matrix(
     SIESTA Mapping:
         None.
     """
+    if isinstance(response, StaticResponse):
+        responses: list[StaticResponse] = [response]
+        excluded_sets: list[Any] = [exclude_bands]
+        probabilities: list[Any] = [exclude_probability]
+    else:
+        responses = list(response)
+        excluded_sets = [None] * len(responses) if exclude_bands is None else list(exclude_bands)
+        probabilities = [None] * len(responses) if exclude_probability is None else list(exclude_probability)
+        if len(excluded_sets) != len(responses) or len(probabilities) != len(responses):
+            raise ValueError("one set of excluded bands (or probabilities) per response is needed")
+        if any(r.k_divisions != responses[0].k_divisions for r in responses):
+            raise ValueError("the responses must share the k-mesh")
+    response = responses[0]
     q_i = np.asarray(q_int, dtype=np.int64).reshape(3)
     q = q_i / np.asarray(response.k_divisions)
     g_int, _ = plane_wave_vectors(response.cell, q, cutoff_ha)
@@ -367,7 +386,11 @@ def screening_matrix(
             d[truncation] = 0.0
         q = d * (small_q_length / np.linalg.norm(response.recip @ d))
         small_q = float(small_q_length)
-    p = response.polarisation(q, g_int, closure=closure, exclude_bands=exclude_bands, exclude_probability=exclude_probability)
+    p = np.zeros((g_int.shape[0],) * 2, dtype=np.complex128)
+    for item, bands, probability in zip(responses, excluded_sets, probabilities, strict=True):
+        p += item.polarisation(
+            q, g_int, closure=closure, exclude_bands=bands, exclude_probability=probability, frequency_ha=frequency_ha
+        )
     inverse = inverse_dielectric_matrix(p, response.cell, q, g_int, truncation)
     return ScreeningMatrix(q_int=q_i, g_int=g_int, matrix=inverse - np.eye(g_int.shape[0]), small_q=small_q)
 
@@ -501,6 +524,7 @@ def coulomb_integrals(
     screening: Sequence[ScreeningMatrix] | None = None,
     alpha: float | None = None,
     truncation: int | None = None,
+    densities_right: PairDensities | None = None,
 ) -> np.ndarray:
     r"""Coulomb integrals :math:`(ij|W|kl)(\mathbf{R})` between localised orbitals.
 
@@ -533,9 +557,11 @@ def coulomb_integrals(
         alpha: Width of the auxiliary function of the singular term, Bohr^2.
         truncation: Lattice vector normal to a layer, for the truncated interaction; the screening matrices
             must have been computed with the same value.
+        densities_right: Pair densities of the second pair of orbitals ``(k, l)`` when they differ from those of
+            the first pair, for example the orbitals of the other spin channel. Same cell, mesh and cut-off.
 
     Returns:
-        Complex array ``(n_r, n_w, n_w, n_w, n_w)`` in Hartree, element ``[r, i, j, k, l]``.
+        Complex array ``(n_r, n_w, n_w, n_w', n_w')`` in Hartree, element ``[r, i, j, k, l]``.
 
     Invariants:
         With screening matrices equal to zero the result is the bare one.
@@ -548,20 +574,33 @@ def coulomb_integrals(
     volume = float(abs(np.linalg.det(densities.cell)))
     r = np.atleast_2d(np.asarray(r_int, dtype=np.int64))
     n_w = densities.values.shape[0]
-    rho = densities.values.reshape(n_w * n_w, -1)  # [ij, m]
-    rho_left = np.conj(densities.values.transpose(1, 0, 2)).reshape(n_w * n_w, -1)  # [ij, m] = conj(rho_ji)
+    other = densities if densities_right is None else densities_right
+    if other is not densities and (
+        other.k_divisions != densities.k_divisions
+        or other.m_int.shape != densities.m_int.shape
+        or np.any(other.m_int != densities.m_int)
+        or np.abs(other.cell - densities.cell).max() > 1e-10
+    ):
+        raise ValueError("the two sets of pair densities must share the cell, the k-mesh and the wavevectors")
+    n_x = other.values.shape[0]
+    # index [ij, m]. rho_left carries the first pair (i, j), rho_right the second pair (k, l), both as they enter the
+    # bare sum; the screening part uses the complex conjugates rho_ij and conj(rho_lk) (see below).
+    rho_left = np.conj(densities.values.transpose(1, 0, 2)).reshape(n_w * n_w, -1)  # conj(rho_ji)
+    rho_right = other.values.reshape(n_x * n_x, -1)  # rho_kl
+    rho_first = densities.values.reshape(n_w * n_w, -1)  # rho_ij
+    rho_second = np.conj(other.values.transpose(1, 0, 2)).reshape(n_x * n_x, -1)  # conj(rho_lk)
     vectors = densities.wavevectors()
     if np.sum(vectors[0] ** 2) > 1e-14:
         raise ValueError("the first stored wavevector must be zero")
     kernel = coulomb_kernel(densities.cell, vectors, truncation)
     weight = singular_term_weight(densities.cell, densities.k_divisions, alpha, truncation)
-    head = 4.0 * np.pi * weight * np.outer(rho_left[:, 0], rho[:, 0])
+    head = 4.0 * np.pi * weight * np.outer(rho_left[:, 0], rho_right[:, 0])
 
-    out = np.empty((r.shape[0], n_w * n_w, n_w * n_w), dtype=np.complex128)
+    out = np.empty((r.shape[0], n_w * n_w, n_x * n_x), dtype=np.complex128)
     reduced = densities.m_int / n[None, :]
     for ir, vec in enumerate(r):
         phase = np.exp(-2j * np.pi * (reduced @ vec))
-        out[ir] = (rho_left * (kernel * phase)[None, :]) @ rho.T / (n_q * volume) + head
+        out[ir] = (rho_left * (kernel * phase)[None, :]) @ rho_right.T / (n_q * volume) + head
 
     if screening is not None:
         if len(screening) != n_q:
@@ -583,7 +622,7 @@ def coulomb_integrals(
             scaled = x * root[:, None] * root[None, :]
             # the matrices are stored as X(G, G') = int int e^{+i(q+G).r} X(r, r') e^{-i(q+G').r'} / V (the convention
             # of the polarisation), hence rho_ij on the left and conj(rho_lk) on the right, with e^{+iq.R}
-            term = (rho[:, pos] @ scaled) @ rho_left[:, pos].T / (n_q * volume)
+            term = (rho_first[:, pos] @ scaled) @ rho_second[:, pos].T / (n_q * volume)
             q_phase = np.exp(2j * np.pi * (r @ (item.q_int / n)))
             out += q_phase[:, None, None] * term[None]
             if at_zero and truncation is None:
@@ -597,8 +636,8 @@ def coulomb_integrals(
                 x_r = slope * radius
                 mean = 1.0 - 2.0 * x_r / 3.0 if abs(x_r) < 1e-4 else 2.0 * (x_r - np.log1p(x_r)) / x_r**2
                 value = -2.0 * np.pi * height * slope * mean / (n_q * volume)
-                out += (value * np.outer(rho_left[:, 0], rho[:, 0]))[None]
-    return out.reshape(r.shape[0], n_w, n_w, n_w, n_w)
+                out += (value * np.outer(rho_left[:, 0], rho_right[:, 0]))[None]
+    return out.reshape(r.shape[0], n_w, n_w, n_x, n_x)
 
 
 def kanamori_parameters(integrals: Any) -> tuple[float, float, float]:

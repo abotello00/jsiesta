@@ -1,0 +1,32 @@
+{
+ "system": "freestanding graphene, pz model (two orbitals per cell)",
+ "units": "eV",
+ "wehling_2011": {
+  "reference": "Wehling, Sasioglu, Friedrich, Lichtenstein, Katsnelson, Bluegel, Phys. Rev. Lett. 106, 236805 (2011), Table I",
+  "method": "FLAPW (FLEUR), PBE, a = 2.47 Ang, cRPA with SPEX, projected pz Wannier functions, 16x16x1 k, periodic cell of finite height without Coulomb truncation",
+  "bare": {
+   "U00": 17.0,
+   "U01": 8.5,
+   "U02": 5.4,
+   "U03": 4.7
+  },
+  "crpa": {
+   "U00": 9.3,
+   "U01": 5.5,
+   "U02": 4.1,
+   "U03": 3.6
+  }
+ },
+ "roesner_2015": {
+  "reference": "Roesner, Sasioglu, Friedrich, Bluegel, Wehling, Phys. Rev. B 92, 085102 (2015), Table I",
+  "method": "same codes, cRPA k-mesh 16x16x1, extrapolated in the vacuum height",
+  "crpa": {
+   "U00": 9.7,
+   "U01": 5.3,
+   "U02": 3.8,
+   "U03": 3.5,
+   "U04": 3.0,
+   "U05": 2.8
+  }
+ }
+}

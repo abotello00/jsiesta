@@ -64,3 +64,15 @@ def test_published_srvo3_dp_model_values_are_consistent() -> None:
     amadon = refs["amadon_2014"]
     assert abs(amadon["d-dp"]["U"] - ddp["slater"]["F0"]) <= 0.2 and abs(amadon["d-dp"]["v"] - ddp["slater"]["F0_bare"]) <= 0.2
     assert amadon["dp-dp"]["U"] > amadon["d-dp"]["U_diag"] > amadon["d-dp"]["U"] > 0
+
+
+def test_published_graphene_values_are_ordered() -> None:
+    """Graphene pz model (Wehling 2011, Roesner 2015): screened below bare, decreasing with distance."""
+    data = json.loads((_FIXTURES / "crpa_published" / "graphene_pz.json").read_text())
+    names = ["U00", "U01", "U02", "U03"]
+    bare = [data["wehling_2011"]["bare"][n] for n in names]
+    for key in ("wehling_2011", "roesner_2015"):
+        screened = [data[key]["crpa"][n] for n in names]
+        assert all(s < b for s, b in zip(screened, bare, strict=True))
+        assert screened == sorted(screened, reverse=True)
+    assert bare == sorted(bare, reverse=True)

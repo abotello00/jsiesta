@@ -46,3 +46,17 @@ meant for a comparison with the same mesh, not as the dielectric constant of sil
 Run `abinit si_k4.abi` (about 1.5 minutes on 4 cores; 6 minutes for 6x6x6), then `abinit scr_k4.abi` in the same
 directory after changing `getwfk_filepath` to the wave-function file of data set 2, and
 `python extract.py <directory containing si_k4 and si_k6>`.
+
+## Imaginary frequencies
+
+`si_rpa_imfreq_reference.npz` (from `extract_imfreq.py`, input `scr_k4_imfreq.abi`: the 4x4x4 screening run with 150
+bands and 6 Ha, `gwcalctyp 2`, `nfreqre 1`, and the imaginary frequencies 0.1, 0.3, 1 and 3 Ha given through
+`cd_customnimfrqs` and `cd_imfrqs`):
+
+- `k4_frequencies_ha`: 0 and the four imaginary frequencies (Hartree).
+- `k4_epsm1`: inverse dielectric matrix `[q, frequency, G, G']` on the same q-points and reciprocal vectors as the
+  static reference; the zero-frequency slice equals `k4_epsm1` of `si_rpa_reference.npz` to 7e-9.
+- Head at q -> 0 for the five frequencies: 0.0453, 0.0725, 0.2252, 0.7089, 0.9533.
+
+Regenerate with `abinit scr_k4_imfreq.abi` in the directory of the 4x4x4 run (about half a minute on 4 cores) and
+`python extract_imfreq.py <that directory>`.

@@ -166,6 +166,7 @@ class StaticResponse:
         closure_max_exhaustion: float = 0.9,
         exclude_bands: Any | None = None,
         exclude_probability: Callable[[np.ndarray, np.ndarray, np.ndarray], np.ndarray] | None = None,
+        frequency_ha: float = 0.0,
     ) -> np.ndarray:
         r"""Static polarisation matrix :math:`P_{\mathbf{G}\mathbf{G}'}(\mathbf{q})`.
 
@@ -199,6 +200,10 @@ class StaticResponse:
                 ``Disentanglement.probabilities``. A transition between the bands :math:`n\mathbf{k}` and
                 :math:`m\mathbf{k}+\mathbf{q}` is then weighted with :math:`1 - p_n p_m` (weighted method for
                 entangled bands). Not to be combined with ``exclude_bands``.
+            frequency_ha: Imaginary frequency :math:`\omega` in Hartree (not negative). The weight of a
+                transition with energy difference :math:`\Delta` and its time-reversed partner becomes
+                :math:`2 (f_n - f_m)\Delta/(\Delta^2 + \omega^2)`, and the closure term uses the same function of
+                its mean excitation energy. It needs ``time_reversal``; the matrix stays Hermitian.
 
         Returns:
             Complex Hermitian matrix ``(n_g, n_g)`` in atomic units (Hartree\ :sup:`-1` Bohr\ :sup:`-3`).
@@ -233,6 +238,9 @@ class StaticResponse:
             raise ValueError("give either exclude_bands or exclude_probability, not both")
         if closure and not time_reversal:
             raise ValueError("the closure correction assumes time-reversal symmetry")
+        omega = float(frequency_ha)
+        if omega < 0.0 or (omega > 0.0 and not time_reversal):
+            raise ValueError("the imaginary frequency must not be negative and needs time-reversal symmetry")
         small = qg_norm < 0.1 * np.linalg.norm(self.recip, axis=0).min()
         p = np.zeros((g.shape[0], g.shape[0]), dtype=np.complex128)
         for ik, k in enumerate(self.kpoints):
@@ -244,7 +252,7 @@ class StaticResponse:
             if closure:
                 term, m_all, rows_all = self._closure_term(
                     k, q, g, self.energies[ik], self.occupations[ik], self.coefficients[ik], e_kq_all[ik],
-                    c_kq_all[ik], fix, small, closure_max_exhaustion,
+                    c_kq_all[ik], fix, small, closure_max_exhaustion, omega,
                 )
                 p += term
                 shared = (m_all, rows_all)  # matrix elements of the occupied states with every state at k + q
@@ -258,7 +266,7 @@ class StaticResponse:
                     continue
                 de = e_k[rows][:, None] - e_q[cols][None, :]
                 df = f_k[rows][:, None] - f_q[cols][None, :]
-                weight = self._weights(de, df, 0.5 * (e_k[rows][:, None] + e_q[cols][None, :]))
+                weight = self._weights(de, df, 0.5 * (e_k[rows][:, None] + e_q[cols][None, :]), omega)
                 partial_r = (f_k[rows] > _OCC_TOL) & (f_k[rows] < 1.0 - _OCC_TOL)
                 partial_c = (f_q[cols] > _OCC_TOL) & (f_q[cols] < 1.0 - _OCC_TOL)
                 both_partial = partial_r[:, None] & partial_c[None, :]
@@ -298,6 +306,7 @@ class StaticResponse:
         fix: np.ndarray,
         small: np.ndarray,
         max_exhaustion: float,
+        omega: float = 0.0,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         r"""Completeness correction of one k-point for the states that the orbital basis does not contain.
 
@@ -313,6 +322,8 @@ class StaticResponse:
         term (the harmonic mean of the energies is below their mean). No correction where the moment or the
         weight is not positive, where the basis exhausts more than ``max_exhaustion`` of the sum rule (the mean
         energy is then a ratio of two small numbers), and for plane waves with :math:`\mathbf{q}+\mathbf{G} \to 0`.
+        At an imaginary frequency :math:`\omega` the factor :math:`1/\Delta` becomes
+        :math:`\Delta/(\Delta^2 + \omega^2)`.
         """
         pw = self.planewaves
         n = pw.mesh_shape
@@ -340,12 +351,18 @@ class StaticResponse:
             total = 0.5 * np.sum(qg * qg, axis=1) + qg @ momentum[iv]
             moment = total - (np.abs(mv) ** 2) @ (e_q - e_k[v])
             ok = (moment > 0.0) & (weight > 1e-8) & (total - moment < max_exhaustion * total) & ~small
-            inv_root = np.where(ok, np.sqrt(np.maximum(weight, 0.0) / np.where(ok, moment, 1.0)), 0.0)
+            delta = np.where(ok, moment, 1.0) / np.where(ok, weight, 1.0)
+            inv_root = np.where(ok, np.sqrt(delta / (delta * delta + omega * omega)), 0.0)
             out -= 2.0 * f_k[v] * deficit * (inv_root[:, None] * inv_root[None, :])
         return out, m, rows
 
-    def _weights(self, de: np.ndarray, df: np.ndarray, e_mid: np.ndarray) -> np.ndarray:
-        """``(f_n - f_m)/(e_n - e_m)``, with the derivative of the occupation where the energies coincide."""
+    def _weights(self, de: np.ndarray, df: np.ndarray, e_mid: np.ndarray, omega: float = 0.0) -> np.ndarray:
+        """``(f_n - f_m)/(e_n - e_m)``, with the derivative of the occupation where the energies coincide.
+
+        At an imaginary frequency ``omega`` the weight is ``(f_n - f_m)(e_n - e_m)/((e_n - e_m)^2 + omega^2)``.
+        """
+        if omega > 0.0:
+            return np.asarray(df * de / (de * de + omega * omega))
         small = np.abs(de) < 1e-9
         out = np.where(small, 0.0, df / np.where(small, 1.0, de))
         if self.temperature_ha > 0.0 and np.any(small):
