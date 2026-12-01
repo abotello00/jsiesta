@@ -252,3 +252,31 @@ and the interaction is given for every pair of spins,
 $$U^{\sigma\sigma'}_{ijkl}(\mathbf R) = \frac{1}{N_q V} \sum_{\mathbf q} e^{-i\mathbf q\cdot\mathbf R} \sum_{\mathbf G\mathbf G'} \rho^{\sigma}_{ji}(\mathbf q+\mathbf G)^*\, W_{\mathbf G\mathbf G'}(\mathbf q)\, \rho^{\sigma'}_{kl}(\mathbf q+\mathbf G') .$$
 
 For equal channels this is the interaction of the unpolarised calculation.
+
+## TheoryNode: theory.downfolded_model_conventions
+
+The result of the down-folding is the lattice model
+
+$$H = \sum_{ij\mathbf R\sigma} t_{ij}(\mathbf R)\, c^\dagger_{i\mathbf 0\sigma} c_{j\mathbf R\sigma} + \frac{1}{2} \sum_{ijkl}\sum_{\sigma\sigma'} U_{ijkl}\, c^\dagger_{i\sigma} c^\dagger_{j\sigma'} c_{l\sigma'} c_{k\sigma} , \qquad U_{ijkl} = (ik|U|jl) ,$$
+
+written here for the interaction inside one cell. The integrals are stored in charge-density order, $(ij|U|kl)$
+with the orbitals $i$, $j$ of one electron and $k$, $l$ of the other; the array $U_{ijkl}$ of the operator order
+above, which is the one of the interaction Hamiltonians of TRIQS, is its transposition. For a density-density
+Hamiltonian the two-index matrices are
+
+$$U^{\sigma\bar\sigma}_{ij} = (ii|U|jj), \qquad U^{\sigma\sigma}_{ij} = (ii|U|jj) - (ij|U|ji) .$$
+
+The hopping integrals $t_{ij}(\mathbf R) = \langle w_{i\mathbf 0}|H_{KS}|w_{j\mathbf R}\rangle$ are given on the
+lattice vectors of the Wigner-Seitz cell of the supercell of the k-mesh with their degeneracies $d(\mathbf R)$, so
+that $H(\mathbf k) = \sum_{\mathbf R} e^{i\mathbf k\cdot\mathbf R}\, t(\mathbf R)/d(\mathbf R)$; this is the content
+and the convention of the `_hr.dat` file of Wannier90.
+
+The Kohn-Sham Hamiltonian already contains a mean field of the electrons of the model. The model is therefore
+given together with the occupation matrix $n_{ij} = \langle w_i|\hat\rho|w_j\rangle$ (both spins) and the Hartree and
+exchange potentials of the model interaction in the cell,
+
+$$v^H_{ij} = \sum_{kl} (ij|U|lk)\, n_{kl}, \qquad v^x_{ij} = -\frac{1}{2} \sum_{kl} (ik|U|lj)\, n_{kl} ,$$
+
+from which a model solver builds the double-counting correction of its choice. The interaction energy of the
+mean-field state, $\frac{1}{2}\sum_{ij} (v^H + v^x)_{ij}\, n_{ji}$, equals the expectation value of the second term
+of $H$ evaluated with Wick's theorem; this identity ties the two index conventions together and is tested.

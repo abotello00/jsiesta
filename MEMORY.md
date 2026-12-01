@@ -4,7 +4,7 @@
   (`jsiesta_v0.1`, D-001 to D-044) in one commit (D-045). Authorship: `AUTHORS_CONTRIBUTORS.md`.
 - **Current phase:** v0.1 complete: Phases 0–3 of `docs/design/IMPLEMENTATION_PLAN.md`, the review remediation and
   the GPU performance work (D-031 to D-044). Open items are listed under *Open issues*.
-- **Last updated:** 2026-11-30 (D-062 to D-069 RPA down-folding, stages 0 to 7; D-055 Libxc 7, D-056 hybrid functionals on branch `feature/hybrid-functionals`; D-046 to D-048 fixed costs, D-049 and D-050 basis optimisation, D-051 SIESTA restart files, D-052 projection table and test memory, D-053 user interface and documentation)
+- **Last updated:** 2026-12-01 (D-062 to D-070 RPA down-folding, stages 0 to 8; D-055 Libxc 7, D-056 hybrid functionals on branch `feature/hybrid-functionals`; D-046 to D-048 fixed costs, D-049 and D-050 basis optimisation, D-051 SIESTA restart files, D-052 projection table and test memory, D-053 user interface and documentation)
 - **Status rule:** every "validated" entry below names the test that checks it against an *external* reference.
   Self-consistency tests alone do not count. Run `make check` (ruff, mypy, Doxygen + Sphinx -W, KG rebuild, pytest
   with JUnit XML in `reports/`); `make test-refs` makes missing SIESTA references fatal.
@@ -52,8 +52,13 @@
 - Plan and stage table: `docs/design/RPA_DOWNFOLDING_PLAN.md`. Decided: 2D materials and transition-metal oxides,
   static `U` first, output for TRIQS. Stages 0 (references), 1 (plane-wave matrix elements, D-063) and 2 (static
   polarisation and dielectric matrix, D-064), 3 (target space, `t(R)`, D-065) and 4 (cRPA interaction, D-066) done.
-  Stage 5 (entangled bands, D-067) and Stage 6 (layers, D-068) done. Stage 7 (D-069) done, not committed yet. Next: Stage 8 (interface,
+  Stage 5 (entangled bands, D-067) and Stage 6 (layers, D-068) done. Stage 7 (D-069) committed (`6c07fe1`). Stage 8 (D-070) done. Next: optional Stage 9. Stage 8 was (interface,
   TRIQS files).
+- Stage 8 result (`tests/test_downfold_model.py`, tutorial `docs/tutorials/10_effective_model.py`): one call
+  `Results.downfold(orbitals, bands=...)` (`jax_siesta/downfold/model.py`) or `%block Downfold.Orbitals` in the
+  input file; files `<label>_hr.dat` (Wannier90 format) and `<label>.downfold.h5` (needs `h5py`). TRIQS index order
+  `U_ijkl = (ik|jl)`. Open: TRIQS is not installed on this machine, the round trip through it has not run
+  (`test_triqs_reads_the_files` is skipped); the driver refuses `nspin` 2.
 - Stage 7 result (`tests/test_downfold_spin_frequency.py`, ABINIT imaginary-frequency reference in
   `tests/fixtures/abinit_rpa`): `frequency_ha` in `polarisation` and `screening_matrix`; a list of responses (one per
   spin) in `screening_matrix` and `densities_right` in `coulomb_integrals`. Si against ABINIT up to 3 Ha within 5.3 %
@@ -83,7 +88,7 @@
   f shell 21.81, ABINIT 22.08; short-wavelength screening 38 % (DZP) and 19 % (f shell) too weak, 6 % and 2 % with
   `closure=True` (`StaticResponse.polarisation`; parameter-free, silicon only so far). The q -> 0 limit needs the
   overlap correction (default).
-- Code: `jax_siesta/downfold/planewaves.py`, `polarisation.py`, `target.py`, `interaction.py`, `cpp/src/planewave.cpp`, `band_states` in `observables/bands.py`. Production
+- Code: `jax_siesta/downfold/planewaves.py`, `polarisation.py`, `target.py`, `interaction.py`, `entangled.py`, `model.py` (driver, files), `cpp/src/planewave.cpp`, `band_states` in `observables/bands.py`. Production
   route: Bloch states on the mesh + FFT (Si DZP 5.4 s per q at 6x6x6 k); the sparse `a(Q)` route is the check (47 s).
 - References: ABINIT 10.9.0 (`~/Work/codes/abinit-install/bin/abinit`, no PSML reader: use the PseudoDojo `psp8`
   twins) Si RPA screening frozen in `tests/fixtures/abinit_rpa` (dielectric constant 22.08 at 4x4x4, 15.32 at 6x6x6

@@ -44,7 +44,8 @@ def main(argv: list[str] | None = None) -> int:
     Algorithm:
         Parses the arguments, reads the input file (or standard input), runs, prints the report and writes
         ``<SystemLabel>.XV``, ``.DM``, ``.FA``, ``.EIG``, ``.json`` (and ``.bands`` with ``%block BandLines``,
-        ``.nc`` with ``CDF.Save T``) in the output directory.
+        ``.nc`` with ``CDF.Save T``, ``_hr.dat`` and ``.downfold.h5`` with ``%block Downfold.Orbitals``) in the output
+        directory.
 
     Parameters:
         argv: Command-line arguments (default ``sys.argv[1:]``).
@@ -127,6 +128,27 @@ def main(argv: list[str] | None = None) -> int:
     except ImportError as exc:
         print(f"jsiesta: WARNING: {exc}; writing without the .nc file", file=sys.stderr)
         written = write_outputs(results, out_dir, restart_formats=("XV", "DM"), band_lines=calc.info["band_lines"])
+    downfold = calc.info.get("downfold")
+    if downfold and results.converged:
+        _say("")
+        try:
+            options = dict(downfold)
+            model = results.downfold(options.pop("orbitals"), log=_say, **options)
+        except (ValueError, NotImplementedError) as exc:
+            print(f"jsiesta: error in the down-folding: {exc}", file=sys.stderr)
+            return 2
+        for line in model.summary_lines():
+            _say(line)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        model.write_hr(out_dir / f"{results.label}_hr.dat")
+        written["hr"] = out_dir / f"{results.label}_hr.dat"
+        try:
+            model.write_hdf5(out_dir / f"{results.label}.downfold.h5")
+            written["downfold"] = out_dir / f"{results.label}.downfold.h5"
+        except ImportError as exc:
+            print(f"jsiesta: WARNING: {exc}", file=sys.stderr)
+    elif downfold:
+        print("jsiesta: WARNING: the SCF did not converge; the down-folding was skipped", file=sys.stderr)
     _say("")
     _say("jsiesta: files written: " + ", ".join(str(p) for p in written.values()))
     if not results.converged and io.get("must_converge", True):

@@ -3,10 +3,22 @@ Down-folding to an effective Hamiltonian
 
 Post-processing of a converged calculation towards a lattice model of a chosen set of bands: hopping integrals
 between localised orbitals and a Coulomb interaction screened by all other electronic transitions (constrained
-random phase approximation). This part of the code is under construction; the plan and the state of each stage are
-in ``docs/design/RPA_DOWNFOLDING_PLAN.md``.
+random phase approximation). The plan and the state of each stage are in
+``docs/design/RPA_DOWNFOLDING_PLAN.md``; the tutorial :doc:`../tutorials/10_effective_model` is a worked example.
 
-What exists now are the building blocks of the polarisation. ``band_states`` (in the observables section) gives the
+The short way is ``Results.downfold(orbitals, bands=...)`` (the function ``downfold_model``), or a
+``%block Downfold.Orbitals`` in the input file of the ``jsiesta`` command (:doc:`../user_guide/fdf_reference`). It
+returns a ``DownfoldedModel`` with the hopping integrals on the Wigner-Seitz lattice vectors, the occupations,
+centres and spreads of the orbitals, and the bare and screened integrals. Its methods give the bands of the model,
+the averages ``U``, ``U'`` and ``J``, the four-index and two-index interaction arrays in the conventions of the
+TRIQS interaction Hamiltonians, and the Hartree and exchange potentials of the model for a double-counting
+correction. ``write_hr`` writes the hopping integrals in the ``_hr.dat`` format of Wannier90 and ``write_hdf5``
+the whole model to one HDF5 file (needs ``h5py``), both in eV and Angstrom; ``read_hr`` and
+``read_downfolded_model`` read them back. The driver handles calculations without spin polarisation; for a
+spin-polarised one the building blocks below are used directly. The files were not read with TRIQS itself: the
+conventions follow its sources, and a test that does so runs where TRIQS is installed.
+
+The building blocks are the following. ``band_states`` (in the observables section) gives the
 Bloch states at any k-point. ``PlaneWaveMatrices`` evaluates them on the real-space mesh, and
 ``pair_matrix_elements_from_mesh`` gives the matrix elements of a plane wave between two states by a Fourier
 transform. The same matrix elements are available through sparse matrices on the pattern of the overlap

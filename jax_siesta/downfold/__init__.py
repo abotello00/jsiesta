@@ -9,8 +9,8 @@ Theory:
 Algorithm:
     ``planewaves`` gives the plane-wave matrix elements between Bloch states, ``polarisation`` the static
     polarisation and the RPA dielectric matrix, ``target`` the localised orbitals and hopping integrals of
-    separated bands, ``entangled`` the same for bands that cross others, and ``interaction`` the bare and
-    screened Coulomb integrals.
+    separated bands, ``entangled`` the same for bands that cross others, ``interaction`` the bare and
+    screened Coulomb integrals, and ``model`` the driver, the container of the result and its files.
 
 Invariants:
     Nothing here changes the self-consistent calculation; every function is a post-processing step on a converged
@@ -38,6 +38,7 @@ from jax_siesta.downfold.interaction import (
     screening_matrix,
     singular_term_weight,
 )
+from jax_siesta.downfold.model import DownfoldedModel, downfold_model, read_downfolded_model, read_hr
 from jax_siesta.downfold.planewaves import (
     PlaneWaveMatrices,
     pair_matrix_elements,
@@ -55,6 +56,7 @@ from jax_siesta.downfold.target import (
 
 __all__ = [
     "Disentanglement",
+    "DownfoldedModel",
     "PairDensities",
     "PlaneWaveMatrices",
     "ScreeningMatrix",
@@ -63,6 +65,7 @@ __all__ = [
     "bands_in_window",
     "coulomb_integrals",
     "coulomb_kernel",
+    "downfold_model",
     "inverse_dielectric_matrix",
     "kanamori_parameters",
     "map_screening_matrix",
@@ -72,6 +75,8 @@ __all__ = [
     "pair_matrix_elements_from_mesh",
     "plane_wave_vectors",
     "project_target_space",
+    "read_downfolded_model",
+    "read_hr",
     "reduce_wavevectors",
     "screening_matrix",
     "singular_term_weight",

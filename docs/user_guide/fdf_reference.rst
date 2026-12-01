@@ -217,6 +217,77 @@ Files and post-processing
      -
      - Write ``<label>.bands``
 
+Down-folding to a lattice model
+-------------------------------
+
+With a ``%block Downfold.Orbitals`` the command down-folds the converged calculation to a lattice model of
+localised orbitals with a constrained-RPA interaction and writes ``<label>_hr.dat`` and ``<label>.downfold.h5``
+(:doc:`../tutorials/10_effective_model`). These labels do not exist in SIESTA. Atoms, bands, orbitals and lattice
+vectors are counted from one. Exactly one of ``Downfold.Bands``, ``Downfold.Window`` and ``Downfold.OuterBands``
+is needed. Calculations with spin polarisation are not handled.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 34 14 52
+
+   * - Label
+     - Default
+     - Meaning
+   * - ``%block Downfold.Orbitals``
+     -
+     - One trial orbital per line: atom, ``l``, ``m`` (SIESTA convention) and optionally the zeta
+   * - ``Downfold.Bands``
+     -
+     - First and last of the target bands, when no other band crosses them
+   * - ``Downfold.Window``
+     -
+     - Energy window relative to the Fermi level that contains the target bands (two values, eV)
+   * - ``Downfold.OuterBands``
+     -
+     - First and last of the bands from which an entangled target space is built
+   * - ``Downfold.FrozenWindow``
+     -
+     - Window relative to the Fermi level whose bands the model reproduces exactly (two values, eV)
+   * - ``Downfold.Method``
+     - ``disentanglement``
+     - Constrained polarisation for entangled bands: ``disentanglement`` or ``weighted``
+   * - ``Downfold.Correlated``
+     - all
+     - First and last of the orbitals whose interaction is computed
+   * - ``Downfold.ScreeningStates``
+     - all
+     - Disentanglement method: first and last of the model states (in order of energy) left out of the screening
+   * - ``Downfold.MinProjection``
+     - ``0``
+     - Leave out outer bands with a smaller projection on the trial orbitals (selection by symmetry)
+   * - ``Downfold.kgrid``
+     - SCF grid
+     - Three divisions of the mesh of k-points and wavevectors
+   * - ``Downfold.Cutoff``
+     - ``10 Ry``
+     - Plane-wave cut-off of the dielectric matrix
+   * - ``Downfold.DensityCutoff``
+     - six times
+     - Plane-wave cut-off of the products of two orbitals
+   * - ``Downfold.InteractionRange``
+     - ``0 Bohr``
+     - Also compute the interaction between cells up to this distance
+   * - ``Downfold.Truncation``
+     -
+     - Number of the lattice vector normal to a layer: Coulomb interaction cut off between periodic images
+   * - ``Downfold.Frequency``
+     - ``0 eV``
+     - Imaginary frequency of the screening
+   * - ``Downfold.Closure``
+     - ``T``
+     - Correction for the transitions the basis cannot represent
+   * - ``Downfold.Interaction``
+     - ``T``
+     - ``F`` stops after the hopping integrals
+   * - ``Downfold.Spreads``
+     - ``T``
+     - Compute centres and spreads of the orbitals
+
 Accepted and ignored
 --------------------
 

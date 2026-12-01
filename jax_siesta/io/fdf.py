@@ -186,6 +186,10 @@ _FDF_USED = frozenset(
         "PAO.Basis", "User.Basis", "JSiesta.UseSymmetry", "kgrid.UseSymmetry", "JSiesta.Dispersion",
         "MD.TypeOfRun", "MD.Steps", "MD.NumCGsteps", "BandLines", "SCF.MustConverge",
         "HFX.NumberOfGaussians", "HFX.ScreeningTolerance", "HFX.PatternScale",
+        "Downfold.Orbitals", "Downfold.Bands", "Downfold.Window", "Downfold.OuterBands", "Downfold.FrozenWindow",
+        "Downfold.Method", "Downfold.Correlated", "Downfold.ScreeningStates", "Downfold.MinProjection",
+        "Downfold.kgrid", "Downfold.Cutoff", "Downfold.DensityCutoff", "Downfold.InteractionRange",
+        "Downfold.Truncation", "Downfold.Frequency", "Downfold.Closure", "Downfold.Interaction", "Downfold.Spreads",
     )
 )
 _SPIN_MODES = {
@@ -249,6 +253,84 @@ def _initial_moments(
     return moments
 
 
+def _downfold_options(
+    scalars: dict[str, list[str]], blocks: dict[str, list[list[str]]], names: dict[str, str]
+) -> dict[str, Any] | None:
+    """Arguments of ``jax_siesta.downfold.downfold_model`` from the ``Downfold.*`` labels (``None`` without the block).
+
+    Numbers of atoms, bands, orbitals and lattice vectors count from one in the input file and from zero in the
+    returned dictionary. Windows and the frequency default to eV, cut-offs to Ry and the range to Bohr.
+    """
+    if "downfoldorbitals" not in blocks:
+        return None
+    out: dict[str, Any] = {}
+    orbitals = []
+    for row in blocks["downfoldorbitals"]:
+        if len(row) < 3:
+            raise ValueError("Downfold.Orbitals: each line needs atom, l and m (and optionally zeta).")
+        numbers = [int(x) for x in row[:4]] if len(row) > 3 and row[3].lstrip("-").isdigit() else [int(x) for x in row[:3]]
+        orbitals.append((numbers[0] - 1, *numbers[1:]))
+    out["orbitals"] = orbitals
+
+    def band_range(key: str) -> tuple[int, ...] | None:
+        if key not in scalars:
+            return None
+        if len(scalars[key]) < 2:
+            raise ValueError(f"{names[key]}: the first and the last number are needed.")
+        first, last = int(scalars[key][0]), int(scalars[key][1])
+        if first < 1 or last < first:
+            raise ValueError(f"{names[key]}: {first} {last} is not a range of numbers counted from one.")
+        return tuple(range(first - 1, last))
+
+    def quantity(key: str, table: dict[str, float], default_unit: str, n_values: int = 1) -> Any:
+        if key not in scalars:
+            return None
+        tokens = scalars[key]
+        if len(tokens) < n_values:
+            raise ValueError(f"{names[key]}: {n_values} value(s) needed.")
+        unit = tokens[n_values].lower() if len(tokens) > n_values else default_unit
+        if unit not in table:
+            raise ValueError(f"{names[key]}: unknown unit {unit!r}.")
+        values = [float(x.lower().replace("d", "e")) * table[unit] for x in tokens[:n_values]]
+        return values[0] if n_values == 1 else tuple(values)
+
+    for key, name in (
+        ("downfoldbands", "bands"), ("downfoldouterbands", "outer_bands"), ("downfoldcorrelated", "correlated"),
+        ("downfoldscreeningstates", "screening_states"),
+    ):
+        value = band_range(key)
+        if value is not None:
+            out[name] = value
+    to_ev = {unit: factor / _ENERGY_TO_HA["ev"] for unit, factor in _ENERGY_TO_HA.items()}
+    for key, name in (("downfoldwindow", "window_ev"), ("downfoldfrozenwindow", "frozen_window_ev")):
+        window = quantity(key, to_ev, "ev", 2)
+        if window is not None:
+            out[name] = window
+    for key, name, table, unit in (
+        ("downfoldcutoff", "cutoff_ha", _ENERGY_TO_HA, "ry"),
+        ("downfolddensitycutoff", "density_cutoff_ha", _ENERGY_TO_HA, "ry"),
+        ("downfoldfrequency", "frequency_ha", _ENERGY_TO_HA, "ev"),
+        ("downfoldinteractionrange", "interaction_range_bohr", _LENGTH_TO_BOHR, "bohr"),
+    ):
+        value = quantity(key, table, unit)
+        if value is not None:
+            out[name] = value
+    if "downfoldkgrid" in scalars:
+        if len(scalars["downfoldkgrid"]) < 3:
+            raise ValueError(f"{names['downfoldkgrid']}: three numbers of divisions are needed.")
+        out["k_divisions"] = tuple(int(x) for x in scalars["downfoldkgrid"][:3])
+    if scalars.get("downfoldmethod"):
+        out["method"] = scalars["downfoldmethod"][0].lower()
+    if scalars.get("downfoldminprojection"):
+        out["min_projection"] = float(scalars["downfoldminprojection"][0].lower().replace("d", "e"))
+    if scalars.get("downfoldtruncation"):
+        out["truncation"] = int(scalars["downfoldtruncation"][0]) - 1
+    for key, name in (("downfoldclosure", "closure"), ("downfoldinteraction", "interaction"), ("downfoldspreads", "spreads")):
+        if key in scalars:
+            out[name] = (scalars[key][0].lower() if scalars[key] else "t") in _FDF_TRUE
+    return out
+
+
 def parse_fdf(fdf_path: str | Path) -> dict[str, Any]:
     """Parse a static SIESTA ``.fdf`` input into a ``Structure``, an ``SCFConfig`` and run settings.
 
@@ -270,7 +352,7 @@ def parse_fdf(fdf_path: str | Path) -> dict[str, Any]:
         Dictionary with ``"structure"``, ``"config"``, ``"k_grid"``, ``"k_shift"``, ``"mesh_sizes"``; ``"io"``
         (``SystemLabel``, ``MD.UseSaveXV``, ``DM.UseSaveDM``, ``UseSaveData``, ``File.DM.Init``, ``CDF.Save``,
         ``SaveHS``, ``SCF.MustConverge`` for ``jax_siesta.io.siesta_files``); ``"basis"`` (``size``, ``energy_shift_ha``,
-        ``split_norm``, ``split_norm_h``, ``pao_basis`` rows, ``user_basis``); ``"band_lines"`` (rows of ``%block BandLines``,
+        ``split_norm``, ``split_norm_h``, ``pao_basis`` rows, ``user_basis``); ``"downfold"`` (arguments of ``downfold_model`` from the ``Downfold.*`` labels, or ``None``); ``"band_lines"`` (rows of ``%block BandLines``,
         its scale and the lattice constant); ``"unused"`` (labels not interpreted) and ``"warnings"`` (messages for the user).
 
     Invariants:
@@ -501,6 +583,7 @@ def parse_fdf(fdf_path: str | Path) -> dict[str, Any]:
         "io": restart_io,
         "basis": basis,
         "band_lines": band_lines,
+        "downfold": _downfold_options(scalars, blocks, names),
         "unused": unused,
         "warnings": warnings,
     }

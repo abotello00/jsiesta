@@ -180,6 +180,13 @@ occupations. The tensors are stored in the index order of the TRIQS interaction 
 archive layout are checked against the TRIQS documentation in Stage 8, with a round trip through TRIQS if it can
 be installed in a separate environment.
 
+As built in Stage 8 (D-070): `Results.downfold(orbitals, bands=... | window_ev=... | outer_bands=..., ...)` returns
+a `DownfoldedModel`; `%block Downfold.Orbitals` and the `Downfold.*` labels do the same from the input file. The
+HDF5 file stores the integrals in charge-density order for all lattice vectors and, for the cell, the arrays in
+the TRIQS order with the two-index reductions for equal and opposite spins, and the Hartree and exchange
+potentials of the model. The conventions were taken from the TRIQS sources; TRIQS could not be installed, so the
+round trip through it is a test that is skipped without TRIQS.
+
 ### 4.9 Cost (measured in Stage 1, laptop i7-10510U, 8 threads)
 
 Per q-point, all occupied-empty pairs, 6x6x6 k-points, 172 plane waves (6 Ha), kinetic matrix as Hamiltonian:
@@ -304,7 +311,7 @@ External references:
 | 5 | Entangled bands: disentanglement and weighted method | `tests/test_downfold_entangled.py`; SrVO3 d-p model against published values (by hand) | done (D-067) |
 | 6 | Two-dimensional materials: truncated Coulomb kernel, q convergence, long-range `U(R)` | `tests/test_downfold_layer.py` (vacuum-height independence); graphene `pz` against published values (by hand) | done (D-068) |
 | 7 | `nspin` 2; imaginary-frequency `U` | `tests/test_downfold_spin_frequency.py` (spin-degenerate limit, triplet molecule, frequency identities); Si at imaginary frequencies against ABINIT | done (D-069) |
-| 8 | Interface: `Results.downfold`, fdf keys, `_hr.dat` and HDF5 output for TRIQS, theory page, tutorial | docs build, round trip of the files | open |
+| 8 | Interface: `Results.downfold`, fdf keys, `_hr.dat` and HDF5 output for TRIQS, theory page, tutorial | `tests/test_downfold_model.py` (driver against the building blocks, round trip of the files with independent readers); tutorial 10 executed; round trip through TRIQS not run (TRIQS not installed) | done (D-070) |
 | 9 | Optional: Wannier90 interface; GPU gather; symmetry reduction of `q` | measured | open |
 
 Each stage ends with its tests, a `DECISIONS.md` entry (Stage 0 is D-062) and the log entries. Stage 2 is a

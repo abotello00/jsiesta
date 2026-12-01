@@ -572,3 +572,18 @@
   its minority Hamiltonian is unphysical; not investigated. No magnetic solid was down-folded.
 - Full suite 230 passed, 47 skipped. Stage 7 not committed yet.
 - Next: Stage 8 (interface, fdf keys, files for TRIQS, tutorial).
+
+### 2026-12-01 — RPA down-folding, stage 8: interface, input labels, files, tutorial (Claude Code)
+- Stage 7 committed (`6c07fe1`). D-070: `jax_siesta/downfold/model.py` (`downfold_model`, `DownfoldedModel`,
+  `read_hr`, `read_downfolded_model`), `Results.downfold`, `Downfold.*` labels in `io/fdf.py`, the down-folding
+  step of the `jsiesta` command, `hdf5` extra in `pyproject.toml`, `tests/test_downfold_model.py`, tutorial 10,
+  theory node `theory.downfolded_model_conventions`, API page, `fdf_reference.rst`, `running.rst`, plan.
+- Found: (1) the screened integrals are Hermitian only to the error of the screening matrices (2.5e-6 Ha in the
+  mean-field potentials of the silicon test); the bare ones exactly. (2) In SrVO3 the `t2g` bands overlap the
+  `eg` bands in energy but not in band index, so `bands=` works and `window_ev=` is refused. (3) The relation
+  `U' = U - 2J` holds only approximately for the projected `t2g` orbitals (bare 13.66 against 13.54 eV).
+- Open: TRIQS could not be installed here (not on PyPI, Docker without permission, the download of a conda tool
+  was denied), so the round trip through TRIQS has not run; the gated test is in place.
+- Full suite 235 passed, 48 skipped.
+- Next: Stage 9 (optional: Wannier90 interface, GPU).
+

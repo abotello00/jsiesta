@@ -443,6 +443,36 @@ class Results:
             nspin=self.config.nspin,
         )
 
+    def downfold(self, orbitals: Any, **options: Any) -> Any:
+        """Down-fold to a lattice model of localised orbitals with a constrained-RPA interaction.
+
+        Theory:
+            The target bands are rotated to localised orbitals, which gives the hopping integrals; the Coulomb
+            interaction between these orbitals is screened by all electronic transitions outside the target
+            space (constrained random phase approximation). See ``docs/theory/rpa_downfolding.md``.
+
+        Algorithm:
+            ``jax_siesta.downfold.downfold_model`` on this result.
+
+        Parameters:
+            orbitals: Trial orbitals, one per orbital of the model, as basis-orbital indices or tuples
+                ``(atom, l, m)`` with atoms counted from zero.
+            **options: The other arguments of ``downfold_model``; one of ``bands``, ``window_ev`` and
+                ``outer_bands`` is needed.
+
+        Returns:
+            ``jax_siesta.downfold.DownfoldedModel`` (Hartree and Bohr; its files are in eV and Angstrom).
+
+        Invariants:
+            The calculation itself is not changed.
+
+        SIESTA Mapping:
+            None in SIESTA.
+        """
+        from jax_siesta.downfold import downfold_model
+
+        return downfold_model(self, orbitals, **options)
+
     def to_dict(self) -> dict[str, Any]:
         """Results as plain Python numbers and lists (for JSON), in eV and Angstrom.
 
@@ -603,7 +633,7 @@ class Calculation:
             pseudo_dir: Directory searched first for pseudopotentials and ``.ion.xml`` files.
 
         Returns:
-            ``Calculation``; ``info`` keeps the parsed ``io`` flags, the band lines, the labels of the input file
+            ``Calculation``; ``info`` keeps the parsed ``io`` flags, the band lines, the ``Downfold.*`` options, the labels of the input file
             that were not used (``"unused"``) and warnings.
 
         Invariants:
@@ -656,6 +686,7 @@ class Calculation:
             "basis": basis_info,
             "io": parsed["io"],
             "band_lines": parsed["band_lines"],
+            "downfold": parsed["downfold"],
             "unused": parsed["unused"],
             "warnings": warnings,
             "work_dir": str(work_dir),

@@ -59,6 +59,11 @@ laptop CPU in one to four minutes each and use less than 1.5 GB of memory.
      - :doc:`08_under_the_hood`
      - The stages behind ``Calculation.run``, sparse matrices, H(k), restarts
      - :download:`py <08_under_the_hood.py>`
+   * - 10
+     - :doc:`10_effective_model`
+     - Down-folding to a lattice model: target bands, localised orbitals, hopping integrals, cRPA interaction,
+       files for a model solver
+     - :download:`py <10_effective_model.py>`
    * -
      - :doc:`09_solutions`
      - Worked solutions: basis and lattice constant, graphene bands, H\ :sub:`2`, O\ :sub:`2` binding, Mulliken
@@ -71,6 +76,7 @@ Suggested paths
 * **New to SIESTA-type codes:** 1, 2, 3, 4 in order, then 7.
 * **SIESTA user:** 1 for the differences in running and output, then 8, and
   :doc:`../user_guide/siesta_differences`.
+* **Model Hamiltonians and correlated materials:** 1, 4, then 10.
 * **Developer:** 8, then the :doc:`../api/index`.
 
 A note on the numbers
@@ -94,3 +100,4 @@ purpose.
    07_basis_sets
    08_under_the_hood
    09_solutions
+   10_effective_model

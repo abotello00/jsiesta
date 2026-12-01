@@ -71,6 +71,12 @@ All are named after ``SystemLabel`` (default ``siesta``).
    * - ``.nc``
      - Geometry, S, H, DM, forces, stress (only with ``CDF.Save T``; needs ``netCDF4``)
      - SIESTA's ``CDF.Save`` layout
+   * - ``_hr.dat``
+     - Hopping integrals of the down-folded model in eV (only with ``%block Downfold.Orbitals``)
+     - Wannier90's ``seedname_hr.dat``
+   * - ``.downfold.h5``
+     - The down-folded model with its interaction (only with ``%block Downfold.Orbitals``; needs ``h5py``)
+     - jsiesta's own, described in ``DownfoldedModel.write_hdf5``
    * - ``.json``
      - Everything in the results section, the SCF history and timings
      - JSON, in eV and Ang

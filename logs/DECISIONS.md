@@ -1757,3 +1757,57 @@
   not investigated. Spin-flip (transverse) screening and `nspin` 4 and 8. Real frequencies, analytic continuation,
   a frequency grid and its integration weights. The closure term at finite frequency was compared with ABINIT for
   silicon only. Layers at finite frequency (the head model assumes a gapped constrained polarisation).
+
+## D-070: Interface of the down-folding: driver, model object, input labels, files for TRIQS (2026-12-01)
+
+- **Why:** Stage 8 of `docs/design/RPA_DOWNFOLDING_PLAN.md`: until now a model was obtained by chaining six
+  building blocks in a hand script. A user needs one call, an input-file route, and files a model solver reads.
+- **Decision (driver and object):** `jax_siesta/downfold/model.py`. `downfold_model(results, orbitals, ...)`, also
+  `Results.downfold(orbitals, ...)`, chains states, target space (separated bands by `bands` or `window_ev`,
+  entangled bands by `outer_bands` with `frozen_window_ev`, `method`, `correlated`, `screening_states`,
+  `min_projection`), pair densities, constrained screening on the wavevectors not related by symmetry, and the
+  integrals; `truncation`, `frequency_ha` and `closure` are passed through. It returns a frozen `DownfoldedModel`
+  in Hartree and Bohr with `hamiltonian`, `bands`, `kanamori`, `triqs_u_matrix`, `density_density`, `mean_field`,
+  `summary_lines`, `write_hr` and `write_hdf5`. The driver refuses `nspin` other than 1 and points to the
+  building blocks.
+- **Decision (one-body part, plan Section 4.6):** the hopping integrals are written unchanged, together with the
+  occupation matrix and the Hartree and exchange potentials of the model interaction in the cell
+  (`mean_field`); the double-counting correction is left to the model solver.
+- **Decision (files):** `<label>_hr.dat` in the Wannier90 format (first orbital index fastest and row of the
+  matrix, eV, degeneracies not divided out, ten decimals) and `<label>.downfold.h5` (eV and Angstrom, layout in the
+  docstring of `write_hdf5`): the integrals in charge-density order `[R, i, j, k, l]` for all stored lattice
+  vectors, and for the cell the four-index array in the operator order `c+_i c+_j c_l c_k` of the TRIQS
+  interaction Hamiltonians (`U_ijkl = (ik|jl)`) with its two-index reductions for equal and opposite spins.
+  Complex arrays use the native complex type of `h5py`. `h5py` is an optional dependency (`hdf5` extra).
+- **Decision (input file):** `%block Downfold.Orbitals` switches the down-folding on in the `jsiesta` command;
+  the other labels are `Downfold.Bands`, `Window`, `OuterBands`, `FrozenWindow`, `Method`, `Correlated`,
+  `ScreeningStates`, `MinProjection`, `kgrid`, `Cutoff`, `DensityCutoff`, `InteractionRange`, `Truncation`,
+  `Frequency`, `Closure`, `Interaction`, `Spreads` (`docs/user_guide/fdf_reference.rst`). Numbers count from one
+  in the file. These labels do not exist in SIESTA.
+- **Effect (tests, `tests/test_downfold_model.py`, 5 tests and 1 skipped, 18 s, peak 950 MiB):** on silicon SZP,
+  2x2x2, the driver with symmetry reduction gives the bare integrals of the chain written out by hand to 1e-12
+  and the screened ones to 1.3e-5 Ha of 0.06 (the mesh error of the symmetry already measured in D-066); the bands
+  of the model are the Kohn-Sham valence bands to 1e-8 eV. `_hr.dat` read by a reader written in the test from
+  the format gives back the hopping integrals to 1e-9 eV and, at a k-point outside the mesh of the SCF, the
+  Kohn-Sham bands to 1e-7 eV. The HDF5 file read with `h5py` and with `read_downfolded_model` gives back the
+  model. The interaction energy of the mean-field state from the four-index array with Wick's theorem equals
+  the one from `mean_field` to 1e-12, which ties the TRIQS index order to the charge-density order. Entangled
+  case (13 outer bands, 8 orbitals, valence bands frozen, interaction of 2 orbitals) with both methods. Input
+  labels parsed with units, and the command writes both files; a wrong number of bands gives exit status 2.
+- **Effect (tutorial, `docs/tutorials/10_effective_model.py`, executed, about 4 minutes, peak 1.3 GB):** SrVO3
+  `t2g` with SZP, 100 Ry, 4x4x4, 2 Ha: occupation 1/3 per orbital, spread 2.31 Ang^2, nearest-neighbour hopping
+  -0.299 eV, interpolation error along the path 0.073 eV, bare `U`, `U'`, `J` 14.55, 13.54, 0.45 eV, cRPA 3.13,
+  2.26, 0.42 eV, `V(100)` 0.57 eV. These are tutorial settings; the converged values are those of D-066.
+- **Effect (suite):** 235 passed, 48 skipped, 1 deselected, 1204 s (`reports/full_suite_downfold8.log`), run before
+  the log entries were written.
+- **Not checked:** the files were not read by TRIQS. TRIQS could not be installed on this machine (not on PyPI;
+  no container or conda tool available), so the conventions were taken from the TRIQS 3.3 sources
+  (`triqs/operators/util/U_matrix.py`, `hamiltonians.py`, `triqs/lattice/utils.py`) and from the `h5` sources;
+  `test_triqs_reads_the_files` does the round trip and is skipped without TRIQS. From the sources:
+  `parse_hopping_from_wannier90_hr_dat` takes the slower orbital index as the row, so it returns the transposed
+  matrices (the complex conjugate Hamiltonian; the same bands); whether the `h5` library reads the string dataset
+  `orbitals/labels` was not confirmed. The driver was not rerun on the converged SrVO3 and graphene cases of D-066
+  to D-068 (it calls the same functions as the hand scripts). No spin-polarised driver. The mean-field terms
+  contain only the interaction inside the cell and among the orbitals that carry the interaction. No frequency
+  grid in one call (one frequency per model). In the SrVO3 tutorial each wavevector takes about 19 s whatever
+  the number of plane waves; where that time goes was not profiled.
