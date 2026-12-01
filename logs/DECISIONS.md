@@ -1674,3 +1674,45 @@
   10 Ha. Dependence on the frozen window and on the outer bands. Maximally localised orbitals. The literature case
   is a hand run, not a test. The interpretation of the weighted result. Another material, a non-cubic cell, `nspin`
   2. The intraband (Drude) term of the screening outside the model is absent as before.
+
+## D-068: Layers: truncated Coulomb interaction, two-dimensional singular term and long-wavelength head, bands selected by symmetry (2026-12-01)
+
+- **Why:** Stage 6 of `docs/design/RPA_DOWNFOLDING_PLAN.md`: two-dimensional materials are one of the two target
+  classes. In a cell with vacuum the periodic images of the layer screen and interact, and the result depends on the
+  cell height. The published case is the `pz` model of graphene (Wehling et al. 2011, Roesner et al. 2015).
+- **Decision:** `coulomb_kernel(cell, wavevectors, truncation)` in `jax_siesta/downfold/polarisation.py`: `4 pi / Q^2`,
+  or with `truncation` (index of the lattice vector normal to the layer, which must be perpendicular to the others)
+  the interaction cut off at half the cell height (Ismail-Beigi 2006). The dielectric matrix is `1 - v^1/2 P v^1/2`
+  with this kernel; `screening_matrix`, `coulomb_integrals`, `singular_term_weight` and the dielectric-matrix
+  functions take `truncation`. Singular term in the plane: auxiliary function `2 pi L exp(-alpha Q^2) / Q`. Head of
+  `q = 0`: a layer does not screen at long wavelength, `eps^-1_00 = 1 / (1 + a q)`; the screening part of the head
+  times the interaction is finite and is averaged analytically over a disc with the area of one mesh wavevector,
+  with `a` from the head at a small in-plane wavevector (`ScreeningMatrix.small_q` carries its length). Wings are
+  dropped as before. `Disentanglement(..., min_projection=...)` leaves out the bands without a component on the trial
+  orbitals, also from the frozen bands, so that the `pi` bands of a layer are selected by their mirror symmetry and
+  not by index or energy.
+- **Effect (tests, `tests/test_downfold_layer.py`, 4 tests, about 40 s, 740 MiB):** limits of the kernel; an isolated
+  Gaussian charge and a pair of them in a layer cell reach the analytic values (self-interaction error 7e-4 and 9e-5
+  Ha at 4 and 8 divisions; 1e-5 at 16 by hand) and two cell heights agree to 5e-6, while the untruncated sum is off
+  by 3e-4 to 5e-4 depending on the height; graphene SZ `pz` model at 4x4x1 with heights 9 and 12 Ang gives the same
+  bare (5e-3 eV) and constrained-RPA (2e-2 eV) interaction with truncation, and a larger difference without;
+  refusals. Full suite: 226 passed, 47 skipped, 1 deselected, 1187 s (`reports/full_suite_downfold6.log`).
+- **Effect (graphene `pz` model, by hand, `reports/downfold/graphene_scf.py`, `graphene_u.py`):** a = 2.47 Ang, PBE,
+  DZP (26 orbitals), `pi` bands frozen up to 12.5 eV above the Fermi level and selected by `min_projection`;
+  nearest-neighbour hopping -2.93 eV, spread 0.96 Ang^2. With truncation at 8x8x1 and 3 Ha, heights 12 and 16 Ang:
+  `U00` 9.875 and 9.873 eV, head of the inverse dielectric matrix 0.9949 in both, `alpha_2D` 0.81 Bohr. Without
+  truncation: `U00` 9.665 and 9.854 eV, head 0.70 and 0.75. Bare, truncated: `U00` 16.82, `U01` 8.77, `U02` 5.58,
+  `U03` 4.88 eV at both heights.
+- **Effect (convergence and published values, height 12 Ang, truncated):** at 16x16x1 and 3 Ha, bare `U00` 16.83,
+  `U01` 8.77, `U02` 5.56, `U03` 4.85 eV (Wehling: 17.0, 8.5, 5.4, 4.7); constrained RPA `U00` 9.92, `U01` 5.54, `U02`
+  3.82, `U03` 3.41 eV (Wehling, one height without truncation: 9.3, 5.5, 4.1, 3.6; Roesner, extrapolated in the vacuum
+  height: 9.7, 5.3, 3.8, 3.5). `U00` at 8, 12, 16 divisions: 9.875, 9.912, 9.924 eV; with 6 Ha at 8 divisions 9.922;
+  with the small wavevector 1e-2 instead of 1e-3 Bohr^-1 9.897. `U(R) R` along a lattice vector at 16 divisions:
+  9.4, 11.7, 12.9, 13.8 eV Ang for the first four vectors, towards the bare 14.4. The 16x16x1 run took about 22
+  minutes on the laptop (30 irreducible wavevectors).
+- **Not checked:** the published values come from another method (FLAPW, projected Wannier functions, no truncation),
+  so the agreement of 2 % with Roesner in `U00` and 4 % in `U01` is not a parity test. Basis convergence of the
+  screening for graphene (DZP only; the closure term did not change the long-wavelength polarisation). A layer
+  without a mirror plane or with a polar axis (wings dropped). A metallic layer: the head model assumes a gapped
+  constrained polarisation. Anisotropic layers (the disc average is isotropic). Wires and molecules. A second
+  material (a transition-metal dichalcogenide). Symmetry mapping was used for the hexagonal group only in this stage.

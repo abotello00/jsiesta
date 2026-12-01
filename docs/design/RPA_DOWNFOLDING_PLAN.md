@@ -117,6 +117,10 @@ the basis*. Whether the basis is complete enough for the screening is the main r
   `v_G(q) = (4 pi / |q+G|^2) [1 - exp(-|q_par + G_par| L/2) cos(G_z L/2)]` for a cell of height `L` (Ismail-Beigi,
   Phys. Rev. B 73, 233103 (2006)). The screening then depends strongly on `q` near zero, so the q-mesh convergence
   of `U` is measured again for this case, and the long-range tail `U(R)` is part of the output.
+  Measured (D-068), graphene `pz` model, DZP: with truncation `U00` is 9.875 and 9.873 eV for cell heights of 12 and
+  16 Ang (without: 9.665 and 9.854); 9.875, 9.912, 9.924 eV at 8, 12, 16 divisions; published 9.3 (one height, no
+  truncation) and 9.7 (extrapolated in the height). The `q = 0` term uses the analytic mean of the head over the
+  region of one mesh wavevector. `U(R) R` goes to the bare value at long distance.
 
 ### 4.5 Target space and localised orbitals
 
@@ -294,7 +298,7 @@ External references:
 | 3 | Target space for separated bands: projection on trial orbitals, `t(R)` on the Wigner-Seitz set, occupations, orbitals on the mesh with centres and spreads | `tests/test_downfold_target.py`; SrVO3 `t2g` hoppings against published values | done (D-065) |
 | 4 | cRPA: `P_r`, `W_r`, `U_ijkl(R)`, bare `v`, singularity treatment, q convergence | `tests/test_downfold_interaction.py`; SrVO3 `t2g` against published values (ABINIT cRPA not run) | done (D-066) |
 | 5 | Entangled bands: disentanglement and weighted method | `tests/test_downfold_entangled.py`; SrVO3 d-p model against published values (by hand) | done (D-067) |
-| 6 | Two-dimensional materials: truncated Coulomb kernel, q convergence, long-range `U(R)` | vacuum-height independence; published layer | open |
+| 6 | Two-dimensional materials: truncated Coulomb kernel, q convergence, long-range `U(R)` | `tests/test_downfold_layer.py` (vacuum-height independence); graphene `pz` against published values (by hand) | done (D-068) |
 | 7 | `nspin` 2; imaginary-frequency `U` | static limit; spin-degenerate limit | open |
 | 8 | Interface: `Results.downfold`, fdf keys, `_hr.dat` and HDF5 output for TRIQS, theory page, tutorial | docs build, round trip of the files | open |
 | 9 | Optional: Wannier90 interface; GPU gather; symmetry reduction of `q` | measured | open |

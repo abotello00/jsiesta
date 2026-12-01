@@ -187,3 +187,39 @@ where the sum over $j$ runs over the orbitals whose mutual screening is removed 
 shell of a larger model). For separated bands $T$ is unitary, the disentangled states are the target bands and
 $p_n = 1$ for them, so both definitions reduce to the exclusion of the target bands; this limit is tested. For
 entangled bands they differ by construction, and both are reported.
+
+## TheoryNode: theory.truncated_coulomb_layer
+
+A layer is computed in a cell that repeats it along its normal with a period $L$. The Coulomb interaction between
+the layer and its periodic images is long-ranged, so the screening and the interaction of the model depend on $L$
+and converge slowly. The interaction is therefore cut off at a distance $L/2$ along the normal (Ismail-Beigi, Phys.
+Rev. B 73, 233103 (2006)). For wavevectors with $Q_z$ a multiple of $2\pi/L$ its Fourier transform is
+
+$$v(\mathbf Q) = \frac{4\pi}{Q^2} \Big[ 1 - e^{-Q_\parallel L/2} \cos(Q_z L/2) \Big] ,$$
+
+which is exact when the charge of the layer is thinner than $L/2$. It is used in the dielectric matrix,
+$\tilde\epsilon = 1 - v^{1/2} P v^{1/2}$, and in the interaction, $W = v^{1/2} \tilde\epsilon^{-1} v^{1/2}$. For
+$Q_z = 0$ and small $Q_\parallel$ it tends to $2\pi L/Q_\parallel - \pi L^2/2$, the interaction of a
+two-dimensional system, and two things change with respect to a crystal.
+
+The singularity of the sum over wavevectors is $1/Q_\parallel$ in a plane. With the auxiliary function
+$2\pi L\, e^{-\alpha Q^2}/Q$ on the wavevectors of the plane $Q_z = 0$ the term of zero wavevector is replaced by
+
+$$\frac{1}{2}\sqrt{\frac{\pi}{\alpha}} - \frac{1}{N_q V} \Big[ \sum_{\mathbf Q_\parallel \ne 0} \frac{2\pi L\, e^{-\alpha Q_\parallel^2}}{Q_\parallel} + \frac{\pi L^2}{2} \Big]$$
+
+times the pair densities at zero wavevector.
+
+A layer does not screen at long wavelength. The polarisation of an insulating layer vanishes as $Q_\parallel^2$
+and the interaction diverges as $1/Q_\parallel$, so the head of the inverse dielectric matrix is
+
+$$\tilde\epsilon^{-1}_{\mathbf{00}}(\mathbf q) \simeq \frac{1}{1 + a q}, \qquad a = 2\pi\alpha_{2D} ,$$
+
+with the polarisability $\alpha_{2D}$ of the layer. The screening part of the head, $(\tilde\epsilon^{-1}_{\mathbf{00}} - 1)\, v$,
+has the finite limit $-2\pi L a$ and varies on the scale $1/a$, which is not small against the spacing of the
+mesh. The term of $\mathbf q = 0$ is therefore the mean of this expression over a disc of radius $r$ with the area
+of one wavevector of the mesh,
+
+$$\Big\langle (\tilde\epsilon^{-1}_{\mathbf{00}} - 1)\, v \Big\rangle = -2\pi L a\, \frac{2\,[\,a r - \ln(1 + a r)\,]}{(a r)^2}, \qquad \pi r^2 = \frac{(2\pi)^2 L}{N_q V} ,$$
+
+with $a$ from the head at a small wavevector in the plane. At long distance the interaction of the model is the
+bare one, $1/R$.

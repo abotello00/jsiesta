@@ -50,7 +50,7 @@ from typing import Any
 import numpy as np
 
 from jax_siesta.downfold.planewaves import PlaneWaveMatrices, plane_wave_vectors
-from jax_siesta.downfold.polarisation import StaticResponse, inverse_dielectric_matrix
+from jax_siesta.downfold.polarisation import StaticResponse, coulomb_kernel, inverse_dielectric_matrix, layer_geometry
 from jax_siesta.downfold.target import TargetSpace
 
 __all__ = [
@@ -216,13 +216,22 @@ def pair_densities(target: TargetSpace, planewaves: PlaneWaveMatrices, cutoff_ha
     )
 
 
-def singular_term_weight(cell: Any, k_divisions: tuple[int, int, int], alpha: float | None = None) -> float:
+def singular_term_weight(
+    cell: Any, k_divisions: tuple[int, int, int], alpha: float | None = None, truncation: int | None = None
+) -> float:
     r"""Weight :math:`D` that replaces :math:`1/(N_q V Q^2)` at :math:`\mathbf{Q} = 0` in a Coulomb sum.
 
     Theory:
         See the module docstring: the integral over all wavevectors of :math:`e^{-\alpha Q^2}/Q^2` is
         :math:`2\pi\sqrt{\pi/\alpha}`, and the sum runs over the non-zero wavevectors of the supercell of the
         k-mesh; :math:`-\alpha` is the limit of :math:`(e^{-\alpha Q^2} - 1)/Q^2`.
+
+        For a layer with the truncated interaction of ``coulomb_kernel`` the singularity is
+        :math:`2\pi L/Q_\parallel` in the plane :math:`Q_z = 0`. The auxiliary function is
+        :math:`2\pi L\, e^{-\alpha Q^2}/Q`, whose integral per unit of :math:`N_q V` is
+        :math:`\tfrac12\sqrt{\pi/\alpha}`, and the limit of the difference between the interaction and the
+        auxiliary function at zero wavevector is :math:`-\pi L^2/2`. The returned weight is divided by
+        :math:`4\pi` so that the singular term is :math:`4\pi D` times the pair densities in both cases.
 
     Algorithm:
         Direct sum over the wavevectors with :math:`\alpha Q^2 < 36`.
@@ -231,22 +240,38 @@ def singular_term_weight(cell: Any, k_divisions: tuple[int, int, int], alpha: fl
         cell: Lattice vectors as columns, Bohr.
         k_divisions: Divisions of the k-mesh.
         alpha: Width of the auxiliary function in Bohr^2; by default the square of the longest lattice vector
-            of the unit cell divided by :math:`(2\pi)^2`.
+            of the unit cell divided by :math:`(2\pi)^2` (for a layer the longest in-plane vector).
+        truncation: Lattice vector normal to a layer, for the truncated interaction; the k-mesh must have one
+            division along it.
 
     Returns:
         :math:`D` in Bohr^-1.
 
     Invariants:
-        Tends to zero as :math:`N_q^{-1/3}`; for a large supercell it does not depend on ``alpha``.
+        Tends to zero as :math:`N_q^{-1/3}` (for a layer as :math:`N_q^{-1/2}`); for a large supercell it does
+        not depend on ``alpha``.
 
     SIESTA Mapping:
         None; the treatment of the exchange singularity of plane-wave hybrid-functional codes.
     """
     a = np.asarray(cell, dtype=np.float64)
     n = np.asarray(k_divisions)
+    supercell = a * n[None, :]
+    if truncation is not None:
+        if n[truncation] != 1:
+            raise ValueError("the k-mesh must have one division along the normal of the layer")
+        height, _ = layer_geometry(a, truncation)
+        in_plane = [c for c in range(3) if c != truncation]
+        if alpha is None:
+            alpha = float(np.linalg.norm(a[:, in_plane], axis=0).max() / (2.0 * np.pi)) ** 2
+        m_int, vectors = plane_wave_vectors(supercell, [0.0, 0.0, 0.0], 18.0 / alpha)
+        vectors = vectors[m_int[:, truncation] == 0]
+        q = np.linalg.norm(vectors[1:], axis=1)
+        volume = float(abs(np.linalg.det(supercell)))
+        lattice_sum = np.sum(2.0 * np.pi * height * np.exp(-alpha * q * q) / q) + 0.5 * np.pi * height**2
+        return float((0.5 * np.sqrt(np.pi / alpha) - lattice_sum / volume) / (4.0 * np.pi))
     if alpha is None:
         alpha = float(np.linalg.norm(a, axis=0).max() / (2.0 * np.pi)) ** 2
-    supercell = a * n[None, :]
     _, vectors = plane_wave_vectors(supercell, [0.0, 0.0, 0.0], 18.0 / alpha)
     q2 = np.sum(vectors[1:] ** 2, axis=1)
     volume = float(abs(np.linalg.det(supercell)))
@@ -270,6 +295,8 @@ class ScreeningMatrix:
         q_int: Wavevector in units of the mesh spacing, integers ``(3,)``.
         g_int: Reciprocal vectors of the product basis ``(n_g, 3)``.
         matrix: ``(n_g, n_g)``, index order ``(G, G')``.
+        small_q: Length in Bohr^-1 of the small wavevector at which the matrix of :math:`\mathbf{q} = 0` was
+            computed; zero for the other wavevectors.
 
     Invariants:
         Hermitian.
@@ -281,6 +308,7 @@ class ScreeningMatrix:
     q_int: np.ndarray
     g_int: np.ndarray
     matrix: np.ndarray
+    small_q: float = 0.0
 
 
 def screening_matrix(
@@ -292,6 +320,7 @@ def screening_matrix(
     small_q_direction: Any = (1.0, 2.0, 3.0),
     small_q_length: float = 1e-3,
     exclude_probability: Any | None = None,
+    truncation: int | None = None,
 ) -> ScreeningMatrix:
     r"""Screening matrix :math:`\tilde\epsilon^{-1} - 1` at a wavevector of the k-mesh.
 
@@ -314,6 +343,8 @@ def screening_matrix(
         small_q_length: Its length in Bohr^-1.
         exclude_probability: Band probabilities of the weighted method, passed to
             ``StaticResponse.polarisation``.
+        truncation: Lattice vector normal to a layer, for the truncated interaction of ``coulomb_kernel``. The
+            small wavevector is then taken in the plane of the layer.
 
     Returns:
         The ``ScreeningMatrix``.
@@ -327,12 +358,18 @@ def screening_matrix(
     q_i = np.asarray(q_int, dtype=np.int64).reshape(3)
     q = q_i / np.asarray(response.k_divisions)
     g_int, _ = plane_wave_vectors(response.cell, q, cutoff_ha)
+    small_q = 0.0
+    if truncation is not None and (q_i[truncation] != 0 or response.k_divisions[truncation] != 1):
+        raise ValueError("the wavevector must lie in the plane of the layer and the k-mesh have one division along its normal")
     if np.all(q_i == 0):
-        d = np.asarray(small_q_direction, dtype=np.float64)
+        d = np.array(small_q_direction, dtype=np.float64)
+        if truncation is not None:
+            d[truncation] = 0.0
         q = d * (small_q_length / np.linalg.norm(response.recip @ d))
+        small_q = float(small_q_length)
     p = response.polarisation(q, g_int, closure=closure, exclude_bands=exclude_bands, exclude_probability=exclude_probability)
-    inverse = inverse_dielectric_matrix(p, response.cell, q, g_int)
-    return ScreeningMatrix(q_int=q_i, g_int=g_int, matrix=inverse - np.eye(g_int.shape[0]))
+    inverse = inverse_dielectric_matrix(p, response.cell, q, g_int, truncation)
+    return ScreeningMatrix(q_int=q_i, g_int=g_int, matrix=inverse - np.eye(g_int.shape[0]), small_q=small_q)
 
 
 def reduce_wavevectors(
@@ -455,7 +492,7 @@ def map_screening_matrix(
     mapped = phase[:, None] * matrix.matrix[np.ix_(pos, pos)] * np.conj(phase)[None, :]
     if time_reversed:
         mapped = np.conj(mapped)
-    return ScreeningMatrix(q_int=q_t, g_int=g_target, matrix=mapped)
+    return ScreeningMatrix(q_int=q_t, g_int=g_target, matrix=mapped, small_q=matrix.small_q)
 
 
 def coulomb_integrals(
@@ -463,6 +500,7 @@ def coulomb_integrals(
     r_int: Any,
     screening: Sequence[ScreeningMatrix] | None = None,
     alpha: float | None = None,
+    truncation: int | None = None,
 ) -> np.ndarray:
     r"""Coulomb integrals :math:`(ij|W|kl)(\mathbf{R})` between localised orbitals.
 
@@ -473,6 +511,14 @@ def coulomb_integrals(
         :math:`(N_q V)^{-1} \sum_{\mathbf{q}} e^{i\mathbf{q}\cdot\mathbf{R}} \sum_{\mathbf{G}\mathbf{G}'}
         \rho_{ij}(\mathbf{q}+\mathbf{G})\, [W - v]_{\mathbf{G}\mathbf{G}'}(\mathbf{q})\,
         \rho_{lk}(\mathbf{q}+\mathbf{G}')^*`.
+
+        For a layer (``truncation``) the interaction is that of ``coulomb_kernel``. The head of the screening
+        matrix then tends to zero linearly, :math:`\tilde\epsilon^{-1}_{\mathbf{00}}(\mathbf{q}) \approx
+        1/(1 + a q)` with :math:`a = 2\pi\alpha_{2D}`, while the interaction diverges as :math:`2\pi L/q`, so
+        the screening part of the head has the finite limit :math:`-2\pi L a`. Its mean over the region of
+        the Brillouin zone that belongs to :math:`\mathbf{q} = 0`, taken as a disc of radius :math:`r` and the
+        same area, is :math:`-2\pi L a \cdot 2[a r - \ln(1 + a r)]/(a r)^2`; :math:`a` comes from the head at the
+        small wavevector.
 
     Algorithm:
         The bare sum over all stored wavevectors is a matrix product over the plane waves for each lattice
@@ -485,6 +531,8 @@ def coulomb_integrals(
         r_int: Lattice vectors ``(n_r, 3)`` of the second pair of orbitals.
         screening: Screening matrices of all wavevectors of the mesh, or ``None`` for the bare interaction.
         alpha: Width of the auxiliary function of the singular term, Bohr^2.
+        truncation: Lattice vector normal to a layer, for the truncated interaction; the screening matrices
+            must have been computed with the same value.
 
     Returns:
         Complex array ``(n_r, n_w, n_w, n_w, n_w)`` in Hartree, element ``[r, i, j, k, l]``.
@@ -502,12 +550,11 @@ def coulomb_integrals(
     n_w = densities.values.shape[0]
     rho = densities.values.reshape(n_w * n_w, -1)  # [ij, m]
     rho_left = np.conj(densities.values.transpose(1, 0, 2)).reshape(n_w * n_w, -1)  # [ij, m] = conj(rho_ji)
-    q2 = np.sum(densities.wavevectors() ** 2, axis=1)
-    if q2[0] > 1e-14:
+    vectors = densities.wavevectors()
+    if np.sum(vectors[0] ** 2) > 1e-14:
         raise ValueError("the first stored wavevector must be zero")
-    kernel = np.zeros_like(q2)
-    kernel[1:] = 4.0 * np.pi / q2[1:]
-    weight = singular_term_weight(densities.cell, densities.k_divisions, alpha)
+    kernel = coulomb_kernel(densities.cell, vectors, truncation)
+    weight = singular_term_weight(densities.cell, densities.k_divisions, alpha, truncation)
     head = 4.0 * np.pi * weight * np.outer(rho_left[:, 0], rho[:, 0])
 
     out = np.empty((r.shape[0], n_w * n_w, n_w * n_w), dtype=np.complex128)
@@ -525,7 +572,7 @@ def coulomb_integrals(
             if np.any(pos < 0):
                 raise ValueError("the pair densities do not contain the plane waves of the screening matrices")
             x = np.array(item.matrix, dtype=np.complex128)
-            norm = np.linalg.norm((item.g_int + (item.q_int / n)[None, :]) @ recip.T, axis=1)
+            root = np.sqrt(coulomb_kernel(densities.cell, (item.g_int + (item.q_int / n)[None, :]) @ recip.T, truncation))
             at_zero = bool(np.all(item.q_int == 0))
             head_screening = 0.0
             if at_zero:
@@ -533,15 +580,24 @@ def coulomb_integrals(
                 head_screening = x[zero, zero]
                 x[zero, :] = 0.0
                 x[:, zero] = 0.0
-                norm[zero] = 1.0
-            scaled = x * (np.sqrt(4.0 * np.pi) / norm)[:, None] * (np.sqrt(4.0 * np.pi) / norm)[None, :]
+            scaled = x * root[:, None] * root[None, :]
             # the matrices are stored as X(G, G') = int int e^{+i(q+G).r} X(r, r') e^{-i(q+G').r'} / V (the convention
             # of the polarisation), hence rho_ij on the left and conj(rho_lk) on the right, with e^{+iq.R}
             term = (rho[:, pos] @ scaled) @ rho_left[:, pos].T / (n_q * volume)
             q_phase = np.exp(2j * np.pi * (r @ (item.q_int / n)))
             out += q_phase[:, None, None] * term[None]
-            if at_zero:
+            if at_zero and truncation is None:
                 out += (head_screening * head)[None]
+            elif at_zero and truncation is not None:
+                if item.small_q <= 0.0:
+                    raise ValueError("the screening matrix of q = 0 does not carry the length of its small wavevector")
+                height, _ = layer_geometry(densities.cell, truncation)
+                slope = (1.0 / (1.0 + head_screening.real) - 1.0) / item.small_q
+                radius = np.sqrt(4.0 * np.pi * height / (n_q * volume))  # disc with the area of one mesh wavevector
+                x_r = slope * radius
+                mean = 1.0 - 2.0 * x_r / 3.0 if abs(x_r) < 1e-4 else 2.0 * (x_r - np.log1p(x_r)) / x_r**2
+                value = -2.0 * np.pi * height * slope * mean / (n_q * volume)
+                out += (value * np.outer(rho_left[:, 0], rho[:, 0]))[None]
     return out.reshape(r.shape[0], n_w, n_w, n_w, n_w)
 
 

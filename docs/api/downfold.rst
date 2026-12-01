@@ -49,4 +49,11 @@ passed as ``exclude_bands``. In the weighted method the response is the ordinary
 ``exclude_probability=dis.probabilities`` weights every transition with the probability that not both of its states
 are in the target space. With as many outer bands as orbitals both give the result of separated bands.
 
+For a layer in a cell with vacuum, ``truncation`` (the index of the lattice vector normal to the layer) in
+``screening_matrix``, ``coulomb_integrals`` and the dielectric-matrix functions replaces the Coulomb interaction by
+one cut off at half the cell height (``coulomb_kernel``), so that the periodic images of the layer neither screen
+nor interact. The k-mesh must have one division along the normal. The bands of the model can be selected by
+symmetry with ``Disentanglement(..., min_projection=1e-6)``, which leaves out the bands without a component on the
+trial orbitals (the bands that are even under the mirror plane when the trial orbitals are ``pz`` orbitals).
+
 .. include:: ../_generated/api/downfold.inc

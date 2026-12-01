@@ -79,6 +79,10 @@ class Disentanglement:
         correlated: Indices of the localised orbitals whose weight defines the band probabilities and the
             default excluded transitions (all orbitals when ``None``).
         min_singular_value: Smallest accepted singular value of the projections.
+        min_projection: Outer bands whose summed squared projection on the trial orbitals is below this value
+            are left out at that k-point, also from the frozen bands. Zero (the default) keeps all. A small
+            positive value selects bands by symmetry, for example the bands that are odd under the mirror
+            plane of a layer when the trial orbitals are ``pz`` orbitals.
 
     Invariants:
         Raises ``ValueError`` at a k-point with fewer usable bands than orbitals, with more frozen bands than
@@ -100,6 +104,7 @@ class Disentanglement:
         frozen_window: tuple[float, float] | None = None,
         correlated: Sequence[int] | None = None,
         min_singular_value: float = 1e-3,
+        min_projection: float = 0.0,
     ) -> None:
         self.cell = np.asarray(structure.cell, dtype=np.float64)
         self.planewaves = planewaves
@@ -112,6 +117,7 @@ class Disentanglement:
         self.frozen_window = frozen_window
         self.correlated = tuple(range(self.n_orbitals)) if correlated is None else tuple(int(j) for j in correlated)
         self.min_singular_value = float(min_singular_value)
+        self.min_projection = float(min_projection)
         self._s = np.asarray(overlap, dtype=np.float64).reshape(1, -1)
         self.centres_guess = _trial_centres(
             self.terms, self.cell, np.asarray(structure.positions, dtype=np.float64), np.asarray(basis.orb_atom)
@@ -156,6 +162,10 @@ class Disentanglement:
         usable: np.ndarray = np.ones(e.shape[0], dtype=bool)
         if self.window is not None:
             usable = (e >= self.window[0]) & (e <= self.window[1])
+        s_k = np.asarray(self.planewaves.bloch(self._s, k))[0]
+        a = c.conj().T @ s_k @ _trial_bloch(self.terms, c.shape[0], k)
+        if self.min_projection > 0.0:
+            usable = usable & (np.sum(np.abs(a) ** 2, axis=1) > self.min_projection)
         frozen: np.ndarray = np.zeros(e.shape[0], dtype=bool)
         if self.frozen_window is not None:
             frozen = usable & (e >= self.frozen_window[0]) & (e <= self.frozen_window[1])
@@ -164,8 +174,6 @@ class Disentanglement:
             raise ValueError(f"only {int(usable.sum())} usable bands for {n_w} orbitals at k = {k.tolist()}")
         if n_f > n_w:
             raise ValueError(f"{n_f} frozen bands for {n_w} orbitals at k = {k.tolist()}")
-        s_k = np.asarray(self.planewaves.bloch(self._s, k))[0]
-        a = c.conj().T @ s_k @ _trial_bloch(self.terms, c.shape[0], k)
         a[~usable] = 0.0
         if n_f == 0:
             x, sigma, yh = np.linalg.svd(a, full_matrices=False)

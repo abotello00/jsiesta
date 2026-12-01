@@ -44,7 +44,7 @@ from jax_siesta.core.types import SparsePattern, Structure
 from jax_siesta.downfold.planewaves import PlaneWaveMatrices, pair_matrix_elements_from_mesh, uniform_kmesh
 from jax_siesta.observables.bands import band_states
 
-__all__ = ["StaticResponse", "inverse_dielectric_matrix", "symmetrised_dielectric_matrix"]
+__all__ = ["StaticResponse", "coulomb_kernel", "layer_geometry", "inverse_dielectric_matrix", "symmetrised_dielectric_matrix"]
 
 _OCC_TOL = 1e-10
 
@@ -391,13 +391,93 @@ class StaticResponse:
         return float(1.0 / np.linalg.inv(eps)[0, 0].real), float(eps[0, 0].real)
 
 
-def symmetrised_dielectric_matrix(polarisation: Any, cell: Any, q_frac: Any, g_int: Any) -> np.ndarray:
+def coulomb_kernel(cell: Any, wavevectors: Any, truncation: int | None = None) -> np.ndarray:
+    r"""Coulomb interaction in reciprocal space, for a crystal or for one layer in a periodic cell.
+
+    Theory:
+        For a crystal :math:`v(\mathbf{Q}) = 4\pi/Q^2`. For a layer the interaction is cut off at a distance of
+        half the cell height :math:`L` along the normal, so that the periodic images of the layer do not
+        interact (Ismail-Beigi, Phys. Rev. B 73, 233103 (2006)),
+
+        .. math::
+
+            v(\mathbf{Q}) = \frac{4\pi}{Q^2} \left[ 1 - e^{-Q_\parallel L/2} \cos(Q_z L/2) \right],
+
+        which holds for :math:`Q_z` a multiple of :math:`2\pi/L`. It is exact when the charge of the layer is
+        thinner than :math:`L/2`. For :math:`Q_z = 0` and small :math:`Q_\parallel` it tends to
+        :math:`2\pi L/Q_\parallel - \pi L^2/2`, the interaction of a two-dimensional system.
+
+    Algorithm:
+        Elementwise evaluation.
+
+    Parameters:
+        cell: Lattice vectors as columns, Bohr.
+        wavevectors: Cartesian wavevectors ``(n, 3)``, Bohr^-1.
+        truncation: Index of the lattice vector normal to the layer, or ``None`` for a crystal. This lattice
+            vector must be perpendicular to the other two.
+
+    Returns:
+        Real array ``(n,)``, Hartree Bohr^3; zero where the wavevector is zero.
+
+    Invariants:
+        Not negative.
+
+    SIESTA Mapping:
+        None; the ``cutoff`` options of plane-wave GW codes.
+    """
+    q = np.atleast_2d(np.asarray(wavevectors, dtype=np.float64))
+    q2 = np.sum(q * q, axis=1)
+    zero = q2 < 1e-20
+    out = 4.0 * np.pi / np.where(zero, 1.0, q2)
+    if truncation is not None:
+        height, normal = layer_geometry(cell, truncation)
+        q_z = q @ normal
+        q_par = np.sqrt(np.maximum(q2 - q_z * q_z, 0.0))
+        out = out * (1.0 - np.exp(-0.5 * q_par * height) * np.cos(0.5 * q_z * height))
+    return np.asarray(np.where(zero, 0.0, np.maximum(out, 0.0)))
+
+
+def layer_geometry(cell: Any, axis: int) -> tuple[float, np.ndarray]:
+    r"""Height of the cell and unit normal of a layer whose normal is one of the lattice vectors.
+
+    Theory:
+        The truncated interaction needs a lattice vector perpendicular to the plane of the other two.
+
+    Algorithm:
+        Scalar products of the lattice vectors.
+
+    Parameters:
+        cell: Lattice vectors as columns, Bohr.
+        axis: Index of the lattice vector normal to the layer.
+
+    Returns:
+        ``(height, normal)``: length of that lattice vector in Bohr and its direction.
+
+    Invariants:
+        Raises ``ValueError`` when the lattice vector is not perpendicular to the others.
+
+    SIESTA Mapping:
+        None.
+    """
+    a = np.asarray(cell, dtype=np.float64)
+    height = float(np.linalg.norm(a[:, axis]))
+    normal = a[:, axis] / height
+    others = [c for c in range(3) if c != axis]
+    if np.abs(normal @ a[:, others]).max() > 1e-8 * height:
+        raise ValueError("the lattice vector normal to the layer must be perpendicular to the other two")
+    return height, normal
+
+
+def symmetrised_dielectric_matrix(
+    polarisation: Any, cell: Any, q_frac: Any, g_int: Any, truncation: int | None = None
+) -> np.ndarray:
     r"""Symmetrised RPA dielectric matrix from the polarisation.
 
     Theory:
         :math:`\tilde\epsilon_{\mathbf{G}\mathbf{G}'}(\mathbf{q}) = \delta_{\mathbf{G}\mathbf{G}'} -
         4\pi P_{\mathbf{G}\mathbf{G}'}(\mathbf{q}) / (|\mathbf{q}+\mathbf{G}||\mathbf{q}+\mathbf{G}'|)`, the
-        Hermitian form :math:`v^{1/2}(1 - \ldots)v^{-1/2}` of :math:`1 - vP`.
+        Hermitian form :math:`v^{1/2}(1 - \ldots)v^{-1/2}` of :math:`1 - vP`. In general it is
+        :math:`\delta - v^{1/2} P v^{1/2}` with the interaction of ``coulomb_kernel``.
 
     Algorithm:
         Elementwise scaling of the polarisation matrix.
@@ -407,6 +487,7 @@ def symmetrised_dielectric_matrix(polarisation: Any, cell: Any, q_frac: Any, g_i
         cell: Lattice vectors as columns, Bohr.
         q_frac: Wavevector in fractional reciprocal coordinates (non-zero).
         g_int: Integer reciprocal vectors ``(n_g, 3)``.
+        truncation: Lattice vector normal to a layer, for the truncated interaction of ``coulomb_kernel``.
 
     Returns:
         Complex Hermitian matrix ``(n_g, n_g)``.
@@ -419,12 +500,14 @@ def symmetrised_dielectric_matrix(polarisation: Any, cell: Any, q_frac: Any, g_i
     """
     recip = 2.0 * np.pi * np.linalg.inv(np.asarray(cell, dtype=np.float64)).T
     g = np.atleast_2d(np.asarray(g_int, dtype=np.float64))
-    norm = np.linalg.norm((g + np.asarray(q_frac, dtype=np.float64)[None, :]) @ recip.T, axis=1)
+    root = np.sqrt(coulomb_kernel(cell, (g + np.asarray(q_frac, dtype=np.float64)[None, :]) @ recip.T, truncation))
     p = np.asarray(polarisation, dtype=np.complex128)
-    return np.asarray(np.eye(p.shape[0]) - 4.0 * np.pi * p / (norm[:, None] * norm[None, :]))
+    return np.asarray(np.eye(p.shape[0]) - p * (root[:, None] * root[None, :]))
 
 
-def inverse_dielectric_matrix(polarisation: Any, cell: Any, q_frac: Any, g_int: Any) -> np.ndarray:
+def inverse_dielectric_matrix(
+    polarisation: Any, cell: Any, q_frac: Any, g_int: Any, truncation: int | None = None
+) -> np.ndarray:
     r"""Inverse of the symmetrised RPA dielectric matrix.
 
     Theory:
@@ -440,6 +523,7 @@ def inverse_dielectric_matrix(polarisation: Any, cell: Any, q_frac: Any, g_int: 
         cell: Lattice vectors as columns, Bohr.
         q_frac: Wavevector in fractional reciprocal coordinates (non-zero).
         g_int: Integer reciprocal vectors ``(n_g, 3)``.
+        truncation: Lattice vector normal to a layer, for the truncated interaction of ``coulomb_kernel``.
 
     Returns:
         Complex Hermitian matrix ``(n_g, n_g)``.
@@ -450,4 +534,4 @@ def inverse_dielectric_matrix(polarisation: Any, cell: Any, q_frac: Any, g_int: 
     SIESTA Mapping:
         None; ``epsm1`` of ABINIT's screening files.
     """
-    return np.asarray(np.linalg.inv(symmetrised_dielectric_matrix(polarisation, cell, q_frac, g_int)))
+    return np.asarray(np.linalg.inv(symmetrised_dielectric_matrix(polarisation, cell, q_frac, g_int, truncation)))

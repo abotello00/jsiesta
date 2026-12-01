@@ -23,6 +23,7 @@ SIESTA Mapping:
 from jax_siesta.downfold.entangled import Disentanglement
 from jax_siesta.downfold.polarisation import (
     StaticResponse,
+    coulomb_kernel,
     inverse_dielectric_matrix,
     symmetrised_dielectric_matrix,
 )
@@ -61,6 +62,7 @@ __all__ = [
     "TargetSpace",
     "bands_in_window",
     "coulomb_integrals",
+    "coulomb_kernel",
     "inverse_dielectric_matrix",
     "kanamori_parameters",
     "map_screening_matrix",

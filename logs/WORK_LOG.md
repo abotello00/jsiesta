@@ -542,3 +542,16 @@
   be passed with `sbatch --export=ALL,NK=6`.
 - Full suite 222 passed, 47 skipped. Stage 5 not committed yet.
 - Next: Stage 6 of the plan.
+
+### 2026-12-01 — RPA down-folding, stage 6: layers (Claude Code)
+- Stage 5 committed (`ec8f56b`). D-068: `coulomb_kernel` and `layer_geometry` in `polarisation.py`, `truncation` in
+  the dielectric matrix, `screening_matrix`, `singular_term_weight` and `coulomb_integrals`, `min_projection` in
+  `Disentanglement`, `tests/test_downfold_layer.py`, theory node `theory.truncated_coulomb_layer`, API page, plan.
+- Found: (1) graphene `pz` cRPA with truncation does not depend on the cell height (9.875 and 9.873 eV at 12 and 16
+  Ang; without truncation 9.665 and 9.854); at 16x16x1 `U00` 9.92, `U01` 5.54, `U02` 3.82, `U03` 3.41 eV against
+  published 9.3 to 9.7, 5.3 to 5.5, 3.8 to 4.1, 3.5 to 3.6. (2) The head of the inverse dielectric matrix of a layer
+  is 0.995 at q = 1e-3 Bohr^-1 (`alpha_2D` 0.81 Bohr); the `q = 0` term needs the mean over the mesh region, not
+  the limit. (3) A first graphene run gave a metallic head and `U00` 4.6 eV: the hand script passed the lattice
+  vectors as columns to `make_structure`, which takes rows; the library was not at fault.
+- Full suite 226 passed, 47 skipped.
+- Next: Stage 7 (`nspin` 2, imaginary-frequency `U`).
