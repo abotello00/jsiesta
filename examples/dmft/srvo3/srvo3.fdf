@@ -1,0 +1,71 @@
+# Cubic SrVO3, PBE, lattice constant 3.8425 Ang: t2g model for the charge self-consistent cycle of examples/dmft.
+SystemName   SrVO3
+SystemLabel  srvo3
+NumberOfAtoms    5
+NumberOfSpecies  3
+%block ChemicalSpeciesLabel
+  1  38  Sr
+  2  23  V
+  3   8  O
+%endblock ChemicalSpeciesLabel
+LatticeConstant  3.8425 Ang
+%block LatticeVectors
+  1.0  0.0  0.0
+  0.0  1.0  0.0
+  0.0  0.0  1.0
+%endblock LatticeVectors
+AtomicCoordinatesFormat  Fractional
+%block AtomicCoordinatesAndAtomicSpecies
+  0.0  0.0  0.0  1
+  0.5  0.5  0.5  2
+  0.5  0.5  0.0  3
+  0.5  0.0  0.5  3
+  0.0  0.5  0.5  3
+%endblock AtomicCoordinatesAndAtomicSpecies
+%block PAO.Basis
+Sr 4
+n=4 0 2
+0.0 0.0
+n=4 1 2
+0.0 0.0
+n=5 0 2 P 1
+0.0 0.0
+n=4 2 2
+6.5 4.5
+V 4
+n=3 0 2
+0.0 0.0
+n=3 1 2
+0.0 0.0
+n=4 0 2 P 1
+0.0 0.0
+n=3 2 2 P 1
+0.0 0.0
+O 2
+n=2 0 2
+0.0 0.0
+n=2 1 2 P 1
+0.0 0.0
+%endblock PAO.Basis
+PAO.EnergyShift  0.02 Ry
+XC.Functional  GGA
+XC.Authors     PBE
+MeshCutoff  300 Ry
+ElectronicTemperature 0.025 eV    # 1/beta of the DMFT step
+%block kgrid.MonkhorstPack
+  8  0  0  0.0
+  0  8  0  0.0
+  0  0  8  0.0
+%endblock kgrid.MonkhorstPack
+
+# Down-folding: the three t2g bands rotated to the xy, yz and xz orbitals of vanadium. The model on the k-mesh of the
+# SCF cycle (8 x 8 x 8) is what the DMFT step uses; the constrained-RPA interaction is computed on 6 x 6 x 6.
+%block Downfold.Orbitals
+  2  2 -2
+  2  2 -1
+  2  2  1
+%endblock Downfold.Orbitals
+Downfold.Bands          21 23
+Downfold.kgrid          6 6 6
+Downfold.Cutoff         20 Ry
+Downfold.DensityCutoff  120 Ry

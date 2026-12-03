@@ -750,6 +750,7 @@ class Calculation:
         log: Callable[[str], None] | None = None,
         initial_dm: Any | None = None,
         initial_h: Any | None = None,
+        dm_correction: Any | None = None,
     ) -> Results:
         """Run the self-consistent cycle and evaluate energy, forces and stress.
 
@@ -768,6 +769,10 @@ class Calculation:
             log: Function receiving progress lines (e.g. ``print``); silent when ``None``.
             initial_dm: Starting density matrix on the pattern of this calculation (see ``jax_siesta.io.read_dm``).
             initial_h: Starting Hamiltonian in Hartree (see ``jax_siesta.io.read_nc_restart``).
+            dm_correction: Fixed matrix on the pattern added to the density matrix of the Kohn-Sham states in
+                every iteration (``jax_siesta.downfold.CorrelatedSubspace.density_matrix_correction``), for
+                charge self-consistency with a many-body solver. The energy is then the Kohn-Sham functional of
+                the corrected density matrix; forces and stress are not its derivatives.
 
         Returns:
             ``Results``. A run that does not converge returns normally with ``Results.converged == False``.
@@ -842,6 +847,7 @@ class Calculation:
         state, mesh_shape = run_scf(
             structure, basis, pattern, two_center, kmesh, config, mesh_shape=mesh_shape, sym_proj=sym_proj,
             initial_dm=initial_dm, initial_h=initial_h, callback=_on_iteration, exact_exchange=exact_exchange,
+            dm_correction=None if dm_correction is None else jnp.asarray(dm_correction),
         )
         timings["scf"] = time.perf_counter() - t_scf
         if state.outcome in ("numerical_breakdown", "invalid_input"):

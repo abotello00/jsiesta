@@ -454,6 +454,7 @@ def run_scf(
     initial_h: jax.Array | None = None,
     callback: Callable[[dict[str, float]], None] | None = None,
     exact_exchange: ExactExchange | None = None,
+    dm_correction: jax.Array | None = None,
 ) -> tuple[SCFState, tuple[int, int, int]]:
     r"""Execute the adaptive static SCF cycle until convergence or iteration cap.
 
@@ -493,6 +494,11 @@ def run_scf(
             pattern. When it is omitted and ``config.xc_functional`` is a hybrid, one is built here
             (``jax_siesta.hfx.build_exact_exchange``). Its matrix is added to the density-dependent Hamiltonian
             and its energy to the exchange-correlation energy of every iteration.
+        dm_correction: Optional fixed matrix ``(n_spin_mat, n_edges)`` added to the density matrix of the
+            Kohn-Sham states in every iteration, for example the change of the occupations of a correlated
+            subspace given by a many-body solver (``jax_siesta.downfold.density_matrix_correction``). The cycle
+            then converges the Kohn-Sham potential of the corrected density. The energy-weighted density matrix
+            is not corrected, so forces and stress of such a run are not derivatives of its energy.
 
     Returns:
         Tuple ``(final_scf_state, mesh_shape)``.
@@ -689,6 +695,11 @@ def run_scf(
         if sym_proj is not None:
             dm_out = sym_proj.project_matrix(dm_out, config.nspin)
             edm_out = sym_proj.project_matrix(edm_out, config.nspin)
+        if dm_correction is not None:
+            # Occupation change of a correlated subspace: it joins the output density, and its one-body energy
+            # Tr[dD H_in] joins the band energy so that the in-flight energies keep their meaning.
+            dm_out = dm_out + dm_correction.astype(dm_out.dtype)
+            e_band = e_band + _trace_dm_h(dm_correction.astype(dm_out.dtype), h_cur, config.nspin)
 
         h_grid_out, e_h, e_xc, e_disp, e_v_na, e_v_eff_rho = _eval_h_grid_and_energy(dm_out)
         # In-flight KS and Harris-Foulkes free energies. Under Hamiltonian mixing D_in is the previous D_out and H_in

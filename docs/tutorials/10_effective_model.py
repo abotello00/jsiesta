@@ -168,8 +168,11 @@ print("\nread back: U =", round(again.kanamori()[0] * HA_EV, 4), "eV")
 # `mean_field` holds the Hartree and exchange potentials of the model, which a solver needs to choose its
 # double-counting correction, together with `orbitals/occupations`.
 #
-# With TRIQS installed, the files would be used as follows. This cell is text, not code that ran here: TRIQS
-# is not a dependency of jsiesta, and the conventions were taken from the TRIQS sources.
+# With TRIQS installed, the files are used as follows. This cell is text, not code that ran here, because TRIQS
+# is not a dependency of jsiesta; the files of this tutorial were read with TRIQS 3.3 in a separate check
+# (`tests/fixtures/triqs/check_model_files.py`). Note that the TRIQS parser of `_hr.dat` returns the transposed
+# hopping matrices. A complete cycle of Kohn-Sham and DMFT calculations built on these files is in
+# `examples/dmft`.
 #
 # ```python
 # from h5 import HDFArchive

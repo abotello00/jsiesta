@@ -10,7 +10,8 @@ Algorithm:
     ``planewaves`` gives the plane-wave matrix elements between Bloch states, ``polarisation`` the static
     polarisation and the RPA dielectric matrix, ``target`` the localised orbitals and hopping integrals of
     separated bands, ``entangled`` the same for bands that cross others, ``interaction`` the bare and
-    screened Coulomb integrals, and ``model`` the driver, the container of the result and its files.
+    screened Coulomb integrals, and ``model`` the driver, the container of the result and its files, and ``charge`` the density correction for a
+    charge self-consistent cycle with a many-body solver.
 
 Invariants:
     Nothing here changes the self-consistent calculation; every function is a post-processing step on a converged
@@ -20,6 +21,7 @@ SIESTA Mapping:
     None in SIESTA.
 """
 
+from jax_siesta.downfold.charge import CorrelatedSubspace, correlated_subspace, read_occupation_change, sparse_from_bloch
 from jax_siesta.downfold.entangled import Disentanglement
 from jax_siesta.downfold.polarisation import (
     StaticResponse,
@@ -55,6 +57,7 @@ from jax_siesta.downfold.target import (
 )
 
 __all__ = [
+    "CorrelatedSubspace",
     "Disentanglement",
     "DownfoldedModel",
     "PairDensities",
@@ -64,6 +67,7 @@ __all__ = [
     "TargetSpace",
     "bands_in_window",
     "coulomb_integrals",
+    "correlated_subspace",
     "coulomb_kernel",
     "downfold_model",
     "inverse_dielectric_matrix",
@@ -77,9 +81,11 @@ __all__ = [
     "project_target_space",
     "read_downfolded_model",
     "read_hr",
+    "read_occupation_change",
     "reduce_wavevectors",
     "screening_matrix",
     "singular_term_weight",
+    "sparse_from_bloch",
     "symmetrised_dielectric_matrix",
     "uniform_kmesh",
     "wigner_seitz_vectors",

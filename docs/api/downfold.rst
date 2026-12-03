@@ -15,8 +15,16 @@ TRIQS interaction Hamiltonians, and the Hartree and exchange potentials of the m
 correction. ``write_hr`` writes the hopping integrals in the ``_hr.dat`` format of Wannier90 and ``write_hdf5``
 the whole model to one HDF5 file (needs ``h5py``), both in eV and Angstrom; ``read_hr`` and
 ``read_downfolded_model`` read them back. The driver handles calculations without spin polarisation; for a
-spin-polarised one the building blocks below are used directly. The files were not read with TRIQS itself: the
-conventions follow its sources, and a test that does so runs where TRIQS is installed.
+spin-polarised one the building blocks below are used directly. Both files were read with TRIQS 3.3.1
+(``tests/fixtures/triqs/check_model_files.py``). The TRIQS parser of ``_hr.dat`` returns the transposed hopping
+matrices.
+
+For charge self-consistency with a many-body solver of the model, ``correlated_subspace`` gives the target bands on
+the k-mesh with their Kohn-Sham occupation matrices (``CorrelatedSubspace.write`` stores them for the solver),
+``read_occupation_change`` reads the answer of the solver, ``CorrelatedSubspace.density_matrix_correction`` turns it
+into a matrix on the sparsity pattern, and ``Calculation.run(dm_correction=...)`` converges the Kohn-Sham potential
+for the corrected density. ``examples/dmft`` has the two steps of such a cycle with TRIQS and CTHYB and a script
+that alternates them. Forces and stress of a run with a density correction are not derivatives of its energy.
 
 The building blocks are the following. ``band_states`` (in the observables section) gives the
 Bloch states at any k-point. ``PlaneWaveMatrices`` evaluates them on the real-space mesh, and

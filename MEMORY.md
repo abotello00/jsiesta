@@ -4,7 +4,7 @@
   (`jsiesta_v0.1`, D-001 to D-044) in one commit (D-045). Authorship: `AUTHORS_CONTRIBUTORS.md`.
 - **Current phase:** v0.1 complete: Phases 0–3 of `docs/design/IMPLEMENTATION_PLAN.md`, the review remediation and
   the GPU performance work (D-031 to D-044). Open items are listed under *Open issues*.
-- **Last updated:** 2026-12-01 (D-062 to D-070 RPA down-folding, stages 0 to 8; D-055 Libxc 7, D-056 hybrid functionals on branch `feature/hybrid-functionals`; D-046 to D-048 fixed costs, D-049 and D-050 basis optimisation, D-051 SIESTA restart files, D-052 projection table and test memory, D-053 user interface and documentation)
+- **Last updated:** 2026-12-01 (D-062 to D-072 RPA down-folding, stages 0 to 8 and charge self-consistency; D-055 Libxc 7, D-056 hybrid functionals on branch `feature/hybrid-functionals`; D-046 to D-048 fixed costs, D-049 and D-050 basis optimisation, D-051 SIESTA restart files, D-052 projection table and test memory, D-053 user interface and documentation)
 - **Status rule:** every "validated" entry below names the test that checks it against an *external* reference.
   Self-consistency tests alone do not count. Run `make check` (ruff, mypy, Doxygen + Sphinx -W, KG rebuild, pytest
   with JUnit XML in `reports/`); `make test-refs` makes missing SIESTA references fatal.
@@ -54,6 +54,12 @@
   polarisation and dielectric matrix, D-064), 3 (target space, `t(R)`, D-065) and 4 (cRPA interaction, D-066) done.
   Stage 5 (entangled bands, D-067) and Stage 6 (layers, D-068) done. Stage 7 (D-069) committed (`6c07fe1`). Stage 8 (D-070) done. Next: optional Stage 9. Stage 8 was (interface,
   TRIQS files).
+- Charge self-consistency (D-072, `jax_siesta/downfold/charge.py`, `dm_correction` of `run_scf`,
+  `tests/test_downfold_charge.py`, `examples/dmft`): Kohn-Sham step in jsiesta, DMFT step in TRIQS/CTHYB, coupled
+  by files. SrVO3 `t2g` on Snellius (`reports/downfold/csc_run1`): `Z` 0.58, cycle converged to solver noise, effect
+  of charge self-consistency small (band width +3.6 meV). TRIQS 3.3.1 environment on Snellius:
+  `/home/abotello/triqs33env` with `/home/abotello/.TRIQS/share/triqs/triqsvars.sh`; start it with `mpirun`, not
+  `srun`. Model files checked with TRIQS (D-071). Open: total energy, double counting, entangled bands.
 - Stage 8 result (`tests/test_downfold_model.py`, tutorial `docs/tutorials/10_effective_model.py`): one call
   `Results.downfold(orbitals, bands=...)` (`jax_siesta/downfold/model.py`) or `%block Downfold.Orbitals` in the
   input file; files `<label>_hr.dat` (Wannier90 format) and `<label>.downfold.h5` (needs `h5py`). TRIQS index order

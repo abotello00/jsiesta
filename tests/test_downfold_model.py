@@ -5,7 +5,8 @@ the Kohn-Sham bands. The files are read back by readers written here from the fo
 ``_hr.dat``; HDF5 through ``h5py``), not by the functions of the library. The index order of the TRIQS interaction
 arrays is tested through the interaction energy of a mean-field state, evaluated once from the four-index array
 with the operator order of TRIQS and once from the Hartree and exchange potentials. A round trip through TRIQS
-itself runs only where TRIQS is installed (``test_triqs_reads_the_files``).
+itself runs only where TRIQS is installed (``test_triqs_reads_the_files``); it was done by hand with TRIQS 3.3.1 and
+``tests/fixtures/triqs/check_model_files.py`` (D-071).
 """
 
 from __future__ import annotations
@@ -183,14 +184,17 @@ def test_files_round_trip(silicon, model, tmp_path: Path) -> None:
     with h5py.File(path, "r") as f:
         assert f.attrs["energy_unit"] == "eV" and f.attrs["length_unit"] == "Ang"
         assert np.allclose(f["cell"][...], silicon.cell_ang)
-        u4 = f["interaction/triqs/U"][...]
-        assert u4.dtype == np.complex128 and np.allclose(u4[0, 1, 0, 1], model.screened[0][0, 0, 1, 1] * HARTREE_TO_EV)
+        # complex arrays in the layout of the TRIQS archive: real and imaginary part on a last axis
+        raw = f["interaction/triqs/U"]
+        assert raw.shape == (4, 4, 4, 4, 2) and raw.attrs["__complex__"] == "1"
+        u4 = raw[..., 0] + 1j * raw[..., 1]
+        assert np.allclose(u4[0, 1, 0, 1], model.screened[0][0, 0, 1, 1] * HARTREE_TO_EV)
         assert np.allclose(f["interaction/triqs/U_opposite_spin_bare"][...], np.einsum("iijj->ij", model.bare[0]).real * HARTREE_TO_EV)
-        assert np.allclose(f["hopping/t"][...], t) and np.isclose(f["fermi_level"][()], silicon.fermi_level_ev)
+        assert np.allclose(f["hopping/t"][..., 0] + 1j * f["hopping/t"][..., 1], t) and np.isclose(f["fermi_level"][()], silicon.fermi_level_ev)
         assert np.allclose(f["orbitals/centres"][...], model.centres * BOHR_TO_ANGSTROM)
-        assert [x.decode() for x in f["orbitals/labels"][...]] == list(model.orbital_labels)
+        assert f["orbitals/labels"].dtype.kind == "S" and [x.decode() for x in f["orbitals/labels"][...]] == list(model.orbital_labels)
         assert list(f["parameters"].attrs["k_divisions"]) == list(DIVISIONS)
-        assert np.allclose(f["mean_field/hartree"][...], model.mean_field()[0] * HARTREE_TO_EV)
+        assert np.allclose(f["mean_field/hartree"][..., 0], model.mean_field()[0].real * HARTREE_TO_EV)
     again = read_downfolded_model(path)
     for name in ("cell", "centres", "spreads", "hopping", "occupations", "screened", "bare"):
         assert np.allclose(getattr(again, name), getattr(model, name), rtol=1e-12, atol=1e-13), name

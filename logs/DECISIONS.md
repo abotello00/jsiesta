@@ -1811,3 +1811,80 @@
   contain only the interaction inside the cell and among the orbitals that carry the interaction. No frequency
   grid in one call (one frequency per model). In the SrVO3 tutorial each wavevector takes about 19 s whatever
   the number of plane waves; where that time goes was not profiled.
+
+## D-071: Model files read with TRIQS; HDF5 layout changed to the one of the TRIQS archive (2026-12-01)
+
+- **Why:** D-070 left the round trip through TRIQS open. A working TRIQS 3.3.1 environment exists on Snellius
+  (CTHYB 3.3.0, TPRF, solid_dmft), so the files of tutorial 10 were read there.
+- **Found:** the archive of TRIQS 3.3 reads neither the native complex type of `h5py` (`can not find the numpy type
+  from the HDF5 type`) nor a dataset of variable-length strings. The TRIQS sources consulted for D-070 were of the
+  `unstable` branch, which reads the complex compound type; the released version does not.
+- **Decision:** `DownfoldedModel.write_hdf5` stores complex arrays as TRIQS does (real, last axis of length two,
+  string attribute `__complex__` = "1") and the orbital names as fixed-length byte strings.
+  `read_downfolded_model` reads both layouts. `tests/fixtures/triqs/check_model_files.py` is the check, run by
+  hand in a TRIQS environment (it does not need jsiesta).
+- **Effect (TRIQS 3.3.1, files of tutorial 10, SrVO3 `t2g`):** hopping integrals parsed by
+  `parse_hopping_from_wannier90_hr_dat` equal the transposed stored matrices divided by the degeneracy to 4e-11 eV;
+  bands of a `TBLattice` built from them equal the bands of the stored hopping integrals at 20 random k-points to
+  6e-10 eV; `reduce_4index_to_2index` of the stored four-index array equals the stored equal-spin and
+  opposite-spin matrices to 2e-16 eV; the coefficients of `n_up,0 n_down,1` and `n_up,0 n_up,1` in `h_int_slater`
+  are the stored direct integral (2.258629 eV) and direct minus exchange (1.834919 eV); the orbital names are read.
+- **Not checked:** the hopping matrices of this model are symmetric (largest `|t - t^T|` 2e-15 eV), so the test of
+  the parser against the transposed matrices does not tell the two index orders apart here; that TRIQS takes the
+  slower index as the row follows from its source only. The pytest version of the round trip
+  (`test_triqs_reads_the_files`) has still not run, since no environment has both jsiesta and TRIQS.
+
+## D-072: Charge self-consistent cycle with a many-body solver of the down-folded model (2026-12-01)
+
+- **Why:** the down-folded model is solved outside jsiesta (DMFT with TRIQS). The solver changes the occupations of
+  the target bands, and with them the electron density. A calculation is charge self-consistent when the Kohn-Sham
+  potential is that of the changed density. This is the demonstration the user asked for.
+- **Decision (library):** `jax_siesta/downfold/charge.py`. `correlated_subspace` builds the model of separated
+  target bands on the k-mesh of the SCF cycle and returns a `CorrelatedSubspace`, which writes the model
+  Hamiltonian `h_k` and the Kohn-Sham occupation matrices in the gauge of the localised orbitals
+  (`LABEL.subspace.h5`, eV) and turns a change of these matrices, `delta_n_k`, into a correction of the sparse
+  density matrix, `dD = (g_s/N_k) sum_k exp(-2 pi i k.R) A dN A^+` with `A` the orbital coefficients of the
+  localised orbitals. `run_scf` and `Calculation.run` take `dm_correction`, which is added to the output density
+  matrix of every iteration, and its band-energy term to the band energy. The energy-weighted density matrix is
+  not corrected. Theory node `theory.charge_self_consistency`.
+- **Decision (example, not library):** `examples/dmft` holds the two steps and the loop, coupled by files, because
+  jsiesta and TRIQS live in different environments. `csc_dft_step.py` is the Kohn-Sham step, `triqs_dmft_step.py`
+  the DMFT step (CTHYB, Kanamori interaction from the orbital averages of the cRPA integrals, lattice occupations
+  from a Matsubara sum with the high-frequency part done analytically, chemical potential from the electron
+  number), `run_cycle.sh` alternates them. All orbitals of the model are correlated and equivalent, so an
+  orbital-independent double-counting potential drops out; no double counting is implemented.
+- **Effect, identities:** the sparse density-matrix convention used for the correction reproduces the density
+  matrix of the SCF to 4e-16 (Si, SZ). `tests/test_downfold_charge.py` replaces the solver by Fermi occupations at
+  another temperature (simple-cubic H, T 0.01 and 0.04 Ha), for which the fixed point of the cycle is the plain SCF
+  at that temperature. Difference of the density matrices after 1, 2, 3 cycles 0.097, 1.1e-4, 5.6e-8. With a zero
+  self-energy and `1/beta` equal to the Kohn-Sham temperature the DMFT step gives a largest `|delta n(k)|` of
+  9.8e-13 and the Kohn-Sham Fermi level (SrVO3, SZP, 4x4x4, TRIQS 3.3.1 on Snellius).
+- **Effect, SrVO3 `t2g` (Snellius genoa, 24 cores, job 29950289, 2 h 56 min; explicit basis of D-066, PBE, 300 Ry,
+  SCF and model mesh 8x8x8, temperature 0.025 eV, `beta` 40 /eV; files in `reports/downfold/csc_run1`):** cRPA at
+  6x6x6 and 10 Ha gives `U` 3.593, `U'` 2.600, `J` 0.467 eV (bare 15.85, 14.56, 0.61); this step took 2 h of the
+  run. Twelve DMFT iterations on the fixed Kohn-Sham bands (200000 cycles on each of 24 ranks, mixing 0.7,
+  about 20 s each) bring the impurity occupation from 0.42 to 0.988 of 1 electron, quasiparticle weight `Z` 0.584,
+  `Re Sigma(inf)` 2.147 eV (Hartree-Fock value with the measured occupation 2.151 eV), average sign 1. Ten
+  charge cycles with one DMFT iteration each follow.
+- The change of the density-matrix correction between cycles falls from 4.8e-2 to 1.8e-4 in five cycles and then
+  stays between 2e-4 and 1.4e-3. The change of the model Hamiltonian falls from 3.3e-3 eV to between 4e-5 and
+  2.2e-4 eV. I take this floor to be the Monte Carlo noise of the solver; this was not tested by changing the
+  number of Monte Carlo cycles.
+- The SCF of a charge cycle starts from the last density matrix and takes 10, 8, 7, 4, 2, then 3 to 4 iterations
+  (45 to 80 s per Kohn-Sham step).
+- The effect of charge self-consistency on this model is small. The `t2g` band width goes from 2.5500 to
+  2.5536 eV, the Fermi level from -4.9327 to -4.9293 eV, the largest change of an occupation matrix element
+  against the one-shot result is 6e-3 (the change against Kohn-Sham is 0.25), and `Z` is 0.582 with a scatter of
+  0.005 over the ten cycles, equal to the one-shot value within that scatter. The impurity occupation ends at
+  0.995 to 1.003.
+- **Not checked:** no comparison with another charge self-consistent code or with published numbers for this
+  cycle. `Z` 0.58 was not compared against a reference calculation with the same interaction and temperature. No
+  total energy of the combined method is computed; the energy column of `csc_history.dat` is the Kohn-Sham
+  functional of the corrected density without the interaction and double-counting terms. Forces and stress with a
+  correction are not derivatives of an energy. Only separated bands, `nspin` 1, all orbitals correlated and
+  equivalent. The DMFT loop is not converged to better than the Monte Carlo noise and the tail fit window (8 to
+  30 eV) was not varied. CTHYB printed `Insert error : recovering ...` a few times per run and warns that the
+  Kanamori operator has matrix elements between its blocks; neither was investigated. The summary of the 6x6x6
+  model prints an occupation of 0.497 per orbital instead of 1/3; I attribute it to evaluating the Fermi level of
+  the 8x8x8 mesh on the 6x6x6 mesh at 0.025 eV, without having confirmed it. The down-folding step runs its
+  wavevectors one after the other (about 6 min each here).

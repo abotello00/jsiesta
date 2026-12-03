@@ -417,8 +417,10 @@ class DownfoldedModel:
             of the TRIQS interaction Hamiltonians.
 
         Algorithm:
-            Plain datasets written with ``h5py``; complex arrays as its native complex type. Layout
-            (``n_w`` orbitals).
+            Plain datasets written with ``h5py``. Complex arrays are stored in the layout of the TRIQS archive,
+            as real arrays with a last axis of length two (real and imaginary part) and the string attribute
+            ``__complex__``; the orbital names as fixed-length byte strings. TRIQS 3.3 reads neither the native
+            complex type nor the variable-length strings of ``h5py``. Layout (``n_w`` orbitals).
 
             - attributes ``format``, ``version``, ``energy_unit``, ``length_unit``, ``label``
             - ``cell`` (lattice vectors as rows), ``fermi_level``
@@ -454,35 +456,50 @@ class DownfoldedModel:
             f["cell"] = self.cell.T * ang
             f["fermi_level"] = self.fermi_level_ha * ev
             g = f.create_group("orbitals")
-            g.create_dataset("labels", data=list(self.orbital_labels), dtype=h5py.string_dtype())
+            g["labels"] = np.array([name.encode() for name in self.orbital_labels])
             g["centres"] = self.centres * ang
             g["spreads"] = self.spreads * ang * ang
-            g["occupations"] = self.occupations
+            _put_complex(g, "occupations", self.occupations)
             g = f.create_group("hopping")
             g["vectors"] = self.hopping_vectors
             g["degeneracy"] = self.hopping_degeneracy
-            g["t"] = self.hopping * ev
+            _put_complex(g, "t", self.hopping * ev)
             if self.has_interaction:
                 g = f.create_group("interaction")
                 g["vectors"] = self.interaction_vectors
-                g["screened"] = self.screened * ev
-                g["bare"] = self.bare * ev
+                _put_complex(g, "screened", self.screened * ev)
+                _put_complex(g, "bare", self.bare * ev)
                 g["frequency"] = self.frequency_ha * ev
                 g["orbitals"] = np.array(self.interaction_orbitals or range(self.n_orbitals), dtype=np.int64)
                 tg = g.create_group("triqs")
                 for suffix, flag in (("", True), ("_bare", False)):
-                    tg["U" + suffix] = self.triqs_u_matrix(flag) * ev
+                    _put_complex(tg, "U" + suffix, self.triqs_u_matrix(flag) * ev)
                     equal, opposite = self.density_density(flag)
                     tg["U_equal_spin" + suffix] = equal * ev
                     tg["U_opposite_spin" + suffix] = opposite * ev
                 g = f.create_group("mean_field")
                 hartree, exchange = self.mean_field()
-                g["hartree"] = hartree * ev
-                g["exchange"] = exchange * ev
+                _put_complex(g, "hartree", hartree * ev)
+                _put_complex(g, "exchange", exchange * ev)
             g = f.create_group("parameters")
             for key, value in self.info.items():
                 if value is not None:
                     g.attrs[key] = value
+
+
+def _put_complex(group: Any, name: str, values: Any) -> None:
+    """Store a complex array as TRIQS does: real, with a last axis of length two and the attribute ``__complex__``."""
+    z = np.asarray(values, dtype=np.complex128)
+    dataset = group.create_dataset(name, data=np.stack([z.real, z.imag], axis=-1))
+    dataset.attrs["__complex__"] = "1"
+
+
+def _get_complex(dataset: Any) -> np.ndarray:
+    """Inverse of ``_put_complex``; a dataset without the attribute is returned as stored."""
+    values = dataset[...]
+    if "__complex__" in dataset.attrs:
+        return np.asarray(values[..., 0] + 1j * values[..., 1])
+    return np.asarray(values)
 
 
 def read_hr(path: str | Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -549,7 +566,7 @@ def read_downfolded_model(path: str | Path) -> DownfoldedModel:
     with h5py.File(path, "r") as f:
         if f.attrs.get("format") != "jsiesta-downfold":
             raise ValueError(f"{path} is not a file of a down-folded model")
-        n_w = f["hopping/t"].shape[1]
+        n_w = int(f["hopping/t"].shape[1])
         empty = np.zeros((0, n_w, n_w, n_w, n_w), dtype=np.complex128)
         has = "interaction" in f
         subset = tuple(int(j) for j in f["interaction/orbitals"][...]) if has else ()
@@ -562,12 +579,12 @@ def read_downfolded_model(path: str | Path) -> DownfoldedModel:
             spreads=f["orbitals/spreads"][...] / (ang * ang),
             hopping_vectors=f["hopping/vectors"][...],
             hopping_degeneracy=f["hopping/degeneracy"][...],
-            hopping=f["hopping/t"][...] / ev,
-            occupations=f["orbitals/occupations"][...],
+            hopping=_get_complex(f["hopping/t"]) / ev,
+            occupations=_get_complex(f["orbitals/occupations"]),
             fermi_level_ha=float(f["fermi_level"][()]) / ev,
             interaction_vectors=f["interaction/vectors"][...] if has else np.zeros((0, 3), dtype=np.int64),
-            screened=f["interaction/screened"][...] / ev if has else empty,
-            bare=f["interaction/bare"][...] / ev if has else empty,
+            screened=_get_complex(f["interaction/screened"]) / ev if has else empty,
+            bare=_get_complex(f["interaction/bare"]) / ev if has else empty,
             frequency_ha=float(f["interaction/frequency"][()]) / ev if has else 0.0,
             interaction_orbitals=() if subset == tuple(range(n_w)) else subset,
             info=info,

@@ -16,7 +16,7 @@ The tutorials live in ``docs/tutorials`` of the repository, each in two forms wi
   ``python 01_first_calculation.py``.
 
 They need jsiesta installed with its compiled library (:doc:`../getting_started/installation`) and
-``matplotlib``. The pseudopotentials are the PseudoDojo PBE files in ``examples/pseudos``. All tutorials run on a
+``matplotlib``. The pseudopotentials are the PseudoDojo PBE files in ``examples/pseudos``. Tutorials 1 to 10 run on a
 laptop CPU in one to four minutes each and use less than 1.5 GB of memory.
 
 .. list-table::
@@ -64,6 +64,11 @@ laptop CPU in one to four minutes each and use less than 1.5 GB of memory.
      - Down-folding to a lattice model: target bands, localised orbitals, hopping integrals, cRPA interaction,
        files for a model solver
      - :download:`py <10_effective_model.py>`
+   * - 11
+     - :doc:`11_charge_self_consistent_dmft`
+     - Charge self-consistent DFT + DMFT with TRIQS: the files exchanged, running the cycle, checks, convergence
+       (a recorded run on a compute node, not a notebook)
+     - ``examples/dmft``
    * -
      - :doc:`09_solutions`
      - Worked solutions: basis and lattice constant, graphene bands, H\ :sub:`2`, O\ :sub:`2` binding, Mulliken
@@ -76,7 +81,7 @@ Suggested paths
 * **New to SIESTA-type codes:** 1, 2, 3, 4 in order, then 7.
 * **SIESTA user:** 1 for the differences in running and output, then 8, and
   :doc:`../user_guide/siesta_differences`.
-* **Model Hamiltonians and correlated materials:** 1, 4, then 10.
+* **Model Hamiltonians and correlated materials:** 1, 4, 10, then 11.
 * **Developer:** 8, then the :doc:`../api/index`.
 
 A note on the numbers
@@ -101,3 +106,4 @@ purpose.
    08_under_the_hood
    09_solutions
    10_effective_model
+   11_charge_self_consistent_dmft

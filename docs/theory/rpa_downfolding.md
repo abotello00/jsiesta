@@ -280,3 +280,32 @@ $$v^H_{ij} = \sum_{kl} (ij|U|lk)\, n_{kl}, \qquad v^x_{ij} = -\frac{1}{2} \sum_{
 from which a model solver builds the double-counting correction of its choice. The interaction energy of the
 mean-field state, $\frac{1}{2}\sum_{ij} (v^H + v^x)_{ij}\, n_{ji}$, equals the expectation value of the second term
 of $H$ evaluated with Wick's theorem; this identity ties the two index conventions together and is tested.
+
+## TheoryNode: theory.charge_self_consistency
+
+A many-body solution of the model changes the occupations of the target bands, and with them the electron density
+from which the Kohn-Sham potential was built. In the gauge of the localised orbitals the Kohn-Sham occupation
+matrix of one spin at a k-point is $N^{KS}(\mathbf k) = T^\dagger(\mathbf k) f(\mathbf k) T(\mathbf k)$. Dynamical
+mean-field theory gives the lattice Green's function with a local self-energy and its occupation matrix,
+
+$$G(\mathbf k, i\omega_n) = \big[ (i\omega_n + \mu) - H^w(\mathbf k) - \Sigma(i\omega_n) \big]^{-1}, \qquad N(\mathbf k) = \frac{1}{\beta} \sum_n G(\mathbf k, i\omega_n)\, e^{i\omega_n 0^+} ,$$
+
+with the chemical potential $\mu$ fixed by the number of electrons of the model. The sum is evaluated as the Fermi function of $H^w(\mathbf k) + \Sigma(\infty) - \mu$ plus the sum of the difference between $G$ and the Green's function of that static Hamiltonian, which decays as $\omega^{-3}$. The density matrix of the crystal changes by
+
+$$\Delta D_{\mu,\nu\mathbf R} = \frac{g_s}{N_k} \sum_{\mathbf k} e^{-i\mathbf k\cdot\mathbf R} \big[ A(\mathbf k)\, \big( N(\mathbf k) - N^{KS}(\mathbf k) \big)\, A^\dagger(\mathbf k) \big]_{\mu\nu}, \qquad A(\mathbf k) = C(\mathbf k)\, T(\mathbf k) ,$$
+
+where $A$ holds the coefficients of the rotated Bloch states in the orbital basis. Because the two occupation
+matrices have the same trace, the correction carries no charge. The Kohn-Sham equations are then solved for the
+density of $D^{KS}[H] + \Delta D$ with $\Delta D$ fixed, which gives new bands, a new model and a new correction;
+the fixed point of this outer cycle is the charge self-consistent solution. The Kohn-Sham energy functional
+evaluated with the corrected density matrix contains the one-body energy of the redistributed electrons,
+$\mathrm{Tr}[\Delta D\, H_0]$; the interaction energy of the model and its double counting are added by the solver.
+
+Two identities test the cycle without a many-body solver. With $\Sigma = 0$ and $\beta^{-1}$ equal to the
+electronic temperature, $N = N^{KS}$ and the correction vanishes. With a "solver" that returns the Fermi-Dirac
+occupations of the model bands at another temperature, the fixed point of the cycle is the ordinary Kohn-Sham
+calculation at that temperature, when the target bands are the only partially occupied ones.
+
+When all orbitals of the model are correlated and equivalent, an orbital-independent double-counting potential
+only shifts $\mu$ and drops out. Otherwise a double-counting term must be chosen; none is implemented.
+

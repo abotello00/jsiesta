@@ -312,6 +312,7 @@ External references:
 | 6 | Two-dimensional materials: truncated Coulomb kernel, q convergence, long-range `U(R)` | `tests/test_downfold_layer.py` (vacuum-height independence); graphene `pz` against published values (by hand) | done (D-068) |
 | 7 | `nspin` 2; imaginary-frequency `U` | `tests/test_downfold_spin_frequency.py` (spin-degenerate limit, triplet molecule, frequency identities); Si at imaginary frequencies against ABINIT | done (D-069) |
 | 8 | Interface: `Results.downfold`, fdf keys, `_hr.dat` and HDF5 output for TRIQS, theory page, tutorial | `tests/test_downfold_model.py` (driver against the building blocks, round trip of the files with independent readers); tutorial 10 executed; round trip through TRIQS not run (TRIQS not installed) | done (D-070) |
+| 8b | Files read with TRIQS; charge self-consistent cycle with DMFT (TRIQS/CTHYB) | `tests/fixtures/triqs/check_model_files.py` (by hand, TRIQS 3.3.1); `tests/test_downfold_charge.py` (cycle with a known fixed point); SrVO3 `t2g` cycle on Snellius (`examples/dmft`) | done (D-071, D-072) |
 | 9 | Optional: Wannier90 interface; GPU gather; symmetry reduction of `q` | measured | open |
 
 Each stage ends with its tests, a `DECISIONS.md` entry (Stage 0 is D-062) and the log entries. Stage 2 is a

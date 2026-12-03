@@ -587,3 +587,20 @@
 - Full suite 235 passed, 48 skipped.
 - Next: Stage 9 (optional: Wannier90 interface, GPU).
 
+### 2026-12-01 — RPA down-folding: TRIQS round trip and charge self-consistent DFT+DMFT (Claude Code)
+- Stage 8 committed (`e1a5fa3`). D-071: the model files were read with TRIQS 3.3.1 on Snellius; the HDF5 layout of
+  complex arrays and names changed to the one TRIQS reads; `tests/fixtures/triqs/check_model_files.py`.
+- D-072: `jax_siesta/downfold/charge.py` (`correlated_subspace`, `CorrelatedSubspace`, `read_occupation_change`,
+  `sparse_from_bloch`), `dm_correction` in `run_scf` and `Calculation.run`, `tests/test_downfold_charge.py`,
+  `examples/dmft` (`csc_dft_step.py`, `triqs_dmft_step.py`, `run_cycle.sh`, `srvo3/srvo3.fdf`, `README.md`), theory
+  node `theory.charge_self_consistency`.
+- Found: (1) SrVO3 `t2g` with the cRPA interaction (3.59, 2.60, 0.47 eV), CTHYB at `beta` 40 /eV: `Z` 0.58,
+  impurity occupation 1.00, sign 1. (2) Ten charge cycles converge to the noise of the solver (density-matrix
+  correction 2e-4 to 1.4e-3, model Hamiltonian 1e-4 eV); the band width changes by 3.6 meV and `Z` not within its
+  scatter, so charge self-consistency matters little for this model. (3) TRIQS detects MPI under `mpirun`, not
+  under `srun`. (4) The cRPA step of the cycle took 2 h of the 2 h 56 min.
+- Open: total energy of the combined method; double counting for models with inequivalent orbitals (`d`-`p`);
+  entangled bands in the cycle; the wavevectors of the down-folding run one after the other.
+- Documentation: `docs/tutorials/11_charge_self_consistent_dmft.rst` (workflow, files, checks, the recorded run with
+  three figures in `docs/tutorials/figures`, limits, exercises), figures made by `examples/dmft/plot_cycle.py`.
+- Full suite 236 passed, 48 skipped (before the last edits of documentation and examples).
