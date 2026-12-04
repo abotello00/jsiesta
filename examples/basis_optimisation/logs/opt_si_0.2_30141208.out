@@ -1,0 +1,55 @@
+evaluation    1  H =    -228.172532 eV  best    -228.172532    20.4 s
+evaluation    2  H =    -220.116871 eV  best    -228.172532     9.8 s
+evaluation    3  H =    -228.228228 eV  best    -228.228228    11.1 s
+evaluation    4  H =    -228.349201 eV  best    -228.349201     8.4 s
+evaluation    5  H =    -228.411658 eV  best    -228.411658     8.4 s
+evaluation    6  H =    -228.643841 eV  best    -228.643841     8.1 s
+evaluation    7  H =    -222.568807 eV  best    -228.643841     9.0 s
+evaluation    8  H =    -228.723280 eV  best    -228.723280     8.0 s
+evaluation    9  H =    -228.804462 eV  best    -228.804462     7.7 s
+evaluation   10  H =    -228.838459 eV  best    -228.838459     8.1 s
+evaluation   11  H =    -228.856697 eV  best    -228.856697     7.9 s
+evaluation   12  H =    -228.835336 eV  best    -228.856697     7.5 s
+evaluation   13  H =    -228.864703 eV  best    -228.864703     7.8 s
+evaluation   14  H =    -228.868824 eV  best    -228.868824     7.7 s
+evaluation   15  H =    -228.576445 eV  best    -228.868824     8.9 s
+evaluation   16  H =    -228.871428 eV  best    -228.871428     7.8 s
+evaluation   17  H =    -228.877296 eV  best    -228.877296     7.8 s
+evaluation   18  H =    -228.894296 eV  best    -228.894296     7.8 s
+evaluation   19  H =    -228.904981 eV  best    -228.904981     7.9 s
+evaluation   20  H =    -228.908513 eV  best    -228.908513     8.1 s
+evaluation   21  H =    -228.930462 eV  best    -228.930462     8.1 s
+evaluation   22  H =    -228.941722 eV  best    -228.941722     8.1 s
+evaluation   23  H =    -228.939656 eV  best    -228.941722     7.7 s
+evaluation   24  H =    -228.952056 eV  best    -228.952056     7.9 s
+evaluation   25  H =    -228.975513 eV  best    -228.975513     7.8 s
+evaluation   26  H =    -229.000850 eV  best    -229.000850     8.1 s
+evaluation   27  H =    -229.003714 eV  best    -229.003714     8.1 s
+evaluation   28  H =    -229.005136 eV  best    -229.005136     8.1 s
+evaluation   29  H =    -228.713320 eV  best    -229.005136    10.7 s
+evaluation   30  H =    -229.005846 eV  best    -229.005846     8.1 s
+round 1: converged: decrease below 0.005 eV over 3 iterations (21 iterations); best -229.005846 eV
+evaluation   31  H =    -229.005846 eV  best    -229.005846     7.3 s
+evaluation   32  H =    -227.116781 eV  best    -229.005846     9.1 s
+evaluation   33  H =    -229.006382 eV  best    -229.006382     8.1 s
+evaluation   34  H =    -228.713579 eV  best    -229.006382     9.4 s
+evaluation   35  H =    -229.004941 eV  best    -229.006382     8.0 s
+evaluation   36  H =    -229.006288 eV  best    -229.006382     8.0 s
+evaluation   37  H =    -229.006572 eV  best    -229.006572     8.1 s
+evaluation   38  H =    -229.006595 eV  best    -229.006595     8.0 s
+evaluation   39  H =    -228.998713 eV  best    -229.006595     7.9 s
+evaluation   40  H =    -229.006661 eV  best    -229.006661     8.1 s
+evaluation   41  H =    -229.006602 eV  best    -229.006661     7.9 s
+evaluation   42  H =    -229.006653 eV  best    -229.006661     8.1 s
+evaluation   43  H =    -229.006668 eV  best    -229.006668     8.0 s
+round 2: converged: decrease below 0.005 eV over 3 iterations (4 iterations); best -229.006668 eV
+2 rounds, 43 evaluations, 367 s
+%block PAO.Basis
+  Si  2  0.00000
+  n=3  0  2  E 4.769 1.4391
+    4.9107 1.7644
+    1.0000 1.0000
+  n=3  1  2  P 1  E 2.212 2.7910
+    5.9763 4.0058
+    1.0000 1.0000
+%endblock PAO.Basis

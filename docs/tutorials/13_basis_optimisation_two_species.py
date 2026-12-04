@@ -7,11 +7,13 @@
 # carbide, with 16 parameters for a DZP basis on both species.
 #
 # **You will learn** to train the bases of several species together, to read the gradient species by species,
-# and to see what the optimisation does to the orbitals of each element in the compound.
+# to see what the optimisation does to the orbitals of each element, and to find out with an equation of state
+# and a band structure that a lower energy is not yet a better basis.
 #
-# Run time: about ten minutes on a laptop CPU.
+# Run time: about a quarter of an hour on a laptop CPU.
 
 # %%
+import json
 from pathlib import Path
 import time
 
@@ -19,6 +21,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 import jax_siesta as js
+from jax_siesta.app import band_energies_on, compare_bands, equation_of_state, fit_equation_of_state
 from jax_siesta.core.types import SCFConfig
 from jax_siesta.scf.driver import build_monkhorst_pack_mesh
 from jax_siesta.species import (
@@ -91,8 +94,8 @@ print("seconds:", {key: round(val, 2) for key, val in timings.items()})
 # The timing shows where the work goes. `scf` is the ordinary calculation. For the gradient, each derivative
 # of a radial function is added to the basis as an extra function (`tangents`), the Hamiltonian and the overlap
 # are built once in this extended basis (`extended_matrices`), and the terms of the neutral-atom reference are
-# added (`neutral_atom`). The 16 derivatives together cost a little more than twice the calculation itself; by
-# central differences they would cost 32 calculations.
+# added (`neutral_atom`). The 16 derivatives together cost about twice the calculation itself; by central
+# differences they would cost 32 calculations.
 #
 # ## Optimisation
 
@@ -181,6 +184,101 @@ for name, n_orb, n_edges, energy, pressure in rows:
 #
 # Rebuilding the orbitals from the block with the standard generator costs 6 meV per atom, because that
 # generator moves each radius to a point of its radial grid.
+
+# %% [markdown]
+# ## Equation of state and bands against plane waves
+#
+# One energy at one volume is a thin test. What you compute with a basis are structures and bands, so those
+# are what to look at, against a calculation without atomic orbitals. `examples/basis_optimisation/reference`
+# holds ABINIT results for this crystal with the same pseudopotential files (plane waves up to 60 Ha, 8x8x8
+# k-points): total energies at nine lattice constants, and bands along L-Γ-X-W-K-Γ.
+#
+# Three helpers of `jax_siesta.app` do the work. `equation_of_state` runs the crystal at scaled volumes and
+# fits the Birch-Murnaghan form, which gives the equilibrium lattice constant, the bulk modulus $B_0$ and its
+# pressure derivative. `band_energies_on` gives the bands at the k-points of the reference, and `compare_bands`
+# aligns both at the valence-band maximum and returns the root-mean-square deviation over all band energies
+# within 5 eV of the Fermi level (the middle of the gap). None of this enters the optimisation; it is the
+# check after it.
+
+# %%
+reference = json.loads((PSEUDOS.parent / "basis_optimisation" / "reference" / "sic.json").read_text())
+ref_eos = fit_equation_of_state(reference["eos"]["volume_ang3"], reference["eos"]["energy_ev"])
+kpoints = np.array(reference["bands"]["kpoints_frac"])
+ref_bands = np.array(reference["bands"]["energies_ev"])
+
+ASSESS_K = (6, 6, 6)
+assess_config = SCFConfig(nspin=1, xc_functional="PBE", mesh_cutoff_ry=200.0, use_symmetry=True)
+assessed = {}
+for name in list(calculations)[:3]:
+    species = calculations[name].species
+    eos = equation_of_state(sic(4.36), species, assess_config, ASSESS_K)
+    energies, n_electrons = band_energies_on(sic(4.36), species, assess_config, ASSESS_K, kpoints)
+    assessed[name] = (eos, compare_bands(energies, ref_bands, n_electrons, window_ev=5.0))
+
+
+def lattice_constant(eos):
+    return (4.0 * eos.v0_ang3) ** (1.0 / 3.0)
+
+
+print(f"{'basis':22s} {'a0 (Ang)':>9s} {'B0 (GPa)':>9s} {'B0p':>5s} {'band rms (meV)':>15s} {'max (meV)':>10s} {'gap (eV)':>9s}")
+for name, (eos, bands) in assessed.items():
+    print(f"{name:22s} {lattice_constant(eos):9.4f} {eos.b0_gpa:9.1f} {eos.bp:5.2f} {1000 * bands.rms_ev:15.0f}"
+          f" {1000 * bands.max_ev:10.0f} {bands.gap_ev:9.3f}")  # fmt: skip
+ref_gap = next(iter(assessed.values()))[1].reference_gap_ev
+print(f"{'ABINIT':22s} {lattice_constant(ref_eos):9.4f} {ref_eos.b0_gpa:9.1f} {ref_eos.bp:5.2f} {'':15s} {'':10s} {ref_gap:9.3f}")
+
+# %%
+fig, ax = plt.subplots(figsize=(6.0, 3.8))
+v = np.linspace(ref_eos.volumes_ang3.min(), ref_eos.volumes_ang3.max(), 200)
+ax.plot(v, ref_eos.energy_ev(v) - ref_eos.e0_ev, "k--", lw=1.6, label="ABINIT")
+for i, (name, (eos, _)) in enumerate(assessed.items()):
+    ax.plot(eos.volumes_ang3, eos.energies_ev - eos.e0_ev, "o", color=f"C{i}", ms=3)
+    ax.plot(v, eos.energy_ev(v) - eos.e0_ev, color=f"C{i}", lw=1, label=name)
+ax.set_xlabel("volume per cell (Å$^3$)")
+ax.set_ylabel("E − E$_0$ (eV)")
+ax.legend(fontsize=8)
+fig.tight_layout()
+
+# %% [markdown]
+# Every curve is drawn relative to its own minimum, so the figure shows the position of the minimum and the
+# curvature, not the total energies. The bands, each basis on top of the reference; the grey band marks the
+# window of the deviation in the table:
+
+# %%
+fig, axes = plt.subplots(1, len(assessed), figsize=(3.4 * len(assessed), 4.4), sharey=True)
+ticks = reference["bands"]["tick_index"]
+for ax, (name, (_, bands)) in zip(axes, assessed.items()):
+    ax.plot(bands.reference_ev - bands.fermi_ev, color="k", lw=1.6)
+    ax.plot(bands.energies_ev - bands.fermi_ev, color="C3", lw=0.9, ls="--")
+    ax.plot([], [], color="k", lw=1.6, label="ABINIT")
+    ax.plot([], [], color="C3", lw=0.9, ls="--", label="jsiesta")
+    ax.axhspan(-5.0, 5.0, color="0.92", zorder=0)
+    for t in ticks:
+        ax.axvline(t, color="0.7", lw=0.6)
+    ax.set_xticks(ticks, reference["bands"]["tick_labels"])
+    ax.set_xlim(0, len(kpoints) - 1)
+    ax.set_ylim((-17.0, 12.0))
+    ax.set_title(f"{name}\nrms {1000 * bands.rms_ev:.0f} meV", fontsize=9)
+axes[0].set_ylabel("E − E$_F$ (eV)")
+axes[0].legend(fontsize=7, loc="lower right")
+fig.tight_layout()
+
+# %% [markdown]
+# Here the wider look changes the verdict. The optimised basis has the lower energy and the better gap
+# (1.362 eV against 1.364 eV with plane waves; the default DZP gives 1.263 eV), but:
+#
+# * the bands within 5 eV of the Fermi level deviate by 88 meV from the reference, against 47 meV for the
+#   default DZP basis and 19 meV for TZ2P; the figure shows that the conduction bands are responsible;
+# * the lattice constant is 0.02 Å too short and the bulk modulus 18 % too large (248 GPa against 211 GPa),
+#   where the default DZP basis is within 0.002 Å and 3 %. On expansion the energy rises too fast, because the
+#   short orbitals of this basis cannot follow the atoms.
+#
+# A basis pressure of 0.2 GPa is too high for this material: it buys a low energy at the training volumes and
+# fewer matrix elements with a wrong dependence on the volume. The production run in
+# `examples/basis_optimisation` does both materials at 0.05 and 0.2 GPa, converged to 5 meV in the enthalpy.
+# At 0.05 GPa the bands of SiC deviate by 28 meV and the bulk modulus is 6 % too large; at 0.2 GPa it confirms
+# what is seen here. The lesson of both tutorials: optimise with the basis enthalpy, then judge by the
+# quantities you need, and choose the pressure by that judgement.
 #
 # ## Exercises
 #

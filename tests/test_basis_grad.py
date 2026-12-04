@@ -344,14 +344,28 @@ def test_two_species_objective_gradient_in_the_mapped_coordinates() -> None:
 
 
 def test_lbfgs_lowers_the_basis_enthalpy_of_silicon() -> None:
-    """Six evaluations of L-BFGS-B from the starting basis lower the enthalpy of Si (DZ) by more than 0.1 eV."""
+    """L-BFGS-B from the starting basis lowers the enthalpy of Si (DZ) and stops on the enthalpy criterion.
+
+    With a threshold of 1 eV over one iteration the run ends after its second iteration; a restart from the best
+    point continues the history.
+    """
     target = BasisTrainingStructure(_si_diamond(), k_grid=(2, 2, 2), k_shifts=(0.5, 0.5, 0.5))
-    objective = BasisEnthalpyGradientObjective(
-        _space(("Si",)), {"Si": _SI_PSML}, [target], _CFG, pressure_gpa=0.2
+    objective = BasisEnthalpyGradientObjective(_space(("Si",)), {"Si": _SI_PSML}, [target], _CFG, pressure_gpa=0.2)
+    with pytest.raises(ValueError, match="lbfgs"):
+        optimize_basis_enthalpy(objective, method="nm", enthalpy_tol_ev=1e-3)
+    with pytest.raises(ValueError, match="threshold"):
+        optimize_basis_enthalpy(objective, method="lbfgs", max_evaluations=None)
+    assert objective.n_evaluations == 0
+    result = optimize_basis_enthalpy(
+        objective, method="lbfgs", max_evaluations=None, enthalpy_tol_ev=1.0, tol_iterations=1
     )
-    result = optimize_basis_enthalpy(objective, method="lbfgs", max_evaluations=6)
+    assert result.message.startswith("converged") and "(2 iterations)" in result.message
     first = result.history[0]["enthalpy_ev"]
-    assert result.best_enthalpy_ev < first - 0.1
+    assert result.best_enthalpy_ev < first - 0.05
     spec = result.best_species_specs["Si"]
     for shell in spec.shells:
         assert shell.v0_ha > 0.0 and shell.rc_list[0] > shell.rc_list[1] > shell.ri_bohr
+    n_first = result.n_evaluations
+    again = optimize_basis_enthalpy(objective, method="lbfgs", max_evaluations=2, initial_u=result.best_u)
+    assert again.history[n_first]["enthalpy_ev"] == pytest.approx(result.best_enthalpy_ev, abs=1e-6)
+    assert again.best_enthalpy_ev <= result.best_enthalpy_ev

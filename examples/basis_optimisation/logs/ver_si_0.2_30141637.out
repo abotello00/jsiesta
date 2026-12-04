@@ -1,0 +1,3 @@
+si_p0.2: converged: decrease below 0.0005 eV over 5 iterations (6 iterations); 9 evaluations, 87 s
+enthalpy -229.006668 -> -229.007103 eV, gain 0.44 meV
+largest parameter change: ('Si_3s_v0_ha', -0.14792466431999385)

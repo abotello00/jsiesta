@@ -72,11 +72,12 @@ laptop CPU in one to four minutes each and use less than 1.5 GB of memory.
    * - 12
      - :doc:`12_basis_optimisation`
      - Optimising a basis with gradients: basis enthalpy, analytic gradient, L-BFGS against a simplex search,
-       ``PAO.Basis`` block, test in a normal calculation
+       the basis pressure, equation of state and bands against plane waves
      - :download:`py <12_basis_optimisation.py>`
    * - 13
      - :doc:`13_basis_optimisation_two_species`
-     - The basis of a compound: two species trained together, reading the gradient, what changes in the orbitals
+     - The basis of a compound: two species trained together, reading the gradient, and why a lower energy is
+       not yet a better basis
      - :download:`py <13_basis_optimisation_two_species.py>`
    * -
      - :doc:`09_solutions`

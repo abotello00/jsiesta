@@ -19,6 +19,15 @@ SIESTA Mapping:
     ``siesta.F`` (program flow), ``siesta_init``, ``siesta_analysis`` and the output routines.
 """
 
+from jax_siesta.app.assessment import (
+    BandComparison,
+    EquationOfState,
+    band_energies_on,
+    birch_murnaghan,
+    compare_bands,
+    equation_of_state,
+    fit_equation_of_state,
+)
 from jax_siesta.app.basis import (
     atomic_xc_name,
     build_species,
@@ -30,14 +39,21 @@ from jax_siesta.app.calculation import BandStructure, Calculation, Results, make
 from jax_siesta.app.outputs import band_lines_path, write_bands, write_eigenvalues, write_forces, write_outputs
 
 __all__ = [
+    "BandComparison",
     "BandStructure",
     "Calculation",
+    "EquationOfState",
     "Results",
     "atomic_xc_name",
+    "band_energies_on",
     "band_lines_path",
+    "birch_murnaghan",
     "build_species",
+    "compare_bands",
     "describe_species",
+    "equation_of_state",
     "find_pseudopotential",
+    "fit_equation_of_state",
     "make_structure",
     "parse_pao_basis_block",
     "write_bands",

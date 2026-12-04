@@ -15,15 +15,16 @@
 # available: the energy is stationary in the density matrix, so the derivative of the converged energy in a
 # basis parameter needs only the derivative of each radial function, which automatic differentiation of the
 # orbital generator provides, and one extra build of the Hamiltonian. One call gives the enthalpy and its
-# whole gradient for about the price of three energy evaluations, whatever the number of parameters.
+# whole gradient for the price of two to three energy evaluations.
 #
 # **You will learn** to set up training structures and a parameter space, to evaluate and check the gradient,
-# to optimise with a quasi-Newton method, to use the pressure to choose between accuracy and range, and to test
-# the resulting basis in a normal calculation.
+# to optimise with a quasi-Newton method, to use the pressure to choose between accuracy and range, and to
+# assess the resulting basis by its equation of state and its bands against a plane-wave calculation.
 #
-# Run time: about twenty minutes on a laptop CPU.
+# Run time: about half an hour on a laptop CPU.
 
 # %%
+import json
 from pathlib import Path
 import time
 
@@ -31,6 +32,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 import jax_siesta as js
+from jax_siesta.app import band_energies_on, compare_bands, equation_of_state, fit_equation_of_state
 from jax_siesta.core.types import SCFConfig
 from jax_siesta.species import (
     BasisEnthalpyGradientObjective,
@@ -165,9 +167,10 @@ fig.tight_layout()
 #
 # With the gradient the enthalpy falls by 0.88 eV and the optimisation is finished: in a run continued to 60
 # evaluations it changed by less than 0.1 meV. The simplex has recovered 0.17 eV after the same number of
-# evaluations. An evaluation with the gradient takes two and a half times as long as one without, so the
-# comparison at equal time is less one-sided than the figure; but the simplex has no information on the slope,
-# and the number of evaluations it needs grows with the number of parameters. `max_evaluations` is a budget,
+# evaluations. An evaluation with the gradient takes two to three times as long as one without on a quiet
+# machine (the times printed here depend on what else the computer was doing), so the comparison at equal time
+# is less one-sided than the figure; but the simplex has no information on the slope, and the number of
+# evaluations it needs grows with the number of parameters. `max_evaluations` is a budget,
 # not an exact count: L-BFGS completes the line search it is in.
 #
 # Much of the 0.88 eV comes from the starting point, whose confinement of 15 Ha is far too strong. What the
@@ -279,6 +282,110 @@ for name, n_orb, volume, energy, pressure in rows:
 # grid and moves each cut-off radius to a grid point, so it does not build exactly the orbitals the optimiser
 # saw (compare the volumes); in tutorial 13 this costs 6 meV per atom. For most purposes the block is good
 # enough; to reproduce the optimised numbers, pass `best_species_data` as done here.
+
+# %% [markdown]
+# ## Equation of state and bands against plane waves
+#
+# One energy at one volume is a thin test. What you compute with a basis are structures and bands, so those
+# are what to look at, against a calculation without atomic orbitals. `examples/basis_optimisation/reference`
+# holds ABINIT results for this crystal with the same pseudopotential files (plane waves up to 60 Ha, 8x8x8
+# k-points): total energies at nine lattice constants, and bands along L-Γ-X-W-K-Γ.
+#
+# Three helpers of `jax_siesta.app` do the work. `equation_of_state` runs the crystal at scaled volumes and
+# fits the Birch-Murnaghan form, which gives the equilibrium lattice constant, the bulk modulus $B_0$ and its
+# pressure derivative. `band_energies_on` gives the bands at the k-points of the reference, and `compare_bands`
+# aligns both at the valence-band maximum and returns the root-mean-square deviation over all band energies
+# within 5 eV of the Fermi level (the middle of the gap). None of this enters the optimisation; it is the
+# check after it.
+
+# %%
+reference = json.loads((PSEUDOS.parent / "basis_optimisation" / "reference" / "si.json").read_text())
+ref_eos = fit_equation_of_state(reference["eos"]["volume_ang3"], reference["eos"]["energy_ev"])
+kpoints = np.array(reference["bands"]["kpoints_frac"])
+ref_bands = np.array(reference["bands"]["energies_ev"])
+
+ASSESS_K = (6, 6, 6)
+assess_config = SCFConfig(nspin=1, xc_functional="PBE", mesh_cutoff_ry=200.0, use_symmetry=True)
+assessed = {}
+for name in list(calculations)[:4]:
+    species = calculations[name].species
+    eos = equation_of_state(silicon(5.47), species, assess_config, ASSESS_K)
+    energies, n_electrons = band_energies_on(silicon(5.47), species, assess_config, ASSESS_K, kpoints)
+    assessed[name] = (eos, compare_bands(energies, ref_bands, n_electrons, window_ev=5.0))
+
+
+def lattice_constant(eos):
+    return (4.0 * eos.v0_ang3) ** (1.0 / 3.0)
+
+
+print(f"{'basis':22s} {'a0 (Ang)':>9s} {'B0 (GPa)':>9s} {'B0p':>5s} {'band rms (meV)':>15s} {'max (meV)':>10s} {'gap (eV)':>9s}")
+for name, (eos, bands) in assessed.items():
+    print(f"{name:22s} {lattice_constant(eos):9.4f} {eos.b0_gpa:9.1f} {eos.bp:5.2f} {1000 * bands.rms_ev:15.0f}"
+          f" {1000 * bands.max_ev:10.0f} {bands.gap_ev:9.3f}")  # fmt: skip
+ref_gap = next(iter(assessed.values()))[1].reference_gap_ev
+print(f"{'ABINIT':22s} {lattice_constant(ref_eos):9.4f} {ref_eos.b0_gpa:9.1f} {ref_eos.bp:5.2f} {'':15s} {'':10s} {ref_gap:9.3f}")
+
+# %%
+fig, ax = plt.subplots(figsize=(6.0, 3.8))
+v = np.linspace(ref_eos.volumes_ang3.min(), ref_eos.volumes_ang3.max(), 200)
+ax.plot(v, ref_eos.energy_ev(v) - ref_eos.e0_ev, "k--", lw=1.6, label="ABINIT")
+for i, (name, (eos, _)) in enumerate(assessed.items()):
+    ax.plot(eos.volumes_ang3, eos.energies_ev - eos.e0_ev, "o", color=f"C{i}", ms=3)
+    ax.plot(v, eos.energy_ev(v) - eos.e0_ev, color=f"C{i}", lw=1, label=name)
+ax.set_xlabel("volume per cell (Å$^3$)")
+ax.set_ylabel("E − E$_0$ (eV)")
+ax.legend(fontsize=8)
+fig.tight_layout()
+
+# %% [markdown]
+# Every curve is drawn relative to its own minimum, so the figure shows the position of the minimum and the
+# curvature, not the total energies. The bands, each basis on top of the reference; the grey band marks the
+# window of the deviation in the table:
+
+# %%
+fig, axes = plt.subplots(1, len(assessed), figsize=(3.4 * len(assessed), 4.4), sharey=True)
+ticks = reference["bands"]["tick_index"]
+for ax, (name, (_, bands)) in zip(axes, assessed.items()):
+    ax.plot(bands.reference_ev - bands.fermi_ev, color="k", lw=1.6)
+    ax.plot(bands.energies_ev - bands.fermi_ev, color="C3", lw=0.9, ls="--")
+    ax.plot([], [], color="k", lw=1.6, label="ABINIT")
+    ax.plot([], [], color="C3", lw=0.9, ls="--", label="jsiesta")
+    ax.axhspan(-5.0, 5.0, color="0.92", zorder=0)
+    for t in ticks:
+        ax.axvline(t, color="0.7", lw=0.6)
+    ax.set_xticks(ticks, reference["bands"]["tick_labels"])
+    ax.set_xlim(0, len(kpoints) - 1)
+    ax.set_ylim((-13.5, 9.0))
+    ax.set_title(f"{name}\nrms {1000 * bands.rms_ev:.0f} meV", fontsize=9)
+axes[0].set_ylabel("E − E$_F$ (eV)")
+axes[0].legend(fontsize=7, loc="lower right")
+fig.tight_layout()
+
+# %% [markdown]
+# The picture is less simple than the total energy suggested.
+#
+# * **Bands.** The basis optimised at 0.05 GPa brings the deviation from plane waves in the window from 77 to
+#   67 meV; the default TZ2P basis reaches 49 meV. The basis optimised at 0.2 GPa is no better than the default
+#   DZP (74 meV).
+# * **Outside the window.** Look at the lowest band at Γ in the panel of the basis optimised at 0.2 GPa: it is
+#   flat and lies about half an eV above the reference. At 0.05 GPa the same defect is smaller, and the default
+#   bases do not have it. The number in the table does not see it, the figure does.
+# * **Equation of state.** The optimised bases give a shorter lattice constant and a larger bulk modulus than
+#   the default ones, and more so at the higher pressure (5.423 Å and 104 GPa at 0.2 GPa, against 5.469 Å and
+#   88 GPa with plane waves). In the figure their energy rises too fast on expansion, where short orbitals
+#   cannot follow the atoms. This is the same defect as the negative stress in the table further up.
+# * **The default bases are not at the plane-wave values either**: even TZ2P gives 5.459 Å and 93 GPa. Part of
+#   that offset comes from the radial grid of the orbital generator and not from the basis (0.008 Å in a test
+#   recorded in `examples/basis_optimisation/README.md`).
+#
+# So the optimisation at 0.05 GPa has bought a lower energy and somewhat better bands near the gap, at the
+# price of a slightly worse equation of state and of the bottom of the valence band. Whether that is a good
+# trade depends on what the basis is for. The basis enthalpy rewards a low energy at each training volume, not
+# the right energy differences between volumes, and nothing in it looks at bands.
+#
+# `examples/basis_optimisation` repeats this at production level for Si and SiC: optimisation without a limit
+# on the evaluations until the enthalpy changes by less than 5 meV, training on three volumes with denser
+# k-points, and the same assessment with converged settings.
 #
 # ## Limits
 #

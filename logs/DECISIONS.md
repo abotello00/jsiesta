@@ -2087,3 +2087,52 @@
   `test_two_species_objective_gradient_in_the_mapped_coordinates` (SiC DZ with the fixture PSML files, the
   gradient in `u` along two directions) and `test_lbfgs_lowers_the_basis_enthalpy_of_silicon` in
   `tests/test_basis_grad.py`. Self-consistency tests.
+
+## D-078: Assessment of a basis by equation of state and bands against ABINIT; enthalpy stopping rule; production runs (2026-12-04)
+
+- **Status:** accepted on branch `feature/basis-gradient`; production runs on Snellius (genoa, 24 cores per job),
+  recorded in `examples/basis_optimisation`.
+- **Why:** D-077 judged an optimised basis by one total energy and one stress (user, 2026-12-04: show the
+  convergence of the band structure and the equation of state, compare with ABINIT, and run the two systems at
+  production level with an unlimited budget and a convergence criterion of 5 meV per cell on the basis enthalpy).
+- **Decision:** (a) `jax_siesta/app/assessment.py`, used after an optimisation and not inside it.
+  `equation_of_state` (uniform scaling, third-order Birch-Murnaghan fit, `fit_equation_of_state`),
+  `band_energies_on` (bands at given k-points) and `compare_bands`, which aligns two band structures at the
+  valence-band maximum, places the Fermi level in the middle of the reference gap and returns the root mean square
+  and the maximum of the deviation over the reference band energies within a window (5 eV); it needs a gap and the
+  same number of valence electrons. (b) `optimize_basis_enthalpy` takes `enthalpy_tol_ev`, `tol_iterations`,
+  `max_evaluations=None` and `initial_u` for L-BFGS. The run stops after the first iteration at which the best
+  enthalpy is less than the threshold below the best enthalpy `tol_iterations` iterations earlier. (c) The
+  production script restarts L-BFGS from the best point (empty curvature memory) until a whole restart gains
+  less than the threshold, because in D-077 the enthalpy crept by about 1 meV per iteration and then fell by
+  80 meV. (d) Plane-wave references with ABINIT built with libpsml (the same PSML files; 60 Ha, 8x8x8 k-points with
+  four shifts), frozen in `examples/basis_optimisation/reference/*.json`, nine lattice constants and bands
+  along L-Gamma-X-W-K-Gamma. (e) Tutorials 12 and 13 end with this assessment at 6x6x6 k-points and 200 Ry.
+- **Effect (measured):** ABINIT: Si a0 5.4691 Ang, B0 87.6 GPa, B0' 4.28, gap on the path 0.610 eV; SiC 4.3801 Ang,
+  210.8 GPa, 3.89, 1.364 eV. Production optimisation (three volumes at 0.96, 1.00, 1.04 of 5.47 and 4.36 Ang, 4x4x4
+  shifted k, 150 Ry, 5 meV over three iterations): Si at 0.05 GPa 44 evaluations, 604 s, -229.3418 to -229.8245 eV;
+  Si at 0.2 GPa 43, 367 s, -228.1725 to -229.0067 eV; SiC at 0.05 GPa 40, 766 s, -278.8526 to -279.1923 eV; SiC at
+  0.2 GPa 42, 574 s, -277.9758 to -278.7027 eV. Each needed two rounds, the restart gaining 0.8 to 2.8 meV. Continued
+  with a threshold of 0.5 meV over five iterations: 0.4, 0.4 and 0.3 meV more in 8 to 12 evaluations, but 24.3 meV
+  in 56 evaluations for SiC at 0.2 GPa (inner confinement radius of Si 3p moves by 1.2 Bohr). Assessment at 8x8x8
+  k and 300 Ry, in the order a0 (Ang), B0 (GPa), E0 relative to the default TZ2P (meV per atom), band rms and
+  maximum within 5 eV of the Fermi level (meV), gap (eV). Si: default DZP 5.4606, 93.6, +51.2, 76, 355, 0.580;
+  default TZ2P 5.4579, 92.9, 0, 49, 171, 0.628; optimised at 0.05 GPa 5.4540, 94.7, -34.4, 60, 260, 0.632; at
+  0.2 GPa 5.4293, 100.8, +55.9, 72, 325, 0.625. SiC: default DZP 4.3780, 206.5, +83.5, 46, 139, 1.268; default
+  TZ2P 4.3736, 211.5, 0, 20, 124, 1.346; optimised at 0.05 GPa 4.3691, 223.1, -75.0, 28, 154, 1.375; at 0.2 GPa
+  4.3639, 248.3, +38.1, 95, 408, 1.368.
+- **Found:** (1) Optimised bases are lower in energy and, at 0.05 GPa, closer to plane waves in the bands near the
+  gap than the default DZP, but their equation of state is worse: shorter a0 and larger B0, growing with the basis
+  pressure (SiC B0 +6 % and +18 % against -2 % for the default DZP). The energy rises too fast on expansion. (2) At
+  0.2 GPa nothing but the range of the orbitals improves. (3) Outside the window the lowest valence band of Si at
+  Gamma is 0.50 eV too high with both optimised production bases (0.10 and 0.15 eV with the default ones); cause
+  not identified. (4) All Si bases, TZ2P included, give a0 0.008 to 0.040 Ang below and B0 6 to 15 % above ABINIT.
+  For one Si basis `log_grid_step` 0.022, 0.01, 0.004 give a0 5.4512, 5.4579, 5.4593 Ang with B0 94.4, 94.2, 94.0 GPa
+  and the same bands (6x6x6 k, 200 Ry): the radial grid step of D-077 accounts for 0.008 Ang and for none of the
+  bulk modulus. (5) The 5 meV rule with one restart missed 24 meV in one of four runs.
+- **Not checked:** SIESTA runs of the optimised blocks; other starting points; the cause of (3) and of the
+  remaining offset in (4); k-point convergence of either code beyond the meshes used; a training objective with
+  stress or energy differences; metals and spin (`compare_bands` refuses a reference without gap).
+- **Tests:** `tests/test_basis_assessment.py` (fit on constructed data; alignment, window and refusals of
+  `compare_bands`; Si DZP, pressure of the fitted curve against the stress tensor within 0.5 GPa),
+  `test_lbfgs_lowers_the_basis_enthalpy_of_silicon` (stopping rule, unlimited budget, restart).

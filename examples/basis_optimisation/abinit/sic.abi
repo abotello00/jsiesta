@@ -1,0 +1,44 @@
+# sic: plane-wave reference for the basis optimisation examples of jsiesta
+ndtset 11
+ecut 60.0
+ecutsm 0.5
+nstep 200
+occopt 1
+nband 12
+ixc -101130  # PBE
+pseudos "Si.psml, C.psml"
+pp_dirpath "./pseudos/"
+outdata_prefix "sic_out/o"
+tmpdata_prefix "sic_tmp/t"
+indata_prefix "sic_in/i"
+kptopt 1
+ngkpt 8 8 8
+nshiftk 4
+shiftk 0.5 0.5 0.5  0.5 0.0 0.0  0.0 0.5 0.0  0.0 0.0 0.5
+tolvrs 1.0d-12
+enunit 1
+natom 2
+ntypat 2
+typat 1 2
+znucl 14 6
+xred 0.0 0.0 0.0  0.25 0.25 0.25
+rprim 0.0 0.5 0.5  0.5 0.0 0.5  0.5 0.5 0.0
+acell1 3*7.7448535492
+acell2 3*7.8684416377
+acell3 3*7.9920297263
+acell4 3*8.1156178148
+acell5 3*8.2392059034
+acell6 3*8.3627939919
+acell7 3*8.4863820805
+acell8 3*8.6099701690
+acell9 3*8.7335582576
+acell10 3*8.2392059034
+prtden10 1
+acell11 3*8.2392059034
+iscf11 -2
+getden11 -1
+kptopt11 -5
+ndivsm11 12
+kptbounds11 0.5 0.5 0.5  0.0 0.0 0.0  0.5 0.0 0.5  0.5 0.25 0.75  0.375 0.375 0.75  0.0 0.0 0.0
+tolwfr11 1.0d-12
+tolvrs11 0.0

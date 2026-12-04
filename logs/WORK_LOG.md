@@ -662,3 +662,21 @@
 - Ran: `tests/test_basis_grad.py` (10 passed, 118 s, peak 1.7 GB), `test_basis_enthalpy.py` without the two tests
   that need a long generation, `test_phase0.py`, `test_phase1_*.py` (all passed), `make lint`, `make typecheck`,
   `make docs` (strict). Not run: the full suite, `make check`, `make kg`.
+
+### 2026-12-04 — Basis optimisation: assessment against ABINIT, 5 meV stopping rule, production runs (Claude Code)
+- D-078: `jax_siesta/app/assessment.py` (`equation_of_state`, `fit_equation_of_state`, `band_energies_on`,
+  `compare_bands`), `enthalpy_tol_ev` / `tol_iterations` / `initial_u` / unlimited budget in
+  `optimize_basis_enthalpy`, `tests/test_basis_assessment.py`, `examples/basis_optimisation` (scripts, ABINIT
+  inputs and outputs, frozen references, results, figures, README), assessment sections in tutorials 12 and 13.
+- Result (Snellius): four optimisations converged to 5 meV in 40 to 44 evaluations (6 to 13 minutes on 24
+  cores). At 0.05 GPa the optimised DZP is 34 (Si) and 75 (SiC) meV/atom below the default TZ2P and its bands
+  within 5 eV of the Fermi level deviate from ABINIT by 60 and 28 meV rms (default DZP 76 and 46, TZ2P 49 and
+  20). The equation of state gets worse with the basis pressure (SiC B0 +6 % at 0.05 GPa, +18 % at 0.2 GPa).
+- Found: the lowest valence band of Si at Gamma is 0.50 eV too high with the optimised bases (outside the
+  window of the rms); all Si bases give a0 below and B0 above ABINIT, of which the radial grid step explains
+  0.008 Ang; one of four runs gains 24 meV more with a tighter threshold.
+- Environment: ABINIT with libpsml on Snellius (`~/programs/abinit/build26/src/98_main/abinit`, modules in
+  `examples/basis_optimisation/abinit/snellius_abinit.sbatch`); jsiesta CPU environment `~/wdir/venvs/jsiesta_cpu`,
+  run copy `~/wdir/jsiesta_basis`; the earlier `/scratch-shared/abotello/venvs/jsiesta_cuda` no longer imports JAX.
+- Open: stress or energy differences in the objective; the cause of the Gamma-point defect; the offset of the
+  default bases from ABINIT; SIESTA runs of the optimised blocks.

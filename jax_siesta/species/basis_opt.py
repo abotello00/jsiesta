@@ -1383,8 +1383,11 @@ def optimize_basis_enthalpy(
     objective: BasisEnthalpyObjective | BasisEnthalpyGradientObjective,
     *,
     method: Literal["nm", "powell", "de", "de+nm", "lbfgs"] = "nm",
-    max_evaluations: int = 40,
+    max_evaluations: int | None = 40,
     seed: int = 42,
+    enthalpy_tol_ev: float | None = None,
+    tol_iterations: int = 2,
+    initial_u: np.ndarray | None = None,
 ) -> BasisOptimizationResult:
     r"""Minimize Basis Enthalpy :math:`H_{\text{basis}}` over explicit ``(rc, V0, ri, q)``.
 
@@ -1397,14 +1400,25 @@ def optimize_basis_enthalpy(
     Algorithm:
         Starts from ``objective.initial_u()``, enforces the ``max_evaluations`` budget,
         reconstructs the optimal ``SpeciesData`` and ``BasisData`` PyTrees, and returns
-        :class:`BasisOptimizationResult`.
+        :class:`BasisOptimizationResult`. With ``enthalpy_tol_ev`` the L-BFGS run stops after the first
+        iteration at which the best enthalpy found is less than ``enthalpy_tol_ev`` below the best
+        enthalpy ``tol_iterations`` iterations earlier. An iteration is one accepted line search, so
+        trial steps that raise the enthalpy do not end the run.
 
     Parameters:
         objective: Configured :class:`BasisEnthalpyObjective`.
         method: Optimization algorithm (``"nm"``, ``"powell"``, ``"de"``, ``"de+nm"`` or ``"lbfgs"``;
             the last one needs a :class:`BasisEnthalpyGradientObjective`).
-        max_evaluations: Maximum number of SCF evaluations.
+        max_evaluations: Maximum number of SCF evaluations, or ``None`` for no limit (``lbfgs`` only,
+            together with ``enthalpy_tol_ev``). L-BFGS completes the line search in progress.
         seed: Random seed for stochastic global search (``de`` / ``de+nm``).
+        enthalpy_tol_ev: Convergence threshold on the decrease of the basis enthalpy in eV (per cell,
+            weighted mean over the training structures), ``lbfgs`` only. ``None`` leaves the stopping
+            to the budget and to the tolerances of the SciPy method.
+        tol_iterations: Number of L-BFGS iterations over which the decrease is measured.
+        initial_u: Starting vector in the coordinates of the objective (default ``objective.initial_u()``).
+            Passing the ``best_u`` of an earlier result restarts the method there, for L-BFGS with an
+            empty curvature memory; the history of the objective continues.
 
     Returns:
         :class:`BasisOptimizationResult` containing best basis parameters and PyTrees.
@@ -1416,38 +1430,64 @@ def optimize_basis_enthalpy(
     SIESTA Mapping:
         Replaces ``SiestaOpt/optimizers.py`` driving ``jsiesta`` SCF directly in memory.
     """
-    u0 = objective.initial_u()
+    u0 = objective.initial_u() if initial_u is None else np.array(initial_u, dtype=np.float64)
     ndim = len(u0)
     algo = method.lower()
+    if algo != "lbfgs" and (enthalpy_tol_ev is not None or max_evaluations is None):
+        raise ValueError("enthalpy_tol_ev and max_evaluations=None are available for method 'lbfgs' only.")
+    if max_evaluations is None and enthalpy_tol_ev is None:
+        raise ValueError("An unlimited budget needs a convergence threshold (enthalpy_tol_ev).")
+    budget = 10**9 if max_evaluations is None else max(1, max_evaluations)
+    message = "ok"
 
     if ndim == 0:
         objective(u0)
     elif algo == "lbfgs":
         if not isinstance(objective, BasisEnthalpyGradientObjective):
             raise ValueError("method 'lbfgs' needs a BasisEnthalpyGradientObjective.")
+        best_after_iteration: list[float] = [float("inf")]
+        converged = False
+
+        def _stop_when_converged(_xk: np.ndarray) -> None:
+            nonlocal converged
+            best_after_iteration.append(float(objective.best_enthalpy_ev))
+            if enthalpy_tol_ev is None or len(best_after_iteration) <= tol_iterations + 1:
+                return
+            if best_after_iteration[-1 - tol_iterations] - best_after_iteration[-1] < enthalpy_tol_ev:
+                converged = True
+                raise StopIteration
+
         minimize(
             objective.value_and_gradient,
             u0,
             jac=True,
             method="L-BFGS-B",
-            options={"maxfun": max(1, max_evaluations), "maxiter": max(1, max_evaluations), "ftol": 1e-10, "gtol": 1e-6},
+            callback=_stop_when_converged,
+            options={"maxfun": budget, "maxiter": budget, "ftol": 1e-10, "gtol": 1e-6},
         )
+        if enthalpy_tol_ev is not None:
+            n_it = len(best_after_iteration) - 1
+            message = (
+                f"converged: decrease below {enthalpy_tol_ev:g} eV over {tol_iterations} iterations ({n_it} iterations)"
+                if converged
+                else f"not converged to {enthalpy_tol_ev:g} eV ({n_it} iterations)"
+            )
     elif algo == "nm":
         minimize(
             objective,
             u0,
             method="Nelder-Mead",
-            options={"maxfev": max(1, max_evaluations), "xatol": 1e-4, "fatol": 1e-5},
+            options={"maxfev": budget, "xatol": 1e-4, "fatol": 1e-5},
         )
     elif algo == "powell":
         minimize(
             objective,
             u0,
             method="Powell",
-            options={"maxfev": max(1, max_evaluations), "xtol": 1e-4, "ftol": 1e-5},
+            options={"maxfev": budget, "xtol": 1e-4, "ftol": 1e-5},
         )
     elif algo in ("de", "de+nm"):
-        de_budget = max_evaluations if algo == "de" else max(10, int(0.65 * max_evaluations))
+        de_budget = budget if algo == "de" else max(10, int(0.65 * budget))
         popsize = max(2, min(6, de_budget // max(1, 2 * ndim)))
         maxiter = max(1, de_budget // max(1, popsize * ndim))
         bounds = [(-math.pi, math.pi)] * ndim
@@ -1461,7 +1501,7 @@ def optimize_basis_enthalpy(
             x0=u0,
         )
         if algo == "de+nm":
-            rem = max(5, max_evaluations - objective.n_evaluations)
+            rem = max(5, budget - objective.n_evaluations)
             u_start = objective.best_u if objective.best_u is not None else u0
             minimize(
                 objective,
@@ -1493,7 +1533,7 @@ def optimize_basis_enthalpy(
         n_evaluations=objective.n_evaluations,
         history=objective.history,
         success=np.isfinite(objective.best_enthalpy_ev),
-        message="ok" if np.isfinite(objective.best_enthalpy_ev) else "failed",
+        message=message if np.isfinite(objective.best_enthalpy_ev) else "failed",
     )
 
 

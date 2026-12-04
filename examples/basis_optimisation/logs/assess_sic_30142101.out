@@ -1,0 +1,4 @@
+default DZP                a0 4.3780 Ang  B0  206.5 GPa  B' 3.95  band rms   45.7 meV  max  139.1 meV  gap 1.268 eV  (52 s)
+default TZ2P               a0 4.3736 Ang  B0  211.5 GPa  B' 3.99  band rms   20.1 meV  max  123.8 meV  gap 1.346 eV  (80 s)
+optimised DZP, 0.05 GPa    a0 4.3691 Ang  B0  223.1 GPa  B' 3.84  band rms   28.3 meV  max  154.4 meV  gap 1.375 eV  (58 s)
+optimised DZP, 0.2 GPa     a0 4.3639 Ang  B0  248.3 GPa  B' 3.39  band rms   95.0 meV  max  407.7 meV  gap 1.368 eV  (43 s)

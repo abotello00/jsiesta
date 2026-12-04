@@ -96,6 +96,8 @@
   overlap correction (default).
 - Code: `jax_siesta/downfold/planewaves.py`, `polarisation.py`, `target.py`, `interaction.py`, `entangled.py`, `model.py` (driver, files), `cpp/src/planewave.cpp`, `band_states` in `observables/bands.py`. Production
   route: Bloch states on the mesh + FFT (Si DZP 5.4 s per q at 6x6x6 k); the sparse `a(Q)` route is the check (47 s).
+- ABINIT with a PSML reader (libpsml) on Snellius: `~/programs/abinit/build26/src/98_main/abinit`; jsiesta CPU
+  environment there `~/wdir/venvs/jsiesta_cpu`, run copy `~/wdir/jsiesta_basis` (D-078)
 - References: ABINIT 10.9.0 (`~/Work/codes/abinit-install/bin/abinit`, no PSML reader: use the PseudoDojo `psp8`
   twins) Si RPA screening frozen in `tests/fixtures/abinit_rpa` (dielectric constant 22.08 at 4x4x4, 15.32 at 6x6x6
   Gamma-centred, with local fields); published SrVO3 `t2g` values in `tests/fixtures/crpa_published` (RESPACK with
@@ -136,6 +138,10 @@
   (D-077, tutorials 12 and 13, PseudoDojo): Si DZP at 0.05 GPa 71 meV/atom below the default DZP in a normal
   calculation, SiC DZP at 0.2 GPa 65 meV/atom below; not compared with SIESTA. Optimised basis sets always use
   soft confinement (D-074; enforced in `basis_grad.py` and the gradient objective)
+- **Basis assessment (D-078):** `app/assessment.py` (equation of state, band rms against a reference) —
+  `tests/test_basis_assessment.py`; ABINIT references for Si and SiC with the same PSML files frozen in
+  `examples/basis_optimisation/reference`. `optimize_basis_enthalpy(enthalpy_tol_ev=...)` stopping rule; production
+  runs converged to 5 meV in 40 to 44 evaluations (one of four gains 24 meV more with a tighter threshold)
 - **Basis-optimisation speed (D-049, D-050):** SiC DZP, 3 structures, per evaluation: 1.32 s on one A100, SIESTA 23.8 s
   (same `PAO.Basis`); symmetry set-up and radial tables reused across evaluations and structures
 - **Polarisation orbitals (D-050):** SIESTA convention (parent's cut-off and confinement, SIESTA's source term, `P`
@@ -182,8 +188,11 @@
   `jax_siesta.app`) and 0.004 (used by `MappedBasisSpace`); projectors, local potential and core charge each
   contribute. Which step agrees with SIESTA is not known. The gradient objective returns specifications at 0.022;
   the derivative-free route still returns them at 0.004.
-- **Basis optimisation and stress (D-077):** bases trained on energies shift the stress (Si optimised at 0.2 GPa:
-  -2.0 GPa at the volume where TZ2P gives 0.0); no stress or equation of state in the training.
+- **Optimised bases against plane waves (D-078, `examples/basis_optimisation`):** lower energy and (at 0.05 GPa)
+  better bands near the gap than the default DZP, but a worse equation of state (shorter a0, larger B0, growing
+  with the basis pressure; SiC B0 +18 % at 0.2 GPa) and, for Si, the lowest valence band at Gamma 0.50 eV too
+  high. The objective has no stress or energy differences. All Si bases incl. TZ2P give a0 0.008 to 0.040 Ang below
+  and B0 6 to 15 % above ABINIT; the radial grid step explains 0.008 Ang, the rest is not traced.
 - **Neutral-atom potential cut (D-075):** `generate_species_from_psml` cuts `V_NA` at the table point below the
   largest cut-off radius: the energy steps by 1.1 meV per 0.02 Bohr of that radius (Si fixture, whose
   `V_loc + Z / r` is 1e-4 Ha at 6.6 Bohr). `basis_grad.continuous_species` uses a taper; the NumPy generator is

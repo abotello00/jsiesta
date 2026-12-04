@@ -17,6 +17,11 @@ package: ``import jax_siesta as js; js.Calculation``.
    calc = js.Calculation.from_fdf("si.fdf")
    results = calc.run(log=print)
 
+``jax_siesta.app.assessment`` judges a basis set by results: ``equation_of_state`` scans the volume and fits the
+Birch-Murnaghan form, ``band_energies_on`` and ``compare_bands`` give the deviation of the bands from a reference
+(for example plane-wave bands with the same pseudopotentials) in a window around the Fermi level. See
+:doc:`../tutorials/12_basis_optimisation` and ``examples/basis_optimisation``.
+
 Usage is described in :doc:`../user_guide/python_interface` and :doc:`../user_guide/running`.
 
 .. include:: ../_generated/api/interface.inc
