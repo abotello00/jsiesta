@@ -4,7 +4,7 @@
   (`jsiesta_v0.1`, D-001 to D-044) in one commit (D-045). Authorship: `AUTHORS_CONTRIBUTORS.md`.
 - **Current phase:** v0.1 complete: Phases 0–3 of `docs/design/IMPLEMENTATION_PLAN.md`, the review remediation and
   the GPU performance work (D-031 to D-044). Open items are listed under *Open issues*.
-- **Last updated:** 2026-12-01 (D-062 to D-072 RPA down-folding, stages 0 to 8 and charge self-consistency; D-055 Libxc 7, D-056 hybrid functionals on branch `feature/hybrid-functionals`; D-046 to D-048 fixed costs, D-049 and D-050 basis optimisation, D-051 SIESTA restart files, D-052 projection table and test memory, D-053 user interface and documentation)
+- **Last updated:** 2026-12-03 (D-062 to D-072 RPA down-folding, stages 0 to 8 and charge self-consistency; D-073 to D-076 analytic gradient of the basis enthalpy on branch `feature/basis-gradient`; D-055 Libxc 7, D-056 hybrid functionals on branch `feature/hybrid-functionals`; D-046 to D-048 fixed costs, D-049 and D-050 basis optimisation, D-051 SIESTA restart files, D-052 projection table and test memory, D-053 user interface and documentation)
 - **Status rule:** every "validated" entry below names the test that checks it against an *external* reference.
   Self-consistency tests alone do not count. Run `make check` (ruff, mypy, Doxygen + Sphinx -W, KG rebuild, pytest
   with JUnit XML in `reports/`); `make test-refs` makes missing SIESTA references fatal.
@@ -127,6 +127,15 @@
 - **GPU kernels:** validated against the CPU path (not against SIESTA) — `tests/test_phase3_cuda.py`, 24 of 24 on an A100 with Libxc (job 29610921): orbital–grid kernels and their adjoints on the cached plan (D-036 to D-038), device LDA/GGA XC matching Libxc to 1e-14 (D-039), plans resident, streamed, and streamed without pinning (D-042 to D-044)
 - **Tier B PAO generator:** partially — SZ/DZ/DZP radii and trends vs SIESTA (`test_basis_enthalpy.py`); absolute energies not compared
 - **Basis-enthalpy optimiser:** checked against SIESTA (D-040: same `PAO.Basis` in both codes, Si DZ; line minima within 0.05 Bohr, enthalpy curvatures within 3 %, 28 meV constant offset); pressure unit fixed (was 13.6x too small)
+- **Gradient of the basis enthalpy (D-073 to D-077):** `species/basis_grad.py`, analytic gradient in `r_c`, `V0`, `r_i`
+  with tangent orbitals and a continuous JAX generator; `BasisEnthalpyGradientObjective` and
+  `optimize_basis_enthalpy(method="lbfgs")` over a `MappedBasisSpace` (smooth mapping, several structures and
+  species). Self-consistency only (laptop CPU): against finite differences of the SCF enthalpy within 1.6e-4 (Si DZ),
+  2e-5 (Si DZP), 3e-3 in the mapped coordinates (SiC, 16 parameters) — `tests/test_basis_grad.py`. `nspin = 1`,
+  LDA/GGA, no symmetry, no species charge; one perturbative polarisation orbital per shell. Training rounds
+  (D-077, tutorials 12 and 13, PseudoDojo): Si DZP at 0.05 GPa 71 meV/atom below the default DZP in a normal
+  calculation, SiC DZP at 0.2 GPa 65 meV/atom below; not compared with SIESTA. Optimised basis sets always use
+  soft confinement (D-074; enforced in `basis_grad.py` and the gradient objective)
 - **Basis-optimisation speed (D-049, D-050):** SiC DZP, 3 structures, per evaluation: 1.32 s on one A100, SIESTA 23.8 s
   (same `PAO.Basis`); symmetry set-up and radial tables reused across evaluations and structures
 - **Polarisation orbitals (D-050):** SIESTA convention (parent's cut-off and confinement, SIESTA's source term, `P`
@@ -168,6 +177,17 @@
 
 ## Open issues
 
+- **Radial grid step of the PAO generator (D-077):** with identical orbitals (overlap to 1e-8) the energy of Si from
+  `generate_species_from_psml` differs by 89 meV per cell between `log_grid_step` 0.022 (default, used by
+  `jax_siesta.app`) and 0.004 (used by `MappedBasisSpace`); projectors, local potential and core charge each
+  contribute. Which step agrees with SIESTA is not known. The gradient objective returns specifications at 0.022;
+  the derivative-free route still returns them at 0.004.
+- **Basis optimisation and stress (D-077):** bases trained on energies shift the stress (Si optimised at 0.2 GPa:
+  -2.0 GPa at the volume where TZ2P gives 0.0); no stress or equation of state in the training.
+- **Neutral-atom potential cut (D-075):** `generate_species_from_psml` cuts `V_NA` at the table point below the
+  largest cut-off radius: the energy steps by 1.1 meV per 0.02 Bohr of that radius (Si fixture, whose
+  `V_loc + Z / r` is 1e-4 Ha at 6.6 Bohr). `basis_grad.continuous_species` uses a taper; the NumPy generator is
+  unchanged. Not tried with a real PSML.
 - **Basis optimisation:** SCF (0.48 s) and host two-centre integrals (0.42 s) are most of a GPU evaluation; a new
   neighbour set costs a recompilation; large symmetric cells spend tens of seconds in the projection table.
 - **Set-up and compilation cost:** reduced by D-046 (no recompilation per geometry, far fewer first-call

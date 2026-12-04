@@ -69,6 +69,15 @@ laptop CPU in one to four minutes each and use less than 1.5 GB of memory.
      - Charge self-consistent DFT + DMFT with TRIQS: the files exchanged, running the cycle, checks, convergence
        (a recorded run on a compute node, not a notebook)
      - ``examples/dmft``
+   * - 12
+     - :doc:`12_basis_optimisation`
+     - Optimising a basis with gradients: basis enthalpy, analytic gradient, L-BFGS against a simplex search,
+       ``PAO.Basis`` block, test in a normal calculation
+     - :download:`py <12_basis_optimisation.py>`
+   * - 13
+     - :doc:`13_basis_optimisation_two_species`
+     - The basis of a compound: two species trained together, reading the gradient, what changes in the orbitals
+     - :download:`py <13_basis_optimisation_two_species.py>`
    * -
      - :doc:`09_solutions`
      - Worked solutions: basis and lattice constant, graphene bands, H\ :sub:`2`, O\ :sub:`2` binding, Mulliken
@@ -107,3 +116,5 @@ purpose.
    09_solutions
    10_effective_model
    11_charge_self_consistent_dmft
+   12_basis_optimisation
+   13_basis_optimisation_two_species

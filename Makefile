@@ -5,7 +5,7 @@
 #   make lint      ruff
 #   make typecheck mypy on jax_siesta/ and kg/
 #   make docs      doxygen + sphinx -W (warnings are errors)
-#   make tutorials convert docs/tutorials/*.py to notebooks and execute them (needs `make ffi`; ~12 minutes)
+#   make tutorials convert docs/tutorials/*.py to notebooks and execute them (needs `make ffi`; ~45 minutes, of which 30 for tutorials 12 and 13)
 #   make kg        rebuild and atomically publish kg/current (also refreshes docs/architecture)
 #   make test      full pytest suite, JUnit XML in reports/pytest.junit.xml
 #   make test-refs same, but missing SIESTA references fail instead of skip

@@ -32,8 +32,10 @@ from jax_siesta.species.pao_generator import (
     SpeciesBasisSpec,
     generate_species_from_psml,
 )
-from jax_siesta.species.psml import PSMLBasisLoader
+from jax_siesta.species.psml import PSMLBasisLoader, build_sparse_pattern
 from jax_siesta.scf.driver import build_monkhorst_pack_mesh
+from jax_siesta.grid.mesh import choose_mesh_dimensions
+from jax_siesta.integrals.two_center import TwoCenterEvaluator
 from jax_siesta.species import basis_opt
 from jax_siesta.symmetry.engine import NativeSymmetrySetupCache, build_native_symmetry
 from jax_siesta.testing.external_refs import ref_path
@@ -472,3 +474,79 @@ def test_exported_polarised_basis_matches_siesta(tmp_path: Path) -> None:
         i_par = [i for i, (ang_l, zeta) in enumerate(zip(sp_js.pao_l, sp_js.pao_zeta, strict=True)) if ang_l == l_pol - 1 and zeta == 1][-1]
         assert abs(sp_js.pao_rcut[i_pol] - sp_js.pao_rcut[i_par]) < 1e-9
 
+
+
+def test_basis_parameter_derivative_needs_no_density_matrix_response() -> None:
+    """The derivative of the SCF energy in a basis parameter equals the derivative at fixed (D, E) (D-073).
+
+    Self-consistency test (no external reference): Si diamond, DZ with soft confinement. For a parameter p, the
+    central difference of the SCF energy is compared with that of ``E[D0; basis(p)] - Tr[E0 S(p)]``, where D0 and
+    E0 are the density matrix and the energy-weighted density matrix converged at the reference basis. The two
+    differ at second order in the step, so the difference must fall 9 times when the step falls 3 times.
+    """
+    struct = _si_diamond_structure()
+    cfg = SCFConfig(
+        nspin=1, xc_functional="PBE", mesh_cutoff_ry=60.0, max_scf_iterations=200, d_tol=1e-9, h_tol_ha=1e-9,
+        mix_weight=0.3, mix_history=6, use_symmetry=False,
+    )  # fmt: skip
+    kmesh = build_monkhorst_pack_mesh((2, 2, 2), (0.5, 0.5, 0.5))
+    mesh_shape = choose_mesh_dimensions(
+        struct.cell, cfg.mesh_cutoff_ry, criterion=cfg.mesh_criterion, mesh_subdivisions=cfg.mesh_subdivisions
+    )
+    loader, tc_eval, obs_eval = PSMLBasisLoader(), TwoCenterEvaluator(), StaticObservableEvaluator()
+    p_ref = {"s_rc1": 5.4, "s_v0": 10.0}
+
+    def setup(p: dict[str, float]):  # type: ignore[no-untyped-def]
+        spec = SpeciesBasisSpec(
+            symbol="Si",
+            shells=(
+                ShellBasisSpec(n=3, l=0, n_zeta=2, rc_list=(p["s_rc1"], 3.8), v0_ha=p["s_v0"], ri_bohr=2.5),
+                ShellBasisSpec(n=3, l=1, n_zeta=2, rc_list=(6.7, 4.8), v0_ha=10.0, ri_bohr=3.0),
+            ),
+            xc="PBE",
+        )
+        sp, diag = generate_species_from_psml(_FIXTURE_SI_PSML, basis_spec=spec, xc="PBE")
+        basis = loader.build_basis(struct, {"Si": sp}, include_soc_projectors=False)
+        pat = build_sparse_pattern(struct, basis)
+        rc_s1 = next(s["rc_bohr"] for s in diag["shells"] if (s["l"], s["zeta"]) == (0, 1))
+        return basis, pat, tc_eval.evaluate(struct, basis, pat, cfg), rc_s1
+
+    def energy(su, st) -> float:  # type: ignore[no-untyped-def]
+        obs = obs_eval.evaluate(
+            struct, su[0], su[1], su[2], kmesh, st, cfg, mesh_shape=mesh_shape, compute_forces_stress=False
+        )
+        return float(obs.final_post_scf_free_e_ha)
+
+    def scf_energy(su) -> float:  # type: ignore[no-untyped-def]
+        st, _ = run_scf(struct, su[0], su[1], su[2], kmesh, cfg, mesh_shape=mesh_shape)
+        assert bool(st.converged)
+        return energy(su, st)
+
+    su0 = setup(p_ref)
+    st0, _ = run_scf(struct, su0[0], su0[1], su0[2], kmesh, cfg, mesh_shape=mesh_shape)
+    assert bool(st0.converged)
+    edm0 = np.real(np.asarray(st0.edm_out))[0]
+
+    def fixed_energy(su) -> float:  # type: ignore[no-untyped-def]
+        assert np.array_equal(np.asarray(su[1].src_orb), np.asarray(su0[1].src_orb))  # same neighbour set
+        assert np.array_equal(np.asarray(su[1].edge_cell_idx), np.asarray(su0[1].edge_cell_idx))
+        return energy(su, st0) - float(np.sum(edm0 * np.asarray(su[2].overlap)))
+
+    def derivatives(name: str, h: float) -> tuple[float, float]:
+        su_p, su_m = setup({**p_ref, name: p_ref[name] + h}), setup({**p_ref, name: p_ref[name] - h})
+        # a cut-off radius snaps to the logarithmic grid: divide by the radii actually used
+        two_h = su_p[3] - su_m[3] if name == "s_rc1" else 2.0 * h
+        assert two_h > 0.0
+        return (scf_energy(su_p) - scf_energy(su_m)) / two_h, (fixed_energy(su_p) - fixed_energy(su_m)) / two_h
+
+    # soft-confinement depth of the 3s shell (measured: 2.4708e-2 eV per Ha; differences 2.3e-5 and 2.5e-6)
+    scf_big, fix_big = derivatives("s_v0", 0.5)
+    scf_small, fix_small = derivatives("s_v0", 0.5 / 3.0)
+    assert abs(scf_small) > 5e-4  # Ha per Ha: the derivative is not zero
+    assert abs(scf_small - fix_small) < 1e-3 * abs(scf_small)
+    assert 6.0 < abs(scf_big - fix_big) / abs(scf_small - fix_small) < 12.0
+
+    # cut-off radius of the 3s first zeta, one grid point to each side (0.118 Bohr; measured difference 0.5 %)
+    scf_rc, fix_rc = derivatives("s_rc1", 0.022 * 5.4)
+    assert abs(scf_rc) > 5e-3
+    assert abs(scf_rc - fix_rc) < 2e-2 * abs(scf_rc)

@@ -22,6 +22,7 @@ SIESTA Mapping:
 
 from jax_siesta.species.basis_opt import (
     EV_PER_BOHR3_PER_GPA,
+    BasisEnthalpyGradientObjective,
     BasisEnthalpyObjective,
     BasisOptimizationResult,
     BasisParamSpec,
@@ -46,6 +47,7 @@ from jax_siesta.species.psml import PSMLBasisLoader, build_sparse_pattern
 
 __all__ = [
     "EV_PER_BOHR3_PER_GPA",
+    "BasisEnthalpyGradientObjective",
     "BasisEnthalpyObjective",
     "BasisOptimizationResult",
     "BasisParamSpec",

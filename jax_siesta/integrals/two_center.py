@@ -839,6 +839,126 @@ def _enumerate_atom_pairs(
     return np.concatenate(ij_parts, axis=0), np.concatenate(r_parts, axis=0), np.concatenate(d_parts)
 
 
+def _neutral_atom_pair_terms(structure: Any, basis: Any, density_part: bool = True) -> tuple[float, np.ndarray, np.ndarray]:
+    """Neutral-atom pair energy (Ha) with its one-centre constants, its forces and its stress, from the species tables.
+
+    With ``density_part=False`` the exact atomic part ``sum_IJ int V_NA,I n_J`` is left out.
+    """
+    lib = load_ffi_library()
+    _setup_c_signatures(lib)
+    cell = np.asarray(structure.cell, dtype=np.float64)
+    pos = np.asarray(structure.positions, dtype=np.float64)
+    # 3. Short-range Neutral-Atom electrostatic pair energy, forces, and stress
+    n_sp = len(basis.species)
+    n_rho_pts = int(basis.species[0].r_grid.shape[0])
+    sp_rmax = np.array([float(sp.r_grid[-1]) for sp in basis.species], dtype=np.float64)
+    sp_rcut_na = np.array([float(sp.rcut_na) for sp in basis.species], dtype=np.float64)
+    sp_z = np.array([float(sp.valence_charge) for sp in basis.species], dtype=np.float64)
+    sp_rho_na = np.ascontiguousarray(
+        np.stack([np.asarray(sp.rho_na, dtype=np.float64) for sp in basis.species], axis=0),
+        dtype=np.float64,
+    )
+
+    max_na_rc = float(np.max(sp_rcut_na)) if n_sp else 0.0
+    inv_cell = np.linalg.inv(cell)
+    na_half = [
+        int(np.ceil(2.0 * max_na_rc * np.linalg.norm(inv_cell[ax]))) if structure.pbc[ax] else 0
+        for ax in range(3)
+    ]
+    pair_ij_arr, pair_vec_arr, pair_dist_arr = _enumerate_atom_pairs(
+        pos, cell, np.asarray(structure.species_indices, dtype=np.int64), sp_rcut_na, na_half
+    )
+
+    e_na_pair = 0.0
+    f_na_atoms = np.zeros((structure.n_atoms, 3), dtype=np.float64)
+    stress_na = np.zeros((3, 3), dtype=np.float64)
+    vol = float(abs(np.linalg.det(cell)))
+
+    if pair_dist_arr.size > 0:
+        n_p = int(pair_dist_arr.shape[0])
+        sp_idx_arr = np.asarray(structure.species_indices, dtype=np.int32)
+        p_sp1 = np.ascontiguousarray(sp_idx_arr[pair_ij_arr[:, 0]], dtype=np.int32)
+        p_sp2 = np.ascontiguousarray(sp_idx_arr[pair_ij_arr[:, 1]], dtype=np.int32)
+        p_d = np.ascontiguousarray(pair_dist_arr, dtype=np.float64)
+        out_e = np.zeros(n_p, dtype=np.float64)
+        out_de = np.zeros(n_p, dtype=np.float64)
+        rc = lib.jsiesta_eval_na_pair(
+            ctypes.c_int32(n_sp),
+            ctypes.c_int32(n_rho_pts),
+            sp_rmax.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            sp_rcut_na.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            sp_z.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            sp_rho_na.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.c_int32(n_p),
+            p_sp1.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            p_sp2.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            p_d.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            out_e.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            out_de.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        )
+        if rc != 0:
+            raise RuntimeError(f"jsiesta_eval_na_pair failed with code {rc}")
+        e_na_pair = 0.5 * float(np.sum(out_e))
+        # d(0.5 * U(R))/dR_i = -0.5 * (dU/dR) * r_ij / d => F_i = -dE/dR_i = +0.5 * (dU/dR) * r_ij / d,
+        # with r_ij = R_j + T - R_i. Updates are applied in the pair order (i then j), as a sequential loop would.
+        grad_vec = (0.5 * out_de / p_d)[:, None] * pair_vec_arr
+        upd_idx = pair_ij_arr.reshape(-1)
+        upd_val = np.stack([grad_vec, -grad_vec], axis=1).reshape(-1, 3)
+        np.add.at(f_na_atoms, upd_idx, upd_val)
+        # Strain derivative: d(E)/d(eps_{ab}) = 0.5 * (dU/dR) * r_ij[a] * r_ij[b] / d
+        stress_na += np.einsum("p,pa,pb->ab", 0.5 * out_de / (p_d * vol), pair_vec_arr, pair_vec_arr)
+
+    # One-centre constants: make E_NA (and the total energy) absolute rather than defined up to a
+    # per-species constant (review finding H1; logs/DECISIONS.md D-016).
+    self_terms = [neutral_atom_self_energy(sp) for sp in basis.species]
+    e_na_pair += float(sum(self_terms[int(sp_i)] for sp_i in structure.species_indices))
+
+    # Exact atomic part of the neutral-atom grid energy, sum_{I,J} int V_NA,I n_J; the mesh integrates only
+    # V_NA * (rho - rho_atm), which removes the egg-box error of this term (D-017). The one-centre I = J terms
+    # cancel the -int V_NA n_at part of the self-energy constant exactly, so both are omitted.
+    if not density_part:
+        return e_na_pair, f_na_atoms, stress_na
+    w_tab = {
+        (a, b): neutral_atom_density_two_center(basis.species[a], basis.species[b])
+        for a in range(n_sp)
+        for b in range(n_sp)
+    }
+    w_rmax = max(rc for _, rc in w_tab.values()) if w_tab else 0.0
+    w_half = [
+        int(np.ceil(w_rmax * np.linalg.norm(inv_cell[ax]))) + 1 if structure.pbc[ax] else 0 for ax in range(3)
+    ]
+    shifts = np.array(
+        [
+            (s0, s1, s2)
+            for s0 in range(-w_half[0], w_half[0] + 1)
+            for s1 in range(-w_half[1], w_half[1] + 1)
+            for s2 in range(-w_half[2], w_half[2] + 1)
+        ],
+        dtype=np.float64,
+    )
+    t_vecs = shifts @ cell.T
+    sp_of_atom = np.asarray(structure.species_indices, dtype=np.int64)
+    for ia in range(structure.n_atoms):
+        sp_i = int(sp_of_atom[ia])
+        # disp[ja, s] = R_j + T_s - R_i for every atom j and image s
+        disp_all = (pos[:, None, :] + t_vecs[None, :, :]) - pos[ia][None, None, :]
+        dist_all = np.sqrt(np.einsum("jsa,jsa->js", disp_all, disp_all))
+        for sp_j in range(n_sp):
+            spl, rc_w = w_tab[(sp_i, sp_j)]
+            sel = (dist_all > 1e-8) & (dist_all < rc_w) & (sp_of_atom == sp_j)[:, None]
+            if not np.any(sel):
+                continue
+            ja_sel = np.nonzero(sel)[0]
+            d_sel, r_sel = dist_all[sel], disp_all[sel]
+            e_na_pair += float(np.sum(spl(d_sel)))
+            dw = spl(d_sel, 1)
+            grad = (dw / d_sel)[:, None] * r_sel  # dE/dR_j for each image
+            np.add.at(f_na_atoms, ja_sel, -grad)
+            f_na_atoms[ia] += grad.sum(axis=0)
+            stress_na += np.einsum("p,pa,pb->ab", dw / (d_sel * vol), r_sel, r_sel)
+    return e_na_pair, f_na_atoms, stress_na
+
+
 def _eval_kb_and_na_pair(
     structure: Structure,
     basis: BasisData,
@@ -1057,111 +1177,7 @@ def _eval_kb_and_na_pair(
                     np.add.at(v_kb_so[1], e_idx, vals)
 
     # 3. Short-range Neutral-Atom electrostatic pair energy, forces, and stress
-    n_sp = len(basis.species)
-    n_rho_pts = int(basis.species[0].r_grid.shape[0])
-    sp_rmax = np.array([float(sp.r_grid[-1]) for sp in basis.species], dtype=np.float64)
-    sp_rcut_na = np.array([float(sp.rcut_na) for sp in basis.species], dtype=np.float64)
-    sp_z = np.array([float(sp.valence_charge) for sp in basis.species], dtype=np.float64)
-    sp_rho_na = np.ascontiguousarray(
-        np.stack([np.asarray(sp.rho_na, dtype=np.float64) for sp in basis.species], axis=0),
-        dtype=np.float64,
-    )
-
-    max_na_rc = float(np.max(sp_rcut_na)) if n_sp else 0.0
-    inv_cell = np.linalg.inv(cell)
-    na_half = [
-        int(np.ceil(2.0 * max_na_rc * np.linalg.norm(inv_cell[ax]))) if structure.pbc[ax] else 0
-        for ax in range(3)
-    ]
-    pair_ij_arr, pair_vec_arr, pair_dist_arr = _enumerate_atom_pairs(
-        pos, cell, np.asarray(structure.species_indices, dtype=np.int64), sp_rcut_na, na_half
-    )
-
-    e_na_pair = 0.0
-    f_na_atoms = np.zeros((structure.n_atoms, 3), dtype=np.float64)
-    stress_na = np.zeros((3, 3), dtype=np.float64)
-    vol = float(abs(np.linalg.det(cell)))
-
-    if pair_dist_arr.size > 0:
-        n_p = int(pair_dist_arr.shape[0])
-        sp_idx_arr = np.asarray(structure.species_indices, dtype=np.int32)
-        p_sp1 = np.ascontiguousarray(sp_idx_arr[pair_ij_arr[:, 0]], dtype=np.int32)
-        p_sp2 = np.ascontiguousarray(sp_idx_arr[pair_ij_arr[:, 1]], dtype=np.int32)
-        p_d = np.ascontiguousarray(pair_dist_arr, dtype=np.float64)
-        out_e = np.zeros(n_p, dtype=np.float64)
-        out_de = np.zeros(n_p, dtype=np.float64)
-        rc = lib.jsiesta_eval_na_pair(
-            ctypes.c_int32(n_sp),
-            ctypes.c_int32(n_rho_pts),
-            sp_rmax.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            sp_rcut_na.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            sp_z.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            sp_rho_na.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            ctypes.c_int32(n_p),
-            p_sp1.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            p_sp2.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-            p_d.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            out_e.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            out_de.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        )
-        if rc != 0:
-            raise RuntimeError(f"jsiesta_eval_na_pair failed with code {rc}")
-        e_na_pair = 0.5 * float(np.sum(out_e))
-        # d(0.5 * U(R))/dR_i = -0.5 * (dU/dR) * r_ij / d => F_i = -dE/dR_i = +0.5 * (dU/dR) * r_ij / d,
-        # with r_ij = R_j + T - R_i. Updates are applied in the pair order (i then j), as a sequential loop would.
-        grad_vec = (0.5 * out_de / p_d)[:, None] * pair_vec_arr
-        upd_idx = pair_ij_arr.reshape(-1)
-        upd_val = np.stack([grad_vec, -grad_vec], axis=1).reshape(-1, 3)
-        np.add.at(f_na_atoms, upd_idx, upd_val)
-        # Strain derivative: d(E)/d(eps_{ab}) = 0.5 * (dU/dR) * r_ij[a] * r_ij[b] / d
-        stress_na += np.einsum("p,pa,pb->ab", 0.5 * out_de / (p_d * vol), pair_vec_arr, pair_vec_arr)
-
-    # One-centre constants: make E_NA (and the total energy) absolute rather than defined up to a
-    # per-species constant (review finding H1; logs/DECISIONS.md D-016).
-    self_terms = [neutral_atom_self_energy(sp) for sp in basis.species]
-    e_na_pair += float(sum(self_terms[int(sp_i)] for sp_i in structure.species_indices))
-
-    # Exact atomic part of the neutral-atom grid energy, sum_{I,J} int V_NA,I n_J; the mesh integrates only
-    # V_NA * (rho - rho_atm), which removes the egg-box error of this term (D-017). The one-centre I = J terms
-    # cancel the -int V_NA n_at part of the self-energy constant exactly, so both are omitted.
-    w_tab = {
-        (a, b): neutral_atom_density_two_center(basis.species[a], basis.species[b])
-        for a in range(n_sp)
-        for b in range(n_sp)
-    }
-    w_rmax = max(rc for _, rc in w_tab.values()) if w_tab else 0.0
-    w_half = [
-        int(np.ceil(w_rmax * np.linalg.norm(inv_cell[ax]))) + 1 if structure.pbc[ax] else 0 for ax in range(3)
-    ]
-    shifts = np.array(
-        [
-            (s0, s1, s2)
-            for s0 in range(-w_half[0], w_half[0] + 1)
-            for s1 in range(-w_half[1], w_half[1] + 1)
-            for s2 in range(-w_half[2], w_half[2] + 1)
-        ],
-        dtype=np.float64,
-    )
-    t_vecs = shifts @ cell.T
-    sp_of_atom = np.asarray(structure.species_indices, dtype=np.int64)
-    for ia in range(structure.n_atoms):
-        sp_i = int(sp_of_atom[ia])
-        # disp[ja, s] = R_j + T_s - R_i for every atom j and image s
-        disp_all = (pos[:, None, :] + t_vecs[None, :, :]) - pos[ia][None, None, :]
-        dist_all = np.sqrt(np.einsum("jsa,jsa->js", disp_all, disp_all))
-        for sp_j in range(n_sp):
-            spl, rc_w = w_tab[(sp_i, sp_j)]
-            sel = (dist_all > 1e-8) & (dist_all < rc_w) & (sp_of_atom == sp_j)[:, None]
-            if not np.any(sel):
-                continue
-            ja_sel = np.nonzero(sel)[0]
-            d_sel, r_sel = dist_all[sel], disp_all[sel]
-            e_na_pair += float(np.sum(spl(d_sel)))
-            dw = spl(d_sel, 1)
-            grad = (dw / d_sel)[:, None] * r_sel  # dE/dR_j for each image
-            np.add.at(f_na_atoms, ja_sel, -grad)
-            f_na_atoms[ia] += grad.sum(axis=0)
-            stress_na += np.einsum("p,pa,pb->ab", dw / (d_sel * vol), r_sel, r_sel)
+    e_na_pair, f_na_atoms, stress_na = _neutral_atom_pair_terms(structure, basis)
 
     return TwoCenterMatrices(
         overlap=jnp.asarray(out_s, dtype=jnp.float64),

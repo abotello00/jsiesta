@@ -10,6 +10,10 @@ which gives identical basis functions in both codes, and ``generate_species_from
 pseudo-atom itself (energy shift, split norm, soft confinement, perturbative polarisation), which needs no
 SIESTA run. ``basis_opt`` builds on the generator: it optimises cut-off radii and confinement parameters by
 minimising the basis enthalpy over a set of training structures and writes the result as a ``PAO.Basis`` block.
+``basis_grad`` gives the analytic gradient of the basis enthalpy with respect to these parameters (a generator
+whose orbitals are smooth functions of the radii, and the derivative of the energy at fixed density matrix), which
+``BasisEnthalpyGradientObjective`` and ``optimize_basis_enthalpy(method="lbfgs")`` use; see
+:doc:`../tutorials/12_basis_optimisation`.
 
 ``build_sparse_pattern`` also lives here: the sparsity pattern follows from the cut-off radii of the species.
 

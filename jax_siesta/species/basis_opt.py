@@ -42,6 +42,7 @@ SIESTA Mapping:
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass, field
 import math
 from pathlib import Path
@@ -55,6 +56,13 @@ from jax_siesta.grid.mesh import choose_mesh_dimensions
 from jax_siesta.integrals.two_center import TwoCenterEvaluator
 from jax_siesta.observables.forces import StaticObservableEvaluator
 from jax_siesta.scf.driver import build_monkhorst_pack_mesh, run_scf
+from jax_siesta.species.basis_grad import (
+    AtomReference,
+    ContinuousShell,
+    atom_reference,
+    basis_enthalpy_and_gradient,
+    continuous_species,
+)
 from jax_siesta.species.pao_generator import (
     ShellBasisSpec,
     SpeciesBasisSpec,
@@ -589,6 +597,88 @@ class MappedBasisSpace:
             resolved[sp.name] = val
         return resolved
 
+    def encode_smooth(self, params: dict[str, float]) -> np.ndarray:
+        r"""Encode physical parameters for the differentiable mapping of :meth:`decode_smooth`.
+
+        Theory:
+            Inverts :math:`x = x_{\text{lo}} + (x_{\text{hi}} - x_{\text{lo}}) \sin^2 u`.
+
+        Algorithm:
+            As :meth:`encode`, with the fraction of the interval kept within ``[1e-3, 1 - 1e-3]``, because
+            the derivative of the mapping vanishes at the bounds and a start exactly on a bound could not move.
+
+        Parameters:
+            params: Physical parameter mapping containing all active keys.
+
+        Returns:
+            Unconstrained vector ``u`` of shape ``(ndim,)``.
+
+        Invariants:
+            ``decode_smooth(encode_smooth(p))[0]`` reproduces ``p`` away from the bounds.
+
+        SIESTA Mapping:
+            No counterpart; the gradient-based route needs a mapping without the kink of ``|cos u|``.
+        """
+        resolved: dict[str, float] = {}
+        u_vals: list[float] = []
+        for sp in self.specs:
+            hi = (resolved[sp.depends_on] - sp.gap) if sp.depends_on is not None else _static_upper_bound(sp)
+            hi = max(hi, sp.lo)
+            val = float(np.clip(float(self._frozen.get(sp.name, params[sp.name])), sp.lo, hi))
+            if sp.name not in self._frozen:
+                frac = float(np.clip((val - sp.lo) / (hi - sp.lo), 1e-3, 1.0 - 1e-3)) if hi > sp.lo else 0.5
+                val = sp.lo + (hi - sp.lo) * frac
+                u_vals.append(float(np.arcsin(np.sqrt(frac))))
+            resolved[sp.name] = val
+        return np.asarray(u_vals, dtype=np.float64)
+
+    def decode_smooth(self, u: np.ndarray) -> tuple[dict[str, float], dict[str, np.ndarray]]:
+        r"""Decode ``u`` with a smooth mapping and return the parameters and their derivatives in ``u``.
+
+        Theory:
+            :math:`x = x_{\text{lo}} + (x_{\text{hi}} - x_{\text{lo}}) \sin^2 u` is smooth in :math:`u`
+            and stationary at both bounds, so a minimum on a bound is a stationary point of the mapped
+            function. A dynamic upper bound :math:`x_{\text{hi}} = x_{\text{parent}} - \text{gap}` adds
+            :math:`\sin^2 u \, \partial x_{\text{parent}}/\partial \mathbf u` to the derivative.
+
+        Algorithm:
+            One pass over the parameters in dependency order, accumulating the Jacobian rows.
+
+        Parameters:
+            u: Unconstrained coordinate vector of shape ``(ndim,)``.
+
+        Returns:
+            ``(params, jacobian)`` with ``jacobian[name]`` of shape ``(ndim,)``; zero rows for frozen parameters.
+
+        Invariants:
+            Every parameter satisfies its bounds and the ordering of the radii.
+
+        SIESTA Mapping:
+            No counterpart.
+        """
+        resolved: dict[str, float] = {}
+        jac: dict[str, np.ndarray] = {}
+        u_idx = 0
+        for sp in self.specs:
+            row: np.ndarray = np.zeros(self.ndim, dtype=np.float64)
+            if sp.depends_on is not None:
+                hi, d_hi = resolved[sp.depends_on] - sp.gap, jac[sp.depends_on]
+            else:
+                hi, d_hi = _static_upper_bound(sp), row
+            if hi <= sp.lo:
+                hi, d_hi = sp.lo, np.zeros(self.ndim, dtype=np.float64)
+            if sp.name in self._frozen:
+                val = float(np.clip(self._frozen[sp.name], sp.lo, hi))
+            else:
+                s2 = math.sin(float(u[u_idx])) ** 2
+                val = sp.lo + (hi - sp.lo) * s2
+                row = s2 * d_hi
+                row[u_idx] += (hi - sp.lo) * math.sin(2.0 * float(u[u_idx]))
+                u_idx += 1
+            resolved[sp.name] = val
+            jac[sp.name] = row
+        return resolved, jac
+
     def decode_to_species_specs(self, u: np.ndarray) -> tuple[dict[str, float], dict[str, SpeciesBasisSpec]]:
         """Decode ``u`` into ``(params_dict, {symbol: SpeciesBasisSpec})`` for PAO generation.
 
@@ -613,6 +703,29 @@ class MappedBasisSpace:
             Replaces ``generate_pao_basis_block`` for direct in-memory PAO construction.
         """
         params = self.decode(u)
+        return params, self.species_specs_from_params(params)
+
+    def species_specs_from_params(self, params: dict[str, float]) -> dict[str, SpeciesBasisSpec]:
+        """Structured :class:`SpeciesBasisSpec` per species for a full parameter dictionary.
+
+        Theory:
+            The same grouping as :meth:`decode_to_species_specs`, for parameters decoded by either mapping.
+
+        Algorithm:
+            Groups the radii, the confinement parameters and the charge of each species.
+
+        Parameters:
+            params: Full physical parameter dictionary.
+
+        Returns:
+            Mapping from species label to :class:`SpeciesBasisSpec`.
+
+        Invariants:
+            All ``rc_list`` sequences are those of ``params``.
+
+        SIESTA Mapping:
+            The content of one ``%block PAO.Basis``.
+        """
         out: dict[str, SpeciesBasisSpec] = {}
         for sp_lbl, sh_tuple in self.species_shells.items():
             shells_out: list[ShellBasisSpec] = []
@@ -655,7 +768,7 @@ class MappedBasisSpace:
                 xc=self.xc,
                 log_grid_step=self.log_grid_step,
             )
-        return params, out
+        return out
 
 
 def _effective_rc_params(sp_lbl: str, diag: dict) -> dict[str, float]:
@@ -916,6 +1029,275 @@ class BasisEnthalpyObjective:
         except RuntimeError:
             return 1e10
 
+    def initial_u(self) -> np.ndarray:
+        """Starting vector of the optimisation.
+
+        Theory:
+            The initial values of the parameter space in the unconstrained coordinates of ``MappedBasisSpace.decode``.
+
+        Algorithm:
+            Delegates to ``MappedBasisSpace.initial_u``.
+
+        Returns:
+            Vector of shape ``(ndim,)``.
+
+        Invariants:
+            Decoding the result gives the initial values of the active parameters.
+
+        SIESTA Mapping:
+            No counterpart.
+        """
+        return self.space.initial_u()
+
+    def basis_at(self, u: np.ndarray) -> tuple[dict[str, float], dict[str, SpeciesBasisSpec], dict[str, Any]]:
+        """Basis described by the unconstrained vector ``u``.
+
+        Theory:
+            The same decoding and orbital generation as an evaluation of the objective, without the SCF.
+
+        Algorithm:
+            Decodes ``u`` with ``MappedBasisSpace.decode_to_species_specs`` and generates each species with
+            ``generate_species_from_psml``.
+
+        Parameters:
+            u: Unconstrained coordinate vector of shape ``(ndim,)``.
+
+        Returns:
+            ``(params, specs, species)``, the parameter values by name, the ``SpeciesBasisSpec`` and the
+            ``SpeciesData`` of every species label.
+
+        Invariants:
+            Does not change the counters or the history of the objective.
+
+        SIESTA Mapping:
+            ``specs`` is the content of a ``PAO.Basis`` block.
+        """
+        params, specs = self.space.decode_to_species_specs(u)
+        species = {
+            sym: generate_species_from_psml(self.psml_paths[sym], basis_spec=sp_spec, xc=self.scf_config.xc_functional)[0]
+            for sym, sp_spec in specs.items()
+        }
+        return params, specs, species
+
+
+class BasisEnthalpyGradientObjective:
+    r"""Basis enthalpy with its analytic gradient over the parameters of a :class:`MappedBasisSpace`.
+
+    Theory:
+        The weighted mean over the training structures of
+        :math:`H_{\text{basis}} = E_{\text{KS}} + P V_{\text{basis}}` and its gradient from
+        :func:`~jax_siesta.species.basis_grad.basis_enthalpy_and_gradient` (tangent orbitals at fixed
+        density matrix), carried to the unconstrained coordinates by the Jacobian of
+        :meth:`MappedBasisSpace.decode_smooth`.
+
+    Algorithm:
+        The orbitals come from the continuous generator
+        (:func:`~jax_siesta.species.basis_grad.continuous_species`), not from
+        ``generate_species_from_psml``, so that the enthalpy is a smooth function of the radii. The free
+        atom of each species is solved once. Every evaluation is recorded as in
+        :class:`BasisEnthalpyObjective`.
+
+    Invariants:
+        - The species charge is frozen and every shell has soft confinement (D-074).
+        - A polarisation shell is perturbative with one zeta and belongs to the shell of angular momentum
+          ``parent_l``.
+        - ``nspin = 1`` without symmetry (the limits of the gradient).
+
+    SIESTA Mapping:
+        ``basis_enthalpy.f90`` for the value; SIESTA has no gradient in the basis parameters.
+    """
+
+    def __init__(
+        self,
+        space: MappedBasisSpace,
+        psml_paths: dict[str, str | Path],
+        targets: list[BasisTrainingStructure],
+        scf_config: SCFConfig,
+        pressure_gpa: float = 0.2,
+    ) -> None:
+        self.space = space
+        self.psml_paths = {k: str(v) for k, v in psml_paths.items()}
+        self.targets = list(targets)
+        self.scf_config = scf_config
+        self.pressure_gpa = float(pressure_gpa)
+        self._loader = PSMLBasisLoader()
+        rc_hi = [_static_upper_bound(sp) for sp in space.specs if sp.name.endswith("_rc_z1")]
+        table_radius = max([8.0] + [hi + 0.05 for hi in rc_hi])
+        self.atoms: dict[str, AtomReference] = {}
+        self._names: dict[str, list[str]] = {}
+        for lbl, shells in space.species_shells.items():
+            q_name = f"{lbl}_q"
+            if q_name not in space._frozen:
+                raise ValueError(f"{lbl}: the gradient does not cover the species charge; build the space with optimize_q=False.")
+            valence = [sh for sh in shells if not sh.is_polarization]
+            cont: list[ContinuousShell] = []
+            for sh in valence:
+                if not sh.optimize_soft_confinement:
+                    raise ValueError(f"{lbl} {sh.n}{_L_NAMES[sh.l]}: soft confinement is required (D-074).")
+                cont.append(ContinuousShell(sh.n, sh.l, sh.n_zeta, 0))
+            for sh in shells:
+                if not sh.is_polarization:
+                    continue
+                par_l = sh.parent_l if sh.parent_l is not None else sh.l - 1
+                parents = [i for i, v in enumerate(valence) if v.l == par_l]
+                if sh.polarization_mode != "perturbative" or sh.n_zeta != 1 or not parents:
+                    raise NotImplementedError(f"{lbl}: a polarisation shell must be perturbative, single zeta, with a valence parent.")
+                i_par = parents[-1]
+                cont[i_par] = dataclasses.replace(cont[i_par], n_polarization=1)
+            self.atoms[lbl] = atom_reference(
+                self.psml_paths[lbl], tuple(cont), xc=space.xc, ionic_charge=float(space._frozen[q_name]), symbol=lbl,
+                table_radius=table_radius, n_table=int(round(table_radius * 60.0)) + 1,
+            )  # fmt: skip
+            self._names[lbl] = [f"{lbl}_{n}_ha" if n.endswith("_v0") else f"{lbl}_{n}" for n in self.atoms[lbl].param_names]
+
+        self.n_evaluations: int = 0
+        self.n_gradients: int = 0
+        self.best_enthalpy_ev: float = float("inf")
+        self.best_energy_ev: float = float("inf")
+        self.best_volume_bohr3: float = 0.0
+        self.best_u: np.ndarray | None = None
+        self.best_params: dict[str, float] | None = None
+        self.best_effective_params: dict[str, float] | None = None
+        self.best_specs: dict[str, SpeciesBasisSpec] | None = None
+        self.history: list[dict[str, Any]] = []
+
+    def initial_u(self) -> np.ndarray:
+        """Starting vector of the optimisation.
+
+        Theory:
+            The initial values of the parameter space in the coordinates of the smooth mapping
+            (``MappedBasisSpace.encode_smooth``), which differ from those of ``MappedBasisSpace.initial_u``.
+
+        Algorithm:
+            Encodes the initial value of every parameter of the space.
+
+        Returns:
+            Vector of shape ``(ndim,)``.
+
+        Invariants:
+            ``decode_smooth`` of the result gives the initial values of the active parameters.
+
+        SIESTA Mapping:
+            No counterpart.
+        """
+        return self.space.encode_smooth({sp.name: sp.initial for sp in self.space.specs})
+
+    def _specs(self, params: dict[str, float]) -> dict[str, SpeciesBasisSpec]:
+        """Species specifications at ``params`` on the radial grid of the atom references.
+
+        The tables of ``generate_species_from_psml`` other than the orbitals depend on ``log_grid_step`` (D-077),
+        and the atom references are built at its default: a specification with another step would not give the
+        optimised energy in a normal calculation.
+        """
+        step = float(SpeciesBasisSpec.__dataclass_fields__["log_grid_step"].default)  # type: ignore[arg-type]
+        specs = self.space.species_specs_from_params(params)
+        return {lbl: dataclasses.replace(spec, log_grid_step=step) for lbl, spec in specs.items()}
+
+    def _thetas(self, params: dict[str, float]) -> dict[str, np.ndarray]:
+        """Parameter vector of each species in the order of the continuous generator."""
+        return {lbl: np.array([params[n] for n in names], dtype=np.float64) for lbl, names in self._names.items()}
+
+    def basis_at(self, u: np.ndarray) -> tuple[dict[str, float], dict[str, SpeciesBasisSpec], dict[str, Any]]:
+        """Basis described by the unconstrained vector ``u``.
+
+        Theory:
+            The orbitals are those of the continuous generator, which are the ones the enthalpy and its gradient
+            were computed with. ``generate_species_from_psml`` applied to the specifications moves every radius
+            to a point of its radial grid and gives slightly different orbitals (D-077).
+
+        Algorithm:
+            Decodes ``u`` with ``MappedBasisSpace.decode_smooth`` and calls ``continuous_species`` for every
+            species. The specifications carry the ``log_grid_step`` of the atom references.
+
+        Parameters:
+            u: Unconstrained coordinate vector of shape ``(ndim,)``.
+
+        Returns:
+            ``(params, specs, species)``, the parameter values by name, the ``SpeciesBasisSpec`` and the
+            ``SpeciesData`` of every species label.
+
+        Invariants:
+            Does not change the counters or the history of the objective.
+
+        SIESTA Mapping:
+            ``specs`` is the content of a ``PAO.Basis`` block.
+        """
+        params, _ = self.space.decode_smooth(np.asarray(u, dtype=np.float64))
+        thetas = self._thetas(params)
+        species = {lbl: continuous_species(self.atoms[lbl], thetas[lbl])[0] for lbl in self.atoms}
+        return params, self._specs(params), species
+
+    def value_and_gradient(self, u: np.ndarray, compute_gradient: bool = True) -> tuple[float, np.ndarray]:
+        r"""Basis enthalpy (eV) and its gradient in the unconstrained coordinates ``u``.
+
+        Theory:
+            :math:`\partial H/\partial u_j = \sum_k (\partial H/\partial p_k)(\partial p_k/\partial u_j)`
+            with the weighted mean over the training structures.
+
+        Algorithm:
+            Decodes ``u`` with the smooth mapping, evaluates every structure with
+            ``basis_enthalpy_and_gradient`` and contracts with the Jacobian of the mapping. An SCF
+            that fails gives the value ``1e10`` and a zero gradient, which makes a line search step back.
+
+        Parameters:
+            u: Unconstrained coordinate vector of shape ``(ndim,)``.
+            compute_gradient: When ``False`` only the value is computed (the gradient is returned as zeros).
+
+        Returns:
+            ``(enthalpy_ev, gradient)`` with ``gradient`` of shape ``(ndim,)``.
+
+        Invariants:
+            Updates ``n_evaluations``, ``history`` and the best point on every call.
+
+        SIESTA Mapping:
+            No counterpart.
+        """
+        u = np.asarray(u, dtype=np.float64)
+        params, jac = self.space.decode_smooth(u)
+        thetas = self._thetas(params)
+        w_sum = h_acc = e_acc = v_acc = 0.0
+        g_acc = np.zeros(self.space.ndim, dtype=np.float64)
+        try:
+            for tgt in self.targets:
+                kmesh = build_monkhorst_pack_mesh(tgt.k_grid, tgt.k_shifts)
+                h_ev, grad, det = basis_enthalpy_and_gradient(
+                    tgt.structure, self.atoms, thetas, kmesh, self.scf_config, pressure_gpa=self.pressure_gpa,
+                    compute_gradient=compute_gradient,
+                )  # fmt: skip
+                if not bool(det["scf_state"].converged):
+                    raise RuntimeError("SCF not converged")
+                w = float(tgt.weight)
+                w_sum += w
+                h_acc += w * h_ev
+                e_acc += w * det["energy_ev"]
+                v_acc += w * det["volume_bohr3"]
+                for lbl, g_lbl in grad.items():
+                    for name, g_k in zip(self._names[lbl], g_lbl, strict=True):
+                        g_acc += w * float(g_k) * jac[name]
+        except RuntimeError:
+            self.n_evaluations += 1
+            return 1e10, np.zeros(self.space.ndim, dtype=np.float64)
+        h_avg, e_avg, v_avg = h_acc / w_sum, e_acc / w_sum, v_acc / w_sum
+        self.n_evaluations += 1
+        self.n_gradients += int(compute_gradient)
+        self.history.append(
+            {
+                "eval": self.n_evaluations, "enthalpy_ev": h_avg, "energy_ev": e_avg, "volume_bohr3": v_avg,
+                "params": dict(params), "effective_params": dict(params),
+            }
+        )  # fmt: skip
+        if h_avg < self.best_enthalpy_ev:
+            self.best_enthalpy_ev, self.best_energy_ev, self.best_volume_bohr3 = h_avg, e_avg, v_avg
+            self.best_u = np.array(u, copy=True)
+            self.best_params = dict(params)
+            self.best_effective_params = dict(params)
+            self.best_specs = self._specs(params)
+        return h_avg, g_acc / w_sum
+
+    def __call__(self, u: np.ndarray) -> float:
+        """Basis enthalpy in eV at ``u``, without the gradient."""
+        return self.value_and_gradient(u, compute_gradient=False)[0]
+
 
 def default_opt_space_from_psml(
     psml_paths: dict[str, str | Path],
@@ -998,9 +1380,9 @@ def default_opt_space_from_psml(
 
 
 def optimize_basis_enthalpy(
-    objective: BasisEnthalpyObjective,
+    objective: BasisEnthalpyObjective | BasisEnthalpyGradientObjective,
     *,
-    method: Literal["nm", "powell", "de", "de+nm"] = "nm",
+    method: Literal["nm", "powell", "de", "de+nm", "lbfgs"] = "nm",
     max_evaluations: int = 40,
     seed: int = 42,
 ) -> BasisOptimizationResult:
@@ -1009,16 +1391,18 @@ def optimize_basis_enthalpy(
     Theory:
         Minimizes the scalar ``BasisEnthalpyObjective`` in the unconstrained arccos-mapped
         coordinate space using derivative-free local (Nelder-Mead, Powell) or global + local
-        (``de``, ``de+nm``) optimization.
+        (``de``, ``de+nm``) optimization, or, with a :class:`BasisEnthalpyGradientObjective`, the
+        quasi-Newton method L-BFGS with the analytic gradient (``lbfgs``).
 
     Algorithm:
-        Starts from ``objective.space.initial_u()``, enforces the ``max_evaluations`` budget,
+        Starts from ``objective.initial_u()``, enforces the ``max_evaluations`` budget,
         reconstructs the optimal ``SpeciesData`` and ``BasisData`` PyTrees, and returns
         :class:`BasisOptimizationResult`.
 
     Parameters:
         objective: Configured :class:`BasisEnthalpyObjective`.
-        method: Optimization algorithm (``"nm"``, ``"powell"``, ``"de"``, or ``"de+nm"``).
+        method: Optimization algorithm (``"nm"``, ``"powell"``, ``"de"``, ``"de+nm"`` or ``"lbfgs"``;
+            the last one needs a :class:`BasisEnthalpyGradientObjective`).
         max_evaluations: Maximum number of SCF evaluations.
         seed: Random seed for stochastic global search (``de`` / ``de+nm``).
 
@@ -1032,12 +1416,22 @@ def optimize_basis_enthalpy(
     SIESTA Mapping:
         Replaces ``SiestaOpt/optimizers.py`` driving ``jsiesta`` SCF directly in memory.
     """
-    u0 = objective.space.initial_u()
+    u0 = objective.initial_u()
     ndim = len(u0)
     algo = method.lower()
 
     if ndim == 0:
         objective(u0)
+    elif algo == "lbfgs":
+        if not isinstance(objective, BasisEnthalpyGradientObjective):
+            raise ValueError("method 'lbfgs' needs a BasisEnthalpyGradientObjective.")
+        minimize(
+            objective.value_and_gradient,
+            u0,
+            jac=True,
+            method="L-BFGS-B",
+            options={"maxfun": max(1, max_evaluations), "maxiter": max(1, max_evaluations), "ftol": 1e-10, "gtol": 1e-6},
+        )
     elif algo == "nm":
         minimize(
             objective,
@@ -1076,16 +1470,10 @@ def optimize_basis_enthalpy(
                 options={"maxfev": rem, "xatol": 1e-4, "fatol": 1e-5},
             )
     else:
-        raise ValueError(f"Unsupported optimizer method {method!r}; expected 'nm', 'powell', 'de', or 'de+nm'.")
+        raise ValueError(f"Unsupported optimizer method {method!r}; expected 'nm', 'powell', 'de', 'de+nm' or 'lbfgs'.")
 
     best_u = objective.best_u if objective.best_u is not None else u0
-    best_params, best_specs = objective.space.decode_to_species_specs(best_u)
-    best_species = {}
-    for sym, sp_spec in best_specs.items():
-        sp_data, _ = generate_species_from_psml(
-            objective.psml_paths[sym], basis_spec=sp_spec, xc=objective.scf_config.xc_functional
-        )
-        best_species[sym] = sp_data
+    best_params, best_specs, best_species = objective.basis_at(best_u)
     best_basis = objective._loader.build_basis(
         objective.targets[0].structure,
         best_species,

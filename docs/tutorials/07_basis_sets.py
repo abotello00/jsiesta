@@ -157,7 +157,7 @@ print("energy (eV):", round(custom.run().energy_ev, 4))
 # Choosing these numbers by hand is tedious. jsiesta includes an optimiser that minimises the *basis enthalpy*
 # (the energy plus a pressure times the volume occupied by the orbitals) over the radii and confinement
 # parameters for a set of training structures, and writes the result as a `PAO.Basis` block:
-# `jax_siesta.species.optimize_basis_enthalpy` (see the *Species* section of the API reference).
+# `jax_siesta.species.optimize_basis_enthalpy`. Tutorials 12 and 13 use it with analytic gradients.
 #
 # ## A caution when comparing with SIESTA
 #

@@ -1277,6 +1277,19 @@ def generate_species_from_psml(
         "ionic_charge": spec.ionic_charge,
         "kb_energies_ha": kb_energies,
         "kb_rcut_bohr": kb_rcut,
+        # Free-atom quantities on the logarithmic grid, for generators that solve the radial equation themselves
+        # (jax_siesta.species.basis_grad): they depend on the pseudopotential and on the ionic charge only.
+        "atom_tables": {
+            "r": r,
+            "v_scr": v_scr,
+            "v_loc": v_loc_r,
+            "v_semilocal": v_sl_map,
+            "kb_by_l": kb_by_l,
+            "l_min_n": l_min_n,
+            "shells_occ": tuple(shells_occ),
+            "z_val": z_val,
+            "rho_core": rho_core,
+        },
     }
     return sp_data, diagnostics
 

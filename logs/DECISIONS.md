@@ -1888,3 +1888,202 @@
   model prints an occupation of 0.497 per orbital instead of 1/3; I attribute it to evaluating the Fermi level of
   the 8x8x8 mesh on the 6x6x6 mesh at 0.025 eV, without having confirmed it. The down-folding step runs its
   wavevectors one after the other (about 6 min each here).
+
+## D-073: Gradient of the basis enthalpy: the derivative at fixed (D, E) is the derivative of the SCF energy (2026-12-03)
+
+- **Status:** first check only (branch `feature/basis-gradient`); no gradient code yet. Laptop, CPU.
+- **Why:** the basis optimiser (D-012, D-040, D-049, D-050) is derivative free. A gradient in the basis parameters
+  (cut-off radii, soft-confinement depth and inner radius) would make spaces with many parameters affordable. The
+  parameters reach the energy through SciPy (radial generator, cut-off radii snapped to the logarithmic grid) and
+  C++ host kernels (radial tables, two-centre integrals), so `jax.grad` cannot be applied to the objective as it is.
+  Before any of that is rewritten, the formula the gradient would rest on was checked.
+- **Statement checked:** for a basis parameter `p`, `dE_SCF/dp = d/dp ( E[D0; basis(p)] - Tr[E0 S(p)] )`, with the
+  density matrix `D0` and the energy-weighted density matrix `E0` of the converged reference held fixed (the same
+  structure as the forces). No response of the density matrix and no derivative through the SCF cycle or the
+  eigensolver is needed. `E[D0; basis(p)]` is the post-SCF energy of `StaticObservableEvaluator` with the reference
+  state and the matrices of the changed basis, so it contains every dependence on the basis, including the
+  neutral-atom density and potential built from the first-zeta orbitals.
+- **Effect (measured):** Si diamond, DZ (3s, 3p; soft confinement 10 Ha), fixture PSML, PBE, 60 Ry, 2x2x2 shifted k,
+  no symmetry, SCF to 1e-9. Central differences, eV per unit of the parameter, SCF against fixed (D, E):
+  `V0`(3s) 2.4708e-2, difference 2.3e-5 at h = 0.5 Ha and 2.5e-6 at h = 0.167; `r_i`(3s) -0.17652, 1.3e-4 at 0.05 Bohr
+  and 1.4e-5 at 0.0167; `r_c`(3s, zeta 1) -0.3803, 1.8e-2 at 0.353 Bohr and 2.0e-3 at 0.118; `r_c`(3p, zeta 2)
+  -0.2246, 2.6e-2 at 0.316 and 2.9e-3 at 0.105; `r_c`(3s, zeta 2) -0.1796, 4.7e-3 at 0.085 (one step size only).
+  Every difference measured at two steps falls 9 times when the step falls 3 times: the two derivatives agree and
+  differ only by the second-order term of the finite difference. The two parts (the D term and `-Tr[E0 dS]`) are
+  5 to 30 times larger than their sum and of opposite sign. Test
+  `test_basis_parameter_derivative_needs_no_density_matrix_response` (25 s, 476 MiB): a self-consistency test,
+  not a comparison with another code.
+- **Not checked:** `V0` and `r_i` of the 3p shell at two step sizes (one step: 3.4e-5 and 5e-6 eV); `r_c` of the 3p
+  first zeta (the neighbour set changes within one grid step, the check needs a fixed pattern with a margin); the
+  species charge; polarisation shells; symmetry; spin; metals with smearing; more than one species. The cut-off
+  steps are whole points of the logarithmic grid (step 0.022), not small steps: with the step 0.004 of the
+  optimiser the generator was too slow for this check (dense `eigh` per radial state for a PSML without
+  semilocal potentials, D-049).
+- **Next:** (1) the tangent of each radial function in each parameter (linear response of the radial equation at
+  fixed atomic potential; the split-norm parabola is analytic); (2) matrix elements between tangents and orbitals
+  with the existing two-centre and grid kernels, treating a tangent as an extra radial function, plus the
+  neutral-atom terms; (3) a generator on the scaled coordinate `r / r_c`, so that the energy is continuous in
+  `r_c`.
+
+## D-074: Optimised basis sets always use soft confinement (2026-12-03)
+
+- **Why:** decided by the user for the gradient of the basis enthalpy (D-073). A hard-confined orbital has a kink at
+  `r_c`; its derivative in `r_c` is then discontinuous at `r_c` and the kinetic-energy matrix elements of that
+  derivative are delicate (slow convergence of the Hankel transforms). With the soft-confinement potential, which
+  diverges at `r_c`, the orbital and its derivatives vanish smoothly there.
+- **Decision:** every shell of a basis that is optimised, or differentiated in its parameters, has `V0 > 0`. New
+  code for the gradient may assume it and should refuse a shell with `V0 = 0`.
+- **Effect:** none measured. The optimiser already keeps `V0` within `(0.5, 60)` Ha by default.
+- **Not done:** nothing enforces it yet. `ShellBasisSpec.v0_ha` defaults to 0, and `default_basis_spec` (the
+  SIESTA presets SZ to TZ2P from `PAO.EnergyShift`) gives hard confinement, which stays as it is for reproducing
+  SIESTA defaults.
+
+## D-075: Analytic gradient of the basis enthalpy with tangent orbitals; continuous orbital generator (2026-12-03)
+
+- **Status:** accepted on branch `feature/basis-gradient`; Si DZ on the laptop CPU only. Not connected to
+  `BasisEnthalpyObjective` or `optimize_basis_enthalpy` yet.
+- **Why:** D-073 showed that the derivative of the SCF energy in a basis parameter is the derivative at fixed
+  (D, E). This entry computes that derivative without finite differences of the energy.
+- **Decision (generator):** `jax_siesta/species/basis_grad.py`, `continuous_species`. The radial equation of each
+  shell is solved in JAX on the grid `r_i = r_c x_i` with fixed `x_i` (400 intervals, logarithmic), with the same
+  finite-difference form as the NumPy generator; channel potentials and projectors come from cubic splines of the
+  free-atom tables, which `generate_species_from_psml` now returns in `diagnostics["atom_tables"]`. Split zetas use
+  SIESTA's parabola at their own radius. Orbitals reach the tables through a natural cubic spline. Nothing snaps
+  to a grid point, so the tables are smooth in `r_c`, `V0`, `r_i`, and their tangents are a forward-mode Jacobian
+  (`jax.jacfwd`). Three choices differ from the NumPy generator, all to keep the energy smooth. (1) The orbital
+  tables end at a fixed `table_radius` (8 Bohr, 481 points), not at the largest cut-off radius. (2) `V_NA` ends
+  at the largest radius with a cubic taper 0.2 Bohr wide instead of a cut at a table point. (3) Soft confinement
+  is required (D-074): `V0 <= 0` raises.
+- **Decision (gradient):** `basis_enthalpy_and_gradient`. Every non-zero tangent `d phi / d p` is added to its
+  species as one more radial function with the cut-off radius of its orbital. Overlap, kinetic and
+  Kleinman-Bylander matrices and the grid Hamiltonian of the converged density are built once in this extended
+  basis with the existing kernels (no SCF); the elements between a tangent and an orbital are contracted with D
+  and E. The neutral-atom reference depends on the first-zeta orbitals: its mesh terms use the neutral-atom
+  kernel with the tangent tables (it is linear in them) and the Hartree potential of the converged density; its
+  pair term (quadratic in the tables) is a central difference of `_neutral_atom_pair_terms`, which was split
+  out of `_eval_kb_and_na_pair` for this (code moved, not changed). The volume term is `4 pi P r_c^2` per radial
+  function and atom. Restricted to `nspin = 1`, LDA and GGA, no symmetry, no dispersion (raises otherwise).
+- **Effect (measured):** Si diamond, DZ, fixture PSML, PBE, 60 Ry, 2x2x2 shifted k, 0.2 GPa, SCF to 1e-9, radii
+  between table points (5.406, 3.795, 6.693, 4.808 Bohr), `V0` 10 Ha.
+  (a) Generator against the NumPy generator at its snapped radii: overlaps 0.9999998 to 0.9999999. (b) Tangent
+  tables against central differences of the tables (h = 1e-3): 2e-8 of 0.1 (orbitals), 1.5e-7 of 4.5e-2 (`V_NA`).
+  (c) Gradient against central differences of the SCF enthalpy (h = 0.003 Bohr, 0.015 Ha), eV per unit, value and
+  difference: `r_c` 3s zeta 1 -0.228090, 2.0e-7; zeta 2 -0.090886, 1.1e-5; `V0` 3s 0.0244210, 2.9e-9; `r_i` 3s
+  -0.186463, 2.4e-7; `r_c` 3p zeta 1 -0.295497, 4.8e-5; zeta 2 -0.110397, 1.1e-6; `V0` 3p 0.0381763, 1.1e-8; `r_i`
+  3p -0.0720909, 3.0e-7. Largest relative difference 1.6e-4. (d) The neutral-atom parts are not small: for `r_c`
+  of 3s zeta 1 the orbital part is -1.338e-2, the pair part +4.194e-2 and the mesh part -4.194e-2 Ha/Bohr. (e)
+  Cost of one call with a warm cache, 16 orbitals extended to 72: SCF and energy 0.39 s, tangents 0.35 s, extended
+  matrices 0.32 s, neutral-atom terms 0.22 s, total 1.29 s. The gradient costs 2.3 energy evaluations; central
+  differences of 8 parameters cost 16. (f) Optimisation from the same start (8 parameters, box bounds, SCF to
+  1e-8, start -199.4288 eV): L-BFGS-B with this gradient stopped after 45 evaluations and 169 s at -200.28842 eV;
+  Nelder-Mead reached -200.23930 eV after 400 evaluations and 335 s and had not converged (49 meV higher). In the
+  optimisation an evaluation with gradient took 3.8 s on average, not 1.3 s; the cause was not profiled (new
+  neighbour sets recompile, D-049). Several parameters ended on their bounds (`r_c` 3s zeta 2 at 2.5, `r_i` 3s at
+  2.4, `V0` 3p near 0.5).
+- **Found:** (1) In the NumPy generator (and in this one before the taper) `V_NA` is cut at the table point below the
+  largest radius, so the energy steps by 1.1 meV each time that radius passes a point of the neutral-atom table
+  (0.02 Bohr). With the Si fixture the remainder `V_loc + Z / r` is 4e-5 to 9e-5 Ha at 6.6 Bohr (interpolation
+  noise of the fixture), and the total energy moved by 4 to 25 meV with the form of the cut. A real PSML was not
+  tried. (2) When a cut-off radius passes a point of the orbital table the energy steps by about 1e-6 eV; a finite
+  difference across such a point differs from the gradient by 6e-4 of its value. (3) A linear taper left a kink
+  in the energy at every table point (the finite difference of the largest radius was off by 0.8 %); the cubic
+  taper removed it.
+- **Not checked:** another code; a real pseudopotential; more than one species (written for it, not run);
+  polarisation shells and the species charge (not implemented); symmetry, spin, metals; the GPU; larger cells.
+  The cost of the extended basis grows with the number of parameters per shell (here 4.5 times the orbitals).
+- **Tests:** `tests/test_basis_grad.py` (generator against the NumPy generator, tangents against differences, refusal
+  of `V0 = 0`, gradient against differences for all 8 parameters). All are self-consistency tests.
+
+## D-076: Polarisation orbitals in the continuous generator and in the gradient of the basis enthalpy (2026-12-03)
+
+- **Status:** accepted on branch `feature/basis-gradient`; Si DZP on the laptop CPU only.
+- **Why:** D-075 covered valence shells only, so DZP, the usual production size, had no gradient.
+- **Decision:** `ContinuousShell.n_polarization` (0 or 1), the `P` flag of the shell. The polarisation orbital follows
+  the SIESTA convention of D-050: it is the response of the first zeta to a uniform field in the channel `l + 1`,
+  solved at the eigenvalue of the first zeta on the same scaled grid, with the first cut-off radius and the soft
+  confinement of its shell and SIESTA's source term. It has no parameters of its own, so it depends on `r_c` (first
+  zeta), `V0` and `r_i` of its shell and gets one tangent for each. The linear system is solved densely in JAX
+  (`jnp.linalg.solve`), so the tangents come from the same forward-mode Jacobian. Polarisation orbitals follow the
+  valence shells in the species, as in `generate_species_from_psml`. In the basis volume the polarisation orbital
+  counts with the first radius of its shell, so that radius has twice the volume derivative.
+  `_radial_hamiltonian` is the part of `_first_zeta` now shared by both.
+- **Effect (measured):** Si diamond DZP (3s and 3p double zeta, 3d polarisation), same settings as D-075, 0.2 GPa.
+  The 3d orbital against the NumPy generator at its snapped radii: overlap 0.9999999. Its tangents against central
+  differences of the table (h = 1e-3): 7e-9 of 3.0e-2 (`r_c`), 1.4e-11 of 2.5e-3 (`V0`), 3.4e-9 of 3.1e-2 (`r_i`);
+  exactly zero for the 3s parameters and for the second radius of 3p. Gradient against central differences of
+  the SCF enthalpy (h = 0.003 Bohr, 0.015 Ha), relative difference: 3s `r_c` 2.7e-7 and 1.8e-5, `V0` 2.6e-7, `r_i`
+  2.0e-6; 3p second `r_c` 6.2e-6, `V0` 8.1e-8, `r_i` 1.4e-6. For the 3p first radius (the largest, 0.014254 eV/Bohr
+  after a cancellation of -0.40 from the energy against +0.42 from the volume) the difference is 1.4e-4 eV/Bohr at
+  h = 0.003, 3e-7 at h = 0.001 and 6e-7 at h = 0.0005: an error of the finite difference. Cost of one call with a
+  warm cache, 26 orbitals extended to 112: SCF and energy 0.83 s, tangents 0.38 s, extended matrices 0.87 s,
+  neutral-atom terms 0.23 s, total 2.32 s (the gradient costs 1.8 energy evaluations).
+- **Not checked:** more than one polarisation orbital per shell and polarisation of a shell with a semicore
+  partner (refused or not tried); a species whose polarisation channel has no projector other than through the
+  fixture; another code; a real PSML; an optimisation run in DZP.
+- **Tests:** `test_polarisation_orbital_reproduces_the_numpy_generator_and_has_tangents` and
+  `test_basis_enthalpy_gradient_with_a_polarisation_shell` in `tests/test_basis_grad.py` (the second peaks at
+  1.2 GB, 16 s). Self-consistency tests.
+
+## D-077: Gradient connected to the basis optimiser; smooth bounded mapping; training rounds for Si and SiC (2026-12-03)
+
+- **Status:** accepted on branch `feature/basis-gradient`; laptop CPU, PseudoDojo PSML files of `examples/pseudos`.
+- **Why:** D-075 and D-076 gave the gradient for one structure in the physical parameters. An optimisation needs the
+  bounds and the ordering of the radii, several training structures and species, and the interface of the existing
+  optimiser.
+- **Decision:** (a) `MappedBasisSpace.encode_smooth` and `decode_smooth`. Each parameter is
+  `lo + (hi - lo) sin^2(u)`, with the same cascading bounds as the existing mapping (an upper bound may be another
+  parameter minus a gap), and `decode_smooth` returns the Jacobian of all parameters in `u`, including the
+  dependence through the upper bounds. The existing mapping (`decode`) is unchanged for the derivative-free
+  methods. (b) `BasisEnthalpyGradientObjective(space, psml_paths, targets, scf_config, pressure_gpa)` with
+  `value_and_gradient(u)`, the weighted mean over the training structures of
+  `basis_enthalpy_and_gradient`, contracted with that Jacobian. Its orbitals come from the continuous generator,
+  the free atom of each species is solved once, and the orbital table reaches to the largest upper bound of a
+  radius. It refuses a space with an active species charge, a shell without soft confinement (D-074) and a
+  polarisation shell that is not perturbative and single zeta. An SCF that does not converge gives 1e10 and a zero
+  gradient. (c) `optimize_basis_enthalpy(method="lbfgs")` runs SciPy's L-BFGS-B in `u` with `max_evaluations` as
+  `maxfun` and `maxiter`; the other methods accept the same objective through `__call__`. (d) The pair term of the
+  neutral-atom density in the gradient is now a reciprocal-space sum over structure factors
+  (`_NeutralAtomDensityPairs`) instead of one two-centre table per tangent; the screened ion-ion part stays a
+  central difference of `_neutral_atom_pair_terms(density_part=False)`. (e) The species specifications returned
+  by the gradient objective carry the `log_grid_step` of the atom references (the default of `SpeciesBasisSpec`,
+  0.022), not that of the space (0.004), see the finding below. (f) Tutorials 12 (Si) and 13 (SiC).
+- **Effect (measured):** SiC zincblende DZP, 16 parameters, two structures, 80 Ry, 2x2x2 shifted k, 0.2 GPa: all 16
+  components of the gradient in `u` against central differences within 3e-3 of the value (limited by the finite
+  difference), unchanged to 7 digits by (d), which takes one evaluation of one structure from 11.6 s to 6.0 s
+  (SCF 1.8 s, extended matrices 2.4 s, neutral-atom terms 1.85 s; 26 orbitals extended to 112). Si DZP, 8
+  parameters, structures at 5.30 and 5.47 Ang, 80 Ry, 2x2x2 shifted k, start from `default_opt_space_from_psml`
+  (radii 5.34, 4.48, 6.80, 5.11 Bohr, `V0` 15 Ha): one evaluation of both structures 7.2 s with the gradient, 2.9 s
+  without. At 0.2 GPa L-BFGS-B goes from -228.0480 to -228.9289 eV in 36 evaluations (248 s) and changes by less
+  than 0.1 meV in 25 more; Nelder-Mead reaches -228.2158 eV in 35 evaluations (94 s). At 0.05 GPa: -229.2173 to
+  -229.7199 eV in 61 evaluations, still falling by tenths of a meV per evaluation; several trial steps give
+  enthalpies 8 to 15 eV higher or slow SCF runs. Test in a normal calculation (Si at 5.47 Ang, 4x4x4 k, 150 Ry,
+  symmetry, orbitals of the continuous generator passed as species), energy relative to the default TZ2P basis
+  (44 orbitals) in meV per atom, orbital volume in Bohr^3 per cell, stress in GPa: default DZP +51.7, 6854, 0.28;
+  optimised at 0.2 GPa +64.6, 5104, -2.02; optimised at 0.05 GPa (53 evaluations) -19.5, 6535, -0.52; TZ2P 0,
+  10290, 0.00. SiC at 4.36 Ang, same settings, optimised at 0.2 GPa with 31 evaluations (-277.9298 to -278.6405
+  eV, 551 s), matrix elements in place of the volume: default DZP +86.3, 49686, 3.98; optimised +21.1, 45630, 0.16;
+  TZ2P 0, 142296, 2.55.
+- **Found:** (1) The tables of `generate_species_from_psml` other than the orbitals depend on `log_grid_step`. For
+  one set of Si parameters the orbitals at steps 0.022, 0.01 and 0.004 agree with the continuous generator to 1e-8
+  in the overlap, but the energy of Si (2x2x2 k, 80 Ry) is -227.694, -227.617 and -227.605 eV, against -227.696,
+  -227.689 and -227.689 eV for the continuous generator at the same snapped radii. Exchanging single tables between
+  the steps 0.022 and 0.004 moves the energy by -37 meV (Kleinman-Bylander projectors, which differ by up to
+  1.2e-2), +5 meV (local potential) and +8 meV (core charge): no single table explains the 89 meV. The calculations
+  of `jax_siesta.app` use 0.022, the optimisation space 0.004. Before (e) a specification from the gradient
+  optimiser gave 42 (Si) and 65 (SiC) meV per atom more than the optimised orbitals in a normal calculation; with
+  (e) 6 meV per atom for SiC, which is the snapping of the radii to the radial grid. Which step is closer to
+  SIESTA was not determined. (2) L-BFGS-B exceeds `max_evaluations` by the line search in progress (36 for 35, 53
+  for 45). (3) The SiC optimisation is not converged at 25 to 31 evaluations and the enthalpy is flat in several
+  directions: budgets of 25 and 30 give -278.576 and -278.641 eV with second-zeta radii that differ by up to
+  0.6 Bohr, and a run with other SCF mixing settings -278.682 eV after 31. (4) The sparsity pattern of Si at
+  5.47 Ang has the same 28054 elements for the default and both optimised bases.
+- **Not checked:** another code (the optimised blocks were not run in SIESTA); convergence of the SiC optimisation;
+  other starting points and the number of minima; a training set with more than one material; the effect of the
+  training on the equation of state beyond the stress at one volume; spin, symmetry, species charge and
+  hybrid functionals (refused or not implemented); GPU; the old route on the same problems beyond 35 evaluations
+  of Nelder-Mead.
+- **Tests:** `test_smooth_mapping_round_trip_bounds_and_jacobian`,
+  `test_gradient_objective_refuses_what_the_gradient_does_not_cover`,
+  `test_two_species_objective_gradient_in_the_mapped_coordinates` (SiC DZ with the fixture PSML files, the
+  gradient in `u` along two directions) and `test_lbfgs_lowers_the_basis_enthalpy_of_silicon` in
+  `tests/test_basis_grad.py`. Self-consistency tests.

@@ -604,3 +604,61 @@
 - Documentation: `docs/tutorials/11_charge_self_consistent_dmft.rst` (workflow, files, checks, the recorded run with
   three figures in `docs/tutorials/figures`, limits, exercises), figures made by `examples/dmft/plot_cycle.py`.
 - Full suite 236 passed, 48 skipped (before the last edits of documentation and examples).
+
+### 2026-12-03 — Gradient of the basis enthalpy: first check (Claude Code)
+- Question from the user: can the basis be optimised with gradients. Branch `feature/basis-gradient`.
+- D-073: `test_basis_parameter_derivative_needs_no_density_matrix_response` in `tests/test_basis_enthalpy.py`. The
+  derivative of the SCF energy in `V0`, `r_i` and `r_c` equals the derivative of `E[D0; basis(p)] - Tr[E0 S(p)]`
+  at fixed (D0, E0); the differences fall 9 times for a 3 times smaller step (Si DZ, numbers in D-073).
+- D-074 (user): optimised basis sets always use soft confinement. Recorded, not enforced in code.
+- Found: with `log_grid_step` 0.004 the generator is too slow for such checks with the fixture PSML (no semilocal
+  potentials: dense `eigh` per radial state); the first run was stopped after 10 minutes.
+- Open: tangent orbitals and their matrix elements, the neutral-atom terms as explicit formulae, a generator
+  continuous in `r_c` (next steps in D-073).
+- Ran: the new test (passed, 25 s, 476 MiB) and `make lint`. Not run: the full suite, `make check`, `make kg`.
+
+### 2026-12-03 — Gradient of the basis enthalpy: analytic gradient with tangent orbitals (Claude Code)
+- D-075: `jax_siesta/species/basis_grad.py` (`ContinuousShell`, `AtomReference`, `atom_reference`,
+  `continuous_species`, `basis_enthalpy_and_gradient`), `tests/test_basis_grad.py`; `atom_tables` in the diagnostics
+  of `generate_species_from_psml`; `_neutral_atom_pair_terms` split out of `_eval_kb_and_na_pair`.
+- Result: Si DZ, 8 parameters, gradient against central differences of the SCF enthalpy within 1.6e-4 of the value
+  (most parameters 1e-6); one call 1.29 s against 0.39 s for the energy alone (laptop CPU). L-BFGS-B with the
+  gradient: -200.2884 eV in 45 evaluations; Nelder-Mead: -200.2393 eV after 400.
+- Found: steps of 1.1 meV in the energy from the cut of `V_NA` at a table point (also in the NumPy generator); the
+  Si fixture has a noisy tail of `V_loc + Z / r` (1e-4 Ha at 6.6 Bohr), which makes the energy depend on that cut
+  at the 10 meV level; steps of 1e-6 eV when a radius passes a point of the orbital table. Two finite-difference
+  mismatches during the work were kinks or steps of the energy, not errors of the gradient (D-075).
+- Open: connect to `BasisEnthalpyObjective` (bijective space, several structures); polarisation shells; species
+  charge; symmetry and spin; the mean evaluation time in an optimisation (3.8 s, not profiled); a real PSML; GPU.
+
+### 2026-12-03 — Gradient of the basis enthalpy: polarisation orbitals (Claude Code)
+- D-076: `ContinuousShell.n_polarization`, `_polarization` and `_radial_hamiltonian` in `species/basis_grad.py`;
+  two tests in `tests/test_basis_grad.py`.
+- Result: Si DZP, the 3d orbital equals the NumPy generator's (overlap 0.9999999); gradient against central
+  differences of the SCF enthalpy within 2e-5 of the value for all 8 parameters (the largest radius needs
+  h = 0.001 Bohr for that); one call 2.32 s against 0.83 s for the energy alone.
+- Open: as in D-075 (connection to `BasisEnthalpyObjective`, species charge, symmetry, spin, real PSML, GPU), and
+  an optimisation run in DZP.
+
+### 2026-12-03 — Gradient of the basis enthalpy: connection to the optimiser, training rounds, tutorials (Claude Code)
+- D-077: `MappedBasisSpace.encode_smooth` / `decode_smooth`, `BasisEnthalpyGradientObjective`,
+  `optimize_basis_enthalpy(method="lbfgs")` in `species/basis_opt.py`; `_NeutralAtomDensityPairs` in
+  `species/basis_grad.py`; four tests in `tests/test_basis_grad.py`; tutorials 12 (Si) and 13 (SiC), executed
+  (20 and 9 minutes on the laptop CPU); `docs/tutorials/index.rst`, `docs/api/species.rst`, closing remark of
+  tutorial 7.
+- Result: Si DZP at 0.2 GPa, -228.0480 to -228.9289 eV in 36 evaluations (Nelder-Mead -228.2158 in 35). In a
+  normal calculation against the default TZ2P basis: default DZP +51.7 meV/atom, optimised at 0.05 GPa -19.5 with
+  5 % less orbital volume, optimised at 0.2 GPa +64.6 with 26 % less. SiC DZP at 0.2 GPa, 16 parameters, 31
+  evaluations: +21.1 against +86.3 meV/atom for the default DZP, 8 % fewer matrix elements.
+- Found: the tables of `generate_species_from_psml` other than the orbitals depend on `log_grid_step` (Si, same
+  orbitals to 1e-8, energy 89 meV per cell apart between steps 0.022 and 0.004); the optimisation space uses
+  0.004 and the calculations 0.022, so a specification from the optimiser did not reproduce the optimised energy
+  (42 and 65 meV/atom) until the gradient objective returned specifications at 0.022. The optimised bases shift
+  the stress (Si at 0.2 GPa: -2.0 GPa where TZ2P gives 0.0). The SiC optimisation is not converged at 31
+  evaluations. L-BFGS-B exceeds the evaluation budget by the line search in progress.
+- Open: the `log_grid_step` dependence of the standard generator (which step agrees with SIESTA); the derivative-free
+  route still returns specifications at 0.004; a normal calculation cannot yet ask for the continuous generator;
+  stress or several volumes in the training; species charge, spin, symmetry; SIESTA runs of the optimised blocks.
+- Ran: `tests/test_basis_grad.py` (10 passed, 118 s, peak 1.7 GB), `test_basis_enthalpy.py` without the two tests
+  that need a long generation, `test_phase0.py`, `test_phase1_*.py` (all passed), `make lint`, `make typecheck`,
+  `make docs` (strict). Not run: the full suite, `make check`, `make kg`.
