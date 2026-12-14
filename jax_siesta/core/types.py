@@ -43,6 +43,16 @@ EV_TO_HARTREE: float = 1.0 / HARTREE_TO_EV
 HARTREE_TO_RY: float = 2.0
 RY_TO_HARTREE: float = 0.5
 KB_HARTREE_PER_KELVIN: float = 3.1668115634556e-6
+#: Accepted spellings (lower case) of the occupation functions and their canonical names (``fd``, ``gaussian``,
+#: ``mp``, ``cold``); see ``jax_siesta.scf.occupations``.
+OCCUPATION_ALIASES: dict[str, str] = {
+    "fd": "fd", "fermi-dirac": "fd", "fermi_dirac": "fd", "fermidirac": "fd",
+    "gaussian": "gaussian", "gauss": "gaussian",
+    "mp": "mp", "methfessel-paxton": "mp", "methfessel_paxton": "mp", "methfesselpaxton": "mp",
+    "cold": "cold", "mv": "cold", "marzari-vanderbilt": "cold", "marzari_vanderbilt": "cold",
+}
+#: Largest Methfessel-Paxton order accepted.
+MAX_MP_ORDER: int = 10
 
 
 def _register_dataclass_pytree(cls: type[Any]) -> type[Any]:
@@ -420,9 +430,19 @@ class SCFConfig:
         - ``hfx_n_gauss`` (Gaussians per orbital shell) and ``hfx_screen_tol`` (screening of the four-centre
           integrals, Hartree) are used only when ``xc_functional`` is a hybrid. ``hfx_pattern_scale >= 1`` extends
           the sparse pattern to orbital pairs within that multiple of the sum of their radii.
+        - ``occupation_function`` is stored in canonical form (``"fd"``, ``"gaussian"``, ``"mp"``, ``"cold"``; any
+          spelling of ``OCCUPATION_ALIASES`` is accepted); ``mp_order`` in ``0..MAX_MP_ORDER`` is used by ``"mp"``
+          only (order 0 is Gaussian smearing). The smearing width of every function is ``electronic_temp_ha``
+          (:math:`\\sigma = k_B T`, as in SIESTA).
+        - ``fixed_spin_moment`` (:math:`N_\\uparrow - N_\\downarrow` in Bohr magnetons, SIESTA's ``Spin.Total`` with
+          ``Spin.Fix``) is ``None`` (no constraint) or a number; a number needs ``nspin == 2``.
         - ``mixer_variant in ("tikhonov", "pulay", "broyden", "adiis")``; ``"adiis"`` requires
           ``mix_target == "Hamiltonian"``. (Until D-022 ``"adiis"``/``"broyden"`` were Pulay with a different diagonal
           shift and raised ``NotImplementedError``.)
+        - The field defaults (``mesh_cutoff_ry`` 150 Ry, ``xc_functional`` PBE) are low-level defaults of the
+          developer API and its tests. They are not the user-facing defaults. ``Calculation.from_fdf`` and
+          ``Calculation.from_structure`` take theirs from ``jax_siesta.app.defaults.USER_DEFAULTS`` (300 Ry, LDA,
+          as in SIESTA). Keep these field defaults unchanged; many tests rely on them.
 
     SIESTA Mapping:
         Consolidates ``siesta_options``, ``m_mixing_scf``, and ``scf_adaptive.lua``.
@@ -434,6 +454,9 @@ class SCFConfig:
     h_tol_ha: float = 1e-5
     e_tol_ha: float = 1e-6
     electronic_temp_ha: float = 300.0 * KB_HARTREE_PER_KELVIN
+    occupation_function: str = "fd"
+    mp_order: int = 1
+    fixed_spin_moment: float | None = None
     mesh_cutoff_ry: float = 150.0
     mesh_criterion: str = "siesta"
     mesh_subdivisions: int = 2
@@ -473,6 +496,23 @@ class SCFConfig:
             raise ValueError("mixer_variant='adiis' needs mix_target='Hamiltonian' (it uses H[D_out] and E[D_out]).")
         if self.mix_spin not in ("coupled", "decoupled"):
             raise ValueError(f"Unsupported mix_spin={self.mix_spin!r}.")
+        key = str(self.occupation_function).strip().lower()
+        if key not in OCCUPATION_ALIASES:
+            raise ValueError(
+                f"Unsupported occupation_function={self.occupation_function!r}; expected 'fd' (Fermi-Dirac), 'mp' "
+                "(Methfessel-Paxton, order mp_order), 'cold' (Marzari-Vanderbilt) or 'gaussian'."
+            )
+        object.__setattr__(self, "occupation_function", OCCUPATION_ALIASES[key])
+        if isinstance(self.mp_order, bool) or int(self.mp_order) != self.mp_order or not 0 <= int(self.mp_order) <= MAX_MP_ORDER:
+            raise ValueError(f"mp_order={self.mp_order!r} must be an integer in 0..{MAX_MP_ORDER} (0 is Gaussian smearing).")
+        object.__setattr__(self, "mp_order", int(self.mp_order))
+        if self.fixed_spin_moment is not None:
+            if self.nspin != 2:
+                raise ValueError(
+                    f"fixed_spin_moment={self.fixed_spin_moment!r} needs a collinear spin-polarised run (nspin=2); "
+                    f"this one has nspin={self.nspin}. SIESTA likewise fixes the spin only for collinear spin."
+                )
+            object.__setattr__(self, "fixed_spin_moment", float(self.fixed_spin_moment))
 
 
 @_register_dataclass_pytree
@@ -497,9 +537,13 @@ class SCFState:
           (``D_in`` = previous ``D_out``, as SIESTA does when mixing the Hamiltonian; not variational).
         - ``history_d`` (output density matrices) and ``history_e`` (their energies) exist only for the ADIIS mixer
           and share that capacity; they are ``None`` otherwise.
+        - ``fermi_levels_spin_ha`` is ``(mu_up, mu_down)`` (Hartree) of a run at a fixed spin moment and ``None``
+          otherwise; ``fermi_level_ha`` is then their mean. ``entropy_ha`` is :math:`-\\sigma S` with the generalised
+          entropy of the occupation function.
 
     SIESTA Mapping:
-        Replaces ``Dscf``, ``Escf``, ``H``, ``Efermi``, and ``m_mixing`` internal buffers.
+        Replaces ``Dscf``, ``Escf``, ``H``, ``Efermi`` (``Efs`` with ``Spin.Fix``), and ``m_mixing`` internal
+        buffers.
     """
 
     iteration: int
@@ -525,6 +569,7 @@ class SCFState:
     history_e: jax.Array | None = None
     harris_energy_ha: jax.Array | None = None
     harris_provenance: str = "not_computed"
+    fermi_levels_spin_ha: jax.Array | None = None
 
     _pytree_children = (
         "h_sparse",
@@ -544,6 +589,7 @@ class SCFState:
         "history_d",
         "history_e",
         "harris_energy_ha",
+        "fermi_levels_spin_ha",
     )
 
 
@@ -573,6 +619,11 @@ class Observables:
           of ``total_energy_ha`` and not of ``e_xc_ha``, which holds the semilocal remainder.
         - ``forces_available`` is false when forces and stress were not computed
           (``compute_forces_stress=False``); the arrays are then zero.
+        - ``total_energy_ha`` is :math:`E` (no entropy term), ``final_post_scf_free_e_ha`` is
+          :math:`F = E - \\sigma S` (the energy the forces and stress derive from) and ``energy_extrapolated_ha`` is
+          the estimate of :math:`E` at zero smearing width (``jax_siesta.scf.occupations.extrapolation_weights``;
+          ``None`` for observables built by hand).
+        - ``fermi_levels_spin_ha`` is ``(mu_up, mu_down)`` for a fixed spin moment, else ``None``.
 
     SIESTA Mapping:
         Consolidates ``m_energies``, ``post_scf_work``, ``compute_energies``,
@@ -610,6 +661,8 @@ class Observables:
     e_exact_exchange_ha: float = 0.0
     forces_available: bool = True
     metadata: dict[str, Any] = field(default_factory=dict)
+    energy_extrapolated_ha: jax.Array | None = None
+    fermi_levels_spin_ha: jax.Array | None = None
 
     _pytree_children = (
         "last_scf_free_e_ha",
@@ -631,4 +684,6 @@ class Observables:
         "charge_residual",
         "d_max",
         "h_max_ha",
+        "energy_extrapolated_ha",
+        "fermi_levels_spin_ha",
     )

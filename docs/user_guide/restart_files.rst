@@ -28,12 +28,20 @@ sparsity layout (supercell column indices), the spin components and the units (R
 With the command
 ----------------
 
-Every run writes ``<label>.XV`` and ``<label>.DM`` (``<label>.nc`` too with ``CDF.Save T``). In the next run:
+Every run writes ``<label>.XV`` and ``<label>.DM`` (``<label>.nc`` too with ``CDF.Save T``), also when the SCF
+did not converge. In the next run:
 
 .. code-block:: text
 
    DM.UseSaveDM  T      # start from <label>.DM
    MD.UseSaveXV  T      # geometry from <label>.XV
+
+Restart files are written to and read from the run directory: ``--out-dir`` if given, otherwise the current
+directory, as in SIESTA (``cd work; jsiesta ../inputs/si.fdf`` reads and writes ``work/si.DM``). Only
+``%include`` files and pseudopotentials are looked up relative to the input file. A requested file that does not
+exist is a warning giving the full path searched, and the run starts from atomic densities (or the input
+geometry). In Python, ``Calculation.from_fdf(..., run_dir=...)`` sets the same directory (default: the current
+directory).
 
 From Python
 -----------

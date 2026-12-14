@@ -4,7 +4,7 @@
   (`jsiesta_v0.1`, D-001 to D-044) in one commit (D-045). Authorship: `AUTHORS_CONTRIBUTORS.md`.
 - **Current phase:** v0.1 complete: Phases 0–3 of `docs/design/IMPLEMENTATION_PLAN.md`, the review remediation and
   the GPU performance work (D-031 to D-044). Open items are listed under *Open issues*.
-- **Last updated:** 2026-12-03 (D-062 to D-072 RPA down-folding, stages 0 to 8 and charge self-consistency; D-073 to D-076 analytic gradient of the basis enthalpy on branch `feature/basis-gradient`; D-055 Libxc 7, D-056 hybrid functionals on branch `feature/hybrid-functionals`; D-046 to D-048 fixed costs, D-049 and D-050 basis optimisation, D-051 SIESTA restart files, D-052 projection table and test memory, D-053 user interface and documentation)
+- **Last updated:** 2026-12-14 (D-081 review round, Phase 0: input errors, no silent numerical fallbacks, Features page; D-062 to D-072 RPA down-folding, stages 0 to 8 and charge self-consistency; D-073 to D-076 analytic gradient of the basis enthalpy on branch `feature/basis-gradient`; D-055 Libxc 7, D-056 hybrid functionals on branch `feature/hybrid-functionals`; D-046 to D-048 fixed costs, D-049 and D-050 basis optimisation, D-051 SIESTA restart files, D-052 projection table and test memory, D-053 user interface and documentation)
 - **Status rule:** every "validated" entry below names the test that checks it against an *external* reference.
   Self-consistency tests alone do not count. Run `make check` (ruff, mypy, Doxygen + Sphinx -W, KG rebuild, pytest
   with JUnit XML in `reports/`); `make test-refs` makes missing SIESTA references fatal.
@@ -17,8 +17,32 @@
 - The basis is generated from the PSML file by default (Tier B generator); `User.Basis T` reads SIESTA's `.ion.xml`.
   Hydrogen needs `PAO.SplitNormH 0.5`.
 - Documentation site: `docs/` (Getting started, User guide, Tutorials, API by section, Theory, Development).
-  Tutorials: `docs/tutorials/*.py` + executed `*.ipynb` (`make tutorials`, about 12 minutes on the laptop).
+  Tutorials: `docs/tutorials/*.py` + executed `*.ipynb` (`make tutorials`, about 55 minutes on the laptop).
   Examples and PseudoDojo PSML files (H, C, O, Si): `examples/`.
+
+- **Since D-081 (2026-12-14):** an input that cannot be honoured stops (unknown unit, missing lattice, SIESTA
+  options that are not implemented, labels close to a supported one); `--ignore-unsupported` /
+  `ignore_unsupported=True` turns that into warnings. Exit status 2 input or installation, 1 not converged, 3
+  numerical. `run()` raises `SCFConvergenceError` (with `.results`) unless `must_converge=False`; exceptions in
+  `jax_siesta/app/errors.py`. One run directory for restart files (`--out-dir`, else the current directory). User
+  defaults of both routes in `jax_siesta/app/defaults.py` (LDA, 300 Ry, 1 Bohr magneton per atom for `nspin` >= 2);
+  `SCFConfig` fields keep 150 Ry and PBE. `--check` / `Calculation.check()` do the full set-up and print sizes and
+  a memory estimate. The report prints the options in effect and the smallest overlap eigenvalue.
+- **Features page:** `docs/features.toml` is the one source of the Features tab, of the landing-page summary and
+  of the README table (`make features`, `python docs/_features.py --check`); update it with every feature.
+- **Phase 1 of the review plan (D-082, 2026-12-14):** ASE calculator `jax_siesta.interop.ase.JSiesta`
+  (`docs/user_guide/ase.rst`, `examples/ase`; `energy` = extrapolated, `free_energy` = F); solve with the cell
+  plan, k/-k folding for `nspin` 1 and 2, k chunks (`JSIESTA_K_BATCH`), benchmark
+  `python -m jax_siesta.testing.bench_scf`; `Results.mulliken`, `hirshfeld`, `dos`, `pdos`, `grid_function` and the
+  keywords `WriteMullikenPop`, `ProjectedDensityOfStates`, `SaveRho` (cube files) (`docs/user_guide/analysis.rst`);
+  `run(compute_forces_stress=False)`; occupation functions FD, MP, Cold (`OccupationFunction`,
+  `Results.energy_extrapolated_ev`) and `Spin.Fix` / `Spin.Total`, compared with SIESTA 5.4.2 by hand (2e-5 eV).
+- **Installation (D-082):** `pip install .` builds the library with scikit-build-core into `jax_siesta/_lib`; Libxc
+  is required unless `JSIESTA_USE_LIBXC=OFF`; the next `make ffi` reconfigures `cpp/build` to Release. `jsiesta
+  --info` lists the environment variables. Tests run with `JSIESTA_COMPILATION_CACHE=off` (`tests/conftest.py`).
+- **Review plan, left:** Phase 2 tabulation
+  grids, dipole and charged-cell corrections, grid-cell sampling, frozen references in CI, set-up scaling; Phase 3
+  iterative eigensolver, local RI exchange.
 
 ## Hybrid functionals (branch `feature/hybrid-functionals`, D-055 to D-058)
 
@@ -127,7 +151,7 @@
 - **rVV10:** validated — `tests/test_dispersion.py` (QE E_nl to 3.5e-11 Ry, analytic kernel, FD stress)
 - **Forces/stress = derivatives of the energy:** validated — FD tests in `test_phase1_scf_and_forces.py`, `test_mgga_soc.py`
 - **GPU kernels:** validated against the CPU path (not against SIESTA) — `tests/test_phase3_cuda.py`, 24 of 24 on an A100 with Libxc (job 29610921): orbital–grid kernels and their adjoints on the cached plan (D-036 to D-038), device LDA/GGA XC matching Libxc to 1e-14 (D-039), plans resident, streamed, and streamed without pinning (D-042 to D-044)
-- **Tier B PAO generator:** partially — SZ/DZ/DZP radii and trends vs SIESTA (`test_basis_enthalpy.py`); absolute energies not compared
+- **Tier B PAO generator:** partially — SZ/DZ/DZP radii and trends vs SIESTA (`test_basis_enthalpy.py`); Si energies 4.0 to 6.4 meV per cell below SIESTA 5.4.2 with the same radii (D-080; 5.2 meV of it also with SIESTA's tables); other elements not compared
 - **Basis-enthalpy optimiser:** checked against SIESTA (D-040: same `PAO.Basis` in both codes, Si DZ; line minima within 0.05 Bohr, enthalpy curvatures within 3 %, 28 meV constant offset); pressure unit fixed (was 13.6x too small)
 - **Gradient of the basis enthalpy (D-073 to D-077):** `species/basis_grad.py`, analytic gradient in `r_c`, `V0`, `r_i`
   with tangent orbitals and a continuous JAX generator; `BasisEnthalpyGradientObjective` and
@@ -168,6 +192,8 @@
 
 ## Upstream issues found (reported here, not fixed upstream)
 
+- SIESTA 5.4.2, cold smearing: the entropy term of the printed free energy has the opposite sign of the
+  variational one (D-082).
 - SIESTA 5.4.2 `grimme_dispersion_m.F90`: `DFTD3.UseXCDefaults T` overwrites functional parameters with generic
   defaults; D3 stress added with the wrong sign; bundled s-dftd3 1.1.0 gradient ~0.3 % off its energy (D-014).
 - `siesta_spglib_full_impl`: forces of symmetric structures are not symmetrised (1e-3 eV/Å residual in hcp Co).
@@ -183,11 +209,15 @@
 
 ## Open issues
 
-- **Radial grid step of the PAO generator (D-077):** with identical orbitals (overlap to 1e-8) the energy of Si from
-  `generate_species_from_psml` differs by 89 meV per cell between `log_grid_step` 0.022 (default, used by
-  `jax_siesta.app`) and 0.004 (used by `MappedBasisSpace`); projectors, local potential and core charge each
-  contribute. Which step agrees with SIESTA is not known. The gradient objective returns specifications at 0.022;
-  the derivative-free route still returns them at 0.004.
+- **Generated basis against SIESTA (D-080):** the generator follows `atom.F` of SIESTA 5.4.2 (grid a = 0.001,
+  b = 0.01; odd-numbered grid point for explicit radii; splines for the PSML tables; tail-norm split; default soft
+  confinement 40 Ry / 0.9 rc; file density scaled to the ionic charge; `PAO.EnergyShift` 0.01 Ry). Si: same radii
+  as SIESTA, energy 4.0 to 6.4 meV per cell below it for six bases, of which 5.2 meV is also there with SIESTA's
+  `.ion.xml` tables (ion-electron terms, not a mesh effect, not traced). Bases optimised in jsiesta keep their
+  enthalpy in SIESTA (`examples/basis_optimisation/siesta_opt_comparison`). Only Si was compared.
+- **Numbers from the old generator:** D-073 to D-078, tutorials 12 and 13 and `examples/basis_optimisation`
+  (other than `siesta_opt_comparison`) were measured before D-080 and are not redone.
+- **BOBYQA:** `optimize_basis_enthalpy(method="bobyqa")` needs Py-BOBYQA.
 - **Optimised bases against plane waves (D-078, `examples/basis_optimisation`):** lower energy and (at 0.05 GPa)
   better bands near the gap than the default DZP, but a worse equation of state (shorter a0, larger B0, growing
   with the basis pressure; SiC B0 +18 % at 0.2 GPa) and, for Si, the lowest valence band at Gamma 0.50 eV too
@@ -223,6 +253,15 @@
 - **Automatic polarisation shell:** the generator polarises the highest-`l` valence shell; SIESTA's choice for
   elements with d or semicore valence states may differ (not compared).
 - **Generated orbitals are normalised to 1 + 1e-4** after tabulation on the uniform grid (D-053).
+
+- **Recompilation with symmetry:** every geometry recompiles six functions (D-082); fix in `symmetry/engine.py`.
+- **SIESTA on the laptop:** `~/Work/codes/siesta-5.4.2/_build/Src/siesta` exists; `siesta_bin` is not set in
+  `tests/external_refs.local.toml`, so the parity tests skip.
+- **Licence:** none yet; the owner decides (D-081).
+- **Synthetic fixtures (`tests/fixtures/psml`):** the p and d states of C, O, Si and Co are not bound; a basis
+  generated from them needs explicit radii since D-081.
+- **After D-081, not redone:** tutorials 3 and 9 and the quickstart sample output (execute with the D-080
+  refresh); knowledge graph; SIESTA parity and GPU tests with the new input rules.
 
 ## Next steps
 

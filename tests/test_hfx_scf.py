@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from jax_siesta.app.basis import parse_pao_basis_block
 from jax_siesta.app.calculation import Calculation, make_structure
 from jax_siesta.core.ffi import ffi_backend_info
 
@@ -21,11 +22,12 @@ TIGHT = {"hfx_n_gauss": 3, "hfx_screen_tol": 1e-10, "d_tol": 1e-7, "h_tol_ha": 1
 
 def _chain(n_cells: int, k_x: int, xc: str, **extra):
     a, vacuum = 2.2, 6.0  # Angstrom: H2 molecules along x, no images along y and z
+    # energy shift of 0.02 Ry: with the default (0.01 Ry, D-080) the orbital pairs span six cells instead of four
     cell = np.diag([n_cells * a, vacuum, vacuum])
     positions = [[0.2 + i * a + d, 3.0, 3.0] for i in range(n_cells) for d in (0.0, 0.74)]
     structure = make_structure(cell, ["H"] * (2 * n_cells), positions)
     return Calculation.from_structure(
-        structure, pseudo_dir=PSEUDOS, basis="SZ", k_grid=(k_x, 1, 1), mesh_shape=(12 * n_cells, 30, 30), xc_functional=xc, **TIGHT, **extra
+        structure, pseudo_dir=PSEUDOS, basis="SZ", energy_shift_ry=0.02, k_grid=(k_x, 1, 1), mesh_shape=(12 * n_cells, 30, 30), xc_functional=xc, **TIGHT, **extra
     ).run()
 
 
@@ -187,7 +189,7 @@ def test_noncollinear_hybrid_is_covariant_under_a_rotation_of_the_spin_axes(monk
         return Calculation.from_structure(
             structure, pseudo_dir=PSEUDOS, basis="SZ", mesh_shape=(30, 30, 30), xc_functional="HSE06", nspin=nspin,
             max_scf_iterations=2, **TIGHT,
-        ).run()  # fmt: skip
+        ).run(must_converge=False)  # fmt: skip
 
     first = run(4, moments)
     assert max(largest_imag) < 1e-12
@@ -246,11 +248,15 @@ def test_hybrid_with_spin_orbit_coupling_for_an_atom() -> None:
     """
     fixtures = Path(__file__).resolve().parent / "fixtures" / "psml"
     settings = {"hfx_n_gauss": 3, "hfx_screen_tol": 1e-9, "d_tol": 1e-6, "h_tol_ha": 1e-6, "e_tol_ha": 1e-8}
+    # The 3d state of the synthetic Co fixture is not bound, so the energy shift does not define its radius: the
+    # radius is given explicitly (6 Bohr, the value the generator used silently before D-081).
+    block = "Co 2\n n=4 0 1\n 0.0\n n=3 2 1\n 6.0"
+    spec = parse_pao_basis_block([line.split() for line in block.splitlines()], xc="PBE")["Co"]
     results = []
     for moment in ([0.6, 0.0, 0.8], [0.0, 0.0, 1.0]):
         structure = make_structure(np.eye(3) * 7.0, ["Co"], [[3.5, 3.5, 3.5]], initial_moments=[moment])
         res = Calculation.from_structure(
-            structure, pseudo_dir=fixtures, basis="SZ", mesh_cutoff_ry=80.0, xc_functional="HSE06", nspin=8,
+            structure, pseudo_dir=fixtures, basis={"Co": spec}, mesh_cutoff_ry=80.0, xc_functional="HSE06", nspin=8,
             electronic_temp_ha=0.02, max_scf_iterations=80, **settings,
         ).run()  # fmt: skip
         assert res.converged

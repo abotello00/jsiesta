@@ -1,0 +1,35 @@
+# Bulk vanadium (bcc, one atom per primitive cell): a metal with Methfessel-Paxton smearing.
+SystemLabel v_bcc
+
+%block ChemicalSpeciesLabel
+  1 23 V
+%endblock ChemicalSpeciesLabel
+
+LatticeConstant 3.03 Ang
+%block LatticeVectors
+  -0.5  0.5  0.5
+   0.5 -0.5  0.5
+   0.5  0.5 -0.5
+%endblock LatticeVectors
+
+AtomicCoordinatesFormat Fractional
+%block AtomicCoordinatesAndAtomicSpecies
+  0.0 0.0 0.0 1
+%endblock AtomicCoordinatesAndAtomicSpecies
+
+XC.Functional GGA
+XC.Authors PBE
+PAO.BasisSize DZP
+MeshCutoff 200 Ry
+
+# Smearing for the Brillouin-zone sum of a metal: Methfessel-Paxton of order 1, width 0.2 eV
+# (the width is k_B T of ElectronicTemperature). Report E(sigma->0); forces and stress derive from FreeEng.
+OccupationFunction MP
+OccupationMPOrder 1
+ElectronicTemperature 0.2 eV
+
+%block kgrid.MonkhorstPack
+  10 0 0 0.0
+  0 10 0 0.0
+  0 0 10 0.0
+%endblock kgrid.MonkhorstPack

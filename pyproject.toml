@@ -2,9 +2,29 @@
 name = "jsiesta"
 version = "0.1.0"
 description = "Clean-room JAX + C++ static SIESTA Kohn-Sham DFT engine with native symmetry, auto-docs, and progressive knowledge graph"
+readme = "README.md"
 requires-python = ">=3.11"
+keywords = [
+    "density functional theory",
+    "DFT",
+    "SIESTA",
+    "numerical atomic orbitals",
+    "electronic structure",
+    "JAX",
+    "GPU",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: C++",
+    "Operating System :: POSIX :: Linux",
+    "Environment :: GPU :: NVIDIA CUDA :: 12",
+    "Topic :: Scientific/Engineering :: Physics",
+    "Topic :: Scientific/Engineering :: Chemistry",
+]
 dependencies = [
-    "mcp>=1,<2",
     "jax>=0.4.38",
     "jaxlib>=0.4.38",
     "numpy>=2.0",
@@ -18,19 +38,61 @@ dispersion = ["dftd3>=1.7"]
 netcdf = ["netCDF4>=1.6"]
 hdf5 = ["h5py>=3.8"]
 plot = ["matplotlib>=3.8"]
+bobyqa = ["Py-BOBYQA>=1.4"]
+# ASE calculator (jax_siesta.interop.ase): relaxations, cell filters, equations of state, ASE file formats.
+ase = ["ase>=3.23"]
+# MCP servers of the knowledge graph (kg/server_mcp.py) and of the vendored SIESTA index (siesta_mcp.py); both run
+# from a checkout of the repository, not from the installed package.
+kg = ["mcp>=1,<2"]
+
+[project.urls]
+Repository = "https://github.com/abotello00/jsiesta"
+Documentation = "https://abotello00.github.io/jsiesta/"
 
 [project.scripts]
 jsiesta = "jax_siesta.app.cli:main"
 
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+# scikit-build-core runs CMake on cpp/ and installs libjsiesta_ffi into jax_siesta/_lib of the wheel. jaxlib is
+# needed at build time only for the XLA FFI header. That C API is versioned and backward compatible: a library built
+# against the header of jaxlib 0.4.38 (FFI API 0.1) registers and runs under jaxlib 0.10.2 (API 0.3), the reverse is
+# refused at registration. So the build uses the oldest supported jaxlib, wherever it has wheels (not Python 3.14).
+requires = [
+    "scikit-build-core>=1.0",
+    "jaxlib>=0.4.38,<0.5; python_version < '3.14'",
+    "jaxlib>=0.4.38; python_version >= '3.14'",
+]
+build-backend = "scikit_build_core.build"
 
-[tool.setuptools]
-py-modules = ["knowledge", "index_docs", "rebuild_index", "siesta_mcp", "validation"]
+[tool.scikit-build]
+minimum-version = "build-system.requires"
+cmake.version = ">=3.20"
+cmake.source-dir = "cpp"
+cmake.build-type = "Release"
+# Libxc is required unless JSIESTA_USE_LIBXC=OFF; the GPU kernels are opt-in (JSIESTA_ENABLE_CUDA=ON). The same
+# switches work as config-settings: pip install . -C cmake.define.JSIESTA_USE_LIBXC=OFF
+cmake.define.JSIESTA_USE_LIBXC = { env = "JSIESTA_USE_LIBXC", default = "ON" }
+cmake.define.JSIESTA_ENABLE_CUDA = { env = "JSIESTA_ENABLE_CUDA", default = "OFF" }
+# Only jax_siesta is installed. The knowledge graph (kg/) and the vendored tools of the repository root (knowledge,
+# index_docs, rebuild_index, siesta_mcp, validation) run from a checkout: their scripts put the repository root on
+# sys.path, and pytest does the same through `pythonpath` below. Nothing in jax_siesta imports them.
+wheel.packages = ["jax_siesta"]
+# The library does not use the Python C API: one wheel serves every Python 3 (it is still machine-specific, see
+# the installation page: it records the Libxc directory of the build machine in its RPATH).
+wheel.py-api = "py3"
+wheel.exclude = ["**/__pycache__/**", "**.pyc"]
+# No licence has been chosen yet: do not let the backend pick up AUTHORS* as a licence file.
+wheel.license-files = []
+# The sdist carries what the build needs and nothing else (no tests, docs, knowledge graph or logs).
+sdist.inclusion-mode = "explicit"
+sdist.include = ["/pyproject.toml", "/README.md", "/cpp/**", "/jax_siesta/**"]
+sdist.exclude = ["/cpp/build*/**", "**/__pycache__/**", "**.pyc", "/jax_siesta/_lib/**"]
 
-[tool.setuptools.packages.find]
-include = ["jax_siesta*", "kg*"]
+# Editable installs (`make venv`, `pip install -e .`) do not run CMake: the development set-up builds the library
+# with `make ffi` into cpp/build, where jax_siesta.core.ffi finds it.
+[[tool.scikit-build.overrides]]
+if.state = "editable"
+wheel.cmake = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

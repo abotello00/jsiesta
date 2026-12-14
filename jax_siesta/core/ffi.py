@@ -6,8 +6,8 @@ Theory:
     and exchange-correlation evaluations.
 
 Algorithm:
-    Locates ``libjsiesta_ffi.dylib`` / ``libjsiesta_ffi.so`` under ``cpp/build/``
-    (or ``JSIESTA_FFI_LIB``), caches the ``ctypes.CDLL`` handle, and registers
+    Locates ``libjsiesta_ffi.so`` / ``libjsiesta_ffi.dylib`` (``JSIESTA_FFI_LIB``, else ``jax_siesta/_lib`` of
+    an installed package, else ``cpp/build`` of the source tree), caches the ``ctypes.CDLL`` handle, and registers
     requested FFI symbols once with ``jax.extend.ffi`` (or ``jax.ffi``).
 
 Invariants:
@@ -21,6 +21,7 @@ SIESTA Mapping:
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,50 @@ _REGISTERED_TARGETS: set[str] = set()
 _CACHED_LIB: ctypes.CDLL | None = None
 
 
+#: Library file names, in the order they are tried in each directory.
+LIBRARY_NAMES = ("libjsiesta_ffi.so", "libjsiesta_ffi.dylib")
+#: Directory of the library inside an installed package (``pip install .`` puts it there).
+PACKAGE_LIB_DIR = Path(__file__).resolve().parent.parent / "_lib"
+#: ``cpp/build`` of the source tree this module belongs to (the development set-up, ``make ffi``).
+SOURCE_BUILD_DIR = Path(__file__).resolve().parent.parent.parent / "cpp" / "build"
+
+_NOT_FOUND_HINT = (
+    "Compiled jsiesta C++ FFI library (libjsiesta_ffi) not found. Looked for: {looked}. "
+    "Install the package with `pip install <path to the jsiesta source>` (builds the library; needs CMake, a "
+    "C++17 compiler and Libxc), or in a source tree build it with `LIBXC_ROOT=/path/to/libxc make ffi`, or set "
+    "JSIESTA_FFI_LIB to the path of libjsiesta_ffi.so."
+)
+
+
+def ffi_library_candidates() -> list[tuple[str, Path]]:
+    """The places searched for the compiled library, in order, as ``(origin, path)`` pairs.
+
+    Theory:
+        The library can come from three places: an explicit path, the installed package, or the build tree of a
+        source checkout. Listing them lets ``jsiesta --info`` and error messages show exactly what was searched.
+
+    Algorithm:
+        ``("JSIESTA_FFI_LIB", path)`` when the variable is set, then ``("package", PACKAGE_LIB_DIR/name)`` and
+        ``("source tree", SOURCE_BUILD_DIR/name)`` for each name of ``LIBRARY_NAMES``.
+
+    Returns:
+        Ordered list of candidates; the paths need not exist.
+
+    Invariants:
+        Pure function of the environment and of the module constants (tests monkeypatch them).
+
+    SIESTA Mapping:
+        None.
+    """
+    out: list[tuple[str, Path]] = []
+    env_path = os.environ.get("JSIESTA_FFI_LIB")
+    if env_path:
+        out.append(("JSIESTA_FFI_LIB", Path(env_path)))
+    out += [("package", PACKAGE_LIB_DIR / name) for name in LIBRARY_NAMES]
+    out += [("source tree", SOURCE_BUILD_DIR / name) for name in LIBRARY_NAMES]
+    return out
+
+
 def find_ffi_library() -> Path:
     """Locate the compiled ``jsiesta_ffi`` shared library.
 
@@ -44,13 +89,15 @@ def find_ffi_library() -> Path:
         Resolves the compiled C++ FFI shared library without hardcoding build trees.
 
     Algorithm:
-        Checks ``JSIESTA_FFI_LIB`` env var, then ``cpp/build/libjsiesta_ffi.{dylib,so}``.
+        ``JSIESTA_FFI_LIB`` when it is set (an error if it is not a file), else the library installed in the
+        package (``jax_siesta/_lib``, put there by ``pip install``), else ``cpp/build`` of the source tree
+        (``make ffi``); see ``ffi_library_candidates``.
 
     Returns:
         Absolute path to the shared library.
 
     Invariants:
-        Raises ``FileNotFoundError`` if no compiled FFI library is found.
+        Raises ``FileNotFoundError`` if no compiled FFI library is found; the message lists the paths searched.
 
     SIESTA Mapping:
         Analogous to runtime plugin/library discovery for C++ FFI kernels.
@@ -60,14 +107,12 @@ def find_ffi_library() -> Path:
         candidate = Path(env_path).resolve()
         if candidate.is_file():
             return candidate
-    repo_root = Path(__file__).resolve().parent.parent.parent
-    for name in ("libjsiesta_ffi.dylib", "libjsiesta_ffi.so"):
-        candidate = repo_root / "cpp" / "build" / name
+        raise FileNotFoundError(f"JSIESTA_FFI_LIB={env_path} is not a file.")
+    candidates = ffi_library_candidates()
+    for _origin, candidate in candidates:
         if candidate.is_file():
-            return candidate
-    raise FileNotFoundError(
-        "Compiled jsiesta C++ FFI library not found. Build with: cmake -S cpp -B cpp/build && cmake --build cpp/build"
-    )
+            return candidate.resolve()
+    raise FileNotFoundError(_NOT_FOUND_HINT.format(looked=", ".join(str(p) for _, p in candidates)))
 
 
 def load_ffi_library() -> ctypes.CDLL:
@@ -198,10 +243,13 @@ def ffi_backend_info() -> dict[str, Any]:
         Reports compile-time backend configuration (libxc linkage, FFI ABI version).
 
     Algorithm:
-        Queries ``jsiesta_ffi_version`` and ``jsiesta_has_libxc`` C ABI functions.
+        Queries ``jsiesta_ffi_version``, ``jsiesta_has_libxc``, ``jsiesta_has_cuda`` and ``jsiesta_libxc_version``
+        through the C ABI, and reads the build record ``jsiesta_ffi_build.json`` that CMake writes next to the
+        library (absent for libraries configured before that record existed).
 
     Returns:
-        Dictionary with ``ffi_version``, ``has_libxc``, and ``library_path``.
+        Dictionary with ``ffi_version``, ``has_libxc``, ``has_cuda``, ``libxc_version`` (``"major.minor.micro"`` or
+        ``None``), ``library_path`` and ``build`` (the build record, or ``None``).
 
     Invariants:
         Pure read-only metadata query.
@@ -211,9 +259,48 @@ def ffi_backend_info() -> dict[str, Any]:
     """
     lib = load_ffi_library()
     has_cuda = bool(lib.jsiesta_has_cuda()) if hasattr(lib, "jsiesta_has_cuda") else False
+    path = find_ffi_library()
+    libxc_version: str | None = None
+    query = getattr(lib, "jsiesta_libxc_version", None)
+    if query is not None:
+        a, b, c = ctypes.c_int32(0), ctypes.c_int32(0), ctypes.c_int32(0)
+        if query(ctypes.byref(a), ctypes.byref(b), ctypes.byref(c)) == 0:
+            libxc_version = f"{a.value}.{b.value}.{c.value}"
     return {
         "ffi_version": int(lib.jsiesta_ffi_version()),
         "has_libxc": bool(lib.jsiesta_has_libxc()),
         "has_cuda": has_cuda,
-        "library_path": str(find_ffi_library()),
+        "libxc_version": libxc_version,
+        "library_path": str(path),
+        "build": read_build_info(path),
     }
+
+
+def read_build_info(library_path: str | os.PathLike[str]) -> dict[str, Any] | None:
+    """The build record ``jsiesta_ffi_build.json`` written by CMake next to a compiled library, or ``None``.
+
+    Theory:
+        Results depend on how the kernels were built (Libxc release, build type, compiler, the jaxlib whose FFI
+        header was used); the record keeps that with the library.
+
+    Algorithm:
+        Reads the JSON file in the directory of ``library_path``; a missing or unreadable file gives ``None``.
+
+    Parameters:
+        library_path: Path of ``libjsiesta_ffi``.
+
+    Returns:
+        The parsed record or ``None``.
+
+    Invariants:
+        Never raises for a missing or malformed file.
+
+    SIESTA Mapping:
+        The compilation details of SIESTA's ``version_info`` header.
+    """
+    record = Path(library_path).parent / "jsiesta_ffi_build.json"
+    try:
+        data = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None

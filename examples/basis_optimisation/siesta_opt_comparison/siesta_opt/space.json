@@ -1,0 +1,128 @@
+{
+ "shells": {
+  "Si": {
+   "3": {
+    "0": {
+     "1": 5.392,
+     "2": 3.847
+    },
+    "1": {
+     "1": 6.844,
+     "2": 4.952
+    }
+   }
+  }
+ },
+ "specs": [
+  {
+   "name": "Si_ionic_charge",
+   "lo": -0.5,
+   "hi": 0.5,
+   "initial": 0.0,
+   "depends_on": null,
+   "gap": 0.0
+  },
+  {
+   "name": "Si_3s_rc_z1",
+   "lo": 3.2352000000000003,
+   "hi": 9.0,
+   "initial": 5.392,
+   "depends_on": null,
+   "gap": 0.0
+  },
+  {
+   "name": "Si_3s_vcte",
+   "lo": 0.1,
+   "hi": 80.0,
+   "initial": 40.0,
+   "depends_on": null,
+   "gap": 0.0
+  },
+  {
+   "name": "Si_3s_rc_z2",
+   "lo": 0.7,
+   "hi": null,
+   "initial": 4.0920000000000005,
+   "depends_on": "Si_3s_rc_z1",
+   "gap": 1.0
+  },
+  {
+   "name": "Si_3s_rinn",
+   "lo": 0.1,
+   "hi": null,
+   "initial": 3.0920000000000005,
+   "depends_on": "Si_3s_rc_z2",
+   "gap": 0.5
+  },
+  {
+   "name": "Si_3p_rc_z1",
+   "lo": 4.1064,
+   "hi": 9.0,
+   "initial": 6.844,
+   "depends_on": null,
+   "gap": 0.0
+  },
+  {
+   "name": "Si_3p_vcte",
+   "lo": 0.1,
+   "hi": 80.0,
+   "initial": 40.0,
+   "depends_on": null,
+   "gap": 0.0
+  },
+  {
+   "name": "Si_3p_rc_z2",
+   "lo": 0.7,
+   "hi": null,
+   "initial": 5.5440000000000005,
+   "depends_on": "Si_3p_rc_z1",
+   "gap": 1.0
+  },
+  {
+   "name": "Si_3p_rinn",
+   "lo": 0.1,
+   "hi": null,
+   "initial": 4.5440000000000005,
+   "depends_on": "Si_3p_rc_z2",
+   "gap": 0.5
+  },
+  {
+   "name": "Si_3d_rc_z1",
+   "lo": 3.2851200000000005,
+   "hi": 9.0,
+   "initial": 5.475200000000001,
+   "depends_on": null,
+   "gap": 0.0
+  },
+  {
+   "name": "Si_3d_vcte",
+   "lo": 0.1,
+   "hi": 80.0,
+   "initial": 40.0,
+   "depends_on": null,
+   "gap": 0.0
+  },
+  {
+   "name": "Si_3d_rinn",
+   "lo": 0.1,
+   "hi": null,
+   "initial": 4.475200000000001,
+   "depends_on": "Si_3d_rc_z1",
+   "gap": 0.5
+  }
+ ],
+ "u0": [
+  1.0471975511965979,
+  1.1873349844751615,
+  1.0479199916693838,
+  0.40591058499062604,
+  0.5417345858468496,
+  0.9771049331229765,
+  1.0479199916693838,
+  0.34320907859337074,
+  0.45361844083277136,
+  1.177511911302775,
+  1.0479199916693838,
+  0.45686446556362936
+ ]
+}

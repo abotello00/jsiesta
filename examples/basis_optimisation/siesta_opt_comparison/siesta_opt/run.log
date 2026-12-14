@@ -1,0 +1,594 @@
+14:39:08  INFO      siesta_opt  Loading structure via ASE (format auto-detect): siesta_opt/POSCAR
+14:39:08  INFO      siesta_opt  Shell structure loaded from siesta_opt/dry_run.out
+14:39:08  INFO      siesta_opt  Initial FDF written to siesta_opt/initial_input.fdf
+14:39:08  INFO      siesta_opt  Initial FDF content:
+SystemLabel  input
+NumberOfAtoms  2
+NumberOfSpecies  1
+
+%block ChemicalSpeciesLabel
+  1  14  Si
+%endblock ChemicalSpeciesLabel
+
+LatticeConstant  1.0 Ang
+%block LatticeVectors
+  0.000000  2.735000  2.735000
+  2.735000  0.000000  2.735000
+  2.735000  2.735000  0.000000
+%endblock LatticeVectors
+
+AtomicCoordinatesFormat  Ang
+%block AtomicCoordinatesAndAtomicSpecies
+  0.000000  0.000000  0.000000  1
+  1.367500  1.367500  1.367500  1
+%endblock AtomicCoordinatesAndAtomicSpecies
+
+%block pao-basis
+  Si  3  -0.00000
+  n=3  0  2  E 40.000 3.0920
+    5.3920 4.0920
+    1.0000 1.0000
+  n=3  1  2  E 40.000 4.5440
+    6.8440 5.5440
+    1.0000 1.0000
+  n=3  2  1  E 40.000 4.4752
+    5.4752
+    1.0000
+%endblock pao-basis
+
+%block Kgrid_Monkhorst_Pack
+  6  0  0  0.0
+  0  6  0  0.0
+  0  0  6  0.0
+%endblock Kgrid_Monkhorst_Pack
+
+xc-functional  GGA
+xc-authors  PBE
+max-scfiterations  100
+dm-numberpulay  4
+dm-mixingweight  0.3
+dm-tolerance  1.e-5
+Solution-method  diagon
+mesh-cutoff  200 Ry
+electronic-temperature  25 meV
+SCF.H.Tolerance  1.e-4 eV
+Diag.ParallelOverK  true
+BasisPressure  0.05 GPa
+SaveRho  T
+
+14:39:08  INFO      siesta_opt  Running pre-flight Siesta check with initial DZP parameters…
+14:39:08  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_utdeycqm (restart=cold)
+14:39:13  INFO      siesta_opt  Charge-density restart confirmed available (Rho.grid.nc observed)
+14:39:13  INFO      siesta_opt  evaluate → -229.386452 eV
+14:39:13  INFO      siesta_opt  Pre-flight check passed: initial enthalpy = -229.386452 eV
+14:39:13  INFO      siesta_opt  === Optimizing DZP ===
+14:39:13  INFO      siesta_opt  Starting BOBYQA: ndim=12  rho_end=0.001  maxfun=300
+14:39:13  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:39:13  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:39:13  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_4hj2o2ef (restart=dm)
+14:39:16  INFO      siesta_opt  evaluate → -229.386452 eV
+14:39:16  INFO      siesta_opt  Evaluation #1: -229.386452 eV  *NEW BEST*  scf=1 t=2.40s [dm]
+14:39:16  DEBUG     siesta_opt  Checkpoint written (-229.386452 eV)
+14:39:16  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:39:16  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:39:16  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_8ikpibha (restart=dm)
+14:39:19  INFO      siesta_opt  evaluate → -229.364382 eV
+14:39:19  INFO      siesta_opt  Evaluation #2: -229.364382 eV  scf=5 t=3.32s [dm]
+14:39:19  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:39:19  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:39:19  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_haqgvrr6 (restart=dm)
+14:39:23  INFO      siesta_opt  evaluate → -229.017591 eV
+14:39:23  INFO      siesta_opt  Evaluation #3: -229.017591 eV  scf=7 t=3.71s [dm]
+14:39:23  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:39:23  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:39:23  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_auqklyxz (restart=dm)
+14:39:26  INFO      siesta_opt  evaluate → -229.413599 eV
+14:39:26  INFO      siesta_opt  Evaluation #4: -229.413599 eV  *NEW BEST*  scf=5 t=3.33s [dm]
+14:39:26  DEBUG     siesta_opt  Checkpoint written (-229.413599 eV)
+14:39:26  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:39:26  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:39:26  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_oxiqdi49 (restart=dm)
+14:39:29  INFO      siesta_opt  evaluate → -229.380060 eV
+14:39:29  INFO      siesta_opt  Evaluation #5: -229.380060 eV  scf=5 t=3.34s [dm]
+14:39:29  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:39:29  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:39:29  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_nmmt85pm (restart=dm)
+14:39:33  INFO      siesta_opt  evaluate → -229.313299 eV
+14:39:33  INFO      siesta_opt  Evaluation #6: -229.313299 eV  scf=5 t=3.79s [dm]
+14:39:33  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:39:33  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:39:33  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_gpqfzedl (restart=dm)
+14:39:36  INFO      siesta_opt  evaluate → -229.359430 eV
+14:39:36  INFO      siesta_opt  Evaluation #7: -229.359430 eV  scf=7 t=3.11s [dm]
+14:39:36  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:39:36  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:39:36  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_ndip9dx5 (restart=dm)
+14:39:40  INFO      siesta_opt  evaluate → -229.409083 eV
+14:39:40  INFO      siesta_opt  Evaluation #8: -229.409083 eV  scf=6 t=3.59s [dm]
+14:39:40  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:39:40  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:39:40  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_47hfbreo (restart=dm)
+14:39:43  INFO      siesta_opt  evaluate → -229.424180 eV
+14:39:43  INFO      siesta_opt  Evaluation #9: -229.424180 eV  *NEW BEST*  scf=5 t=3.13s [dm]
+14:39:43  DEBUG     siesta_opt  Checkpoint written (-229.424180 eV)
+14:39:43  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:39:43  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:39:43  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt__io9uv0_ (restart=dm)
+14:39:46  INFO      siesta_opt  evaluate → -229.335467 eV
+14:39:46  INFO      siesta_opt  Evaluation #10: -229.335467 eV  scf=5 t=3.35s [dm]
+14:39:46  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:39:46  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:39:46  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_j86m2dz1 (restart=dm)
+14:39:49  INFO      siesta_opt  evaluate → -229.460680 eV
+14:39:49  INFO      siesta_opt  Evaluation #11: -229.460680 eV  *NEW BEST*  scf=6 t=3.18s [dm]
+14:39:49  DEBUG     siesta_opt  Checkpoint written (-229.460680 eV)
+14:39:49  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:39:49  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:39:49  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_z0qn446b (restart=dm)
+14:39:53  INFO      siesta_opt  evaluate → -229.383362 eV
+14:39:53  INFO      siesta_opt  Evaluation #12: -229.383362 eV  scf=5 t=3.82s [dm]
+14:39:53  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:39:53  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:39:53  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_eatkzuex (restart=dm)
+14:39:57  INFO      siesta_opt  evaluate → -229.413125 eV
+14:39:57  INFO      siesta_opt  Evaluation #13: -229.413125 eV  scf=5 t=3.36s [dm]
+14:39:57  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:39:57  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:39:57  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_8yv7hmbr (restart=dm)
+14:40:00  INFO      siesta_opt  evaluate → -229.397738 eV
+14:40:00  INFO      siesta_opt  Evaluation #14: -229.397738 eV  scf=5 t=3.39s [dm]
+14:40:00  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:40:00  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:40:00  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_gjysm2x0 (restart=dm)
+14:40:04  INFO      siesta_opt  evaluate → -229.420623 eV
+14:40:04  INFO      siesta_opt  Evaluation #15: -229.420623 eV  scf=6 t=3.65s [dm]
+14:40:04  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:40:04  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:40:04  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_0tbsyyex (restart=dm)
+14:40:07  INFO      siesta_opt  evaluate → -229.363872 eV
+14:40:07  INFO      siesta_opt  Evaluation #16: -229.363872 eV  scf=5 t=3.29s [dm]
+14:40:07  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:40:07  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:40:07  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_xy2ndk2w (restart=dm)
+14:40:10  INFO      siesta_opt  evaluate → -229.387440 eV
+14:40:10  INFO      siesta_opt  Evaluation #17: -229.387440 eV  scf=5 t=3.29s [dm]
+14:40:10  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:40:10  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:40:10  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_u9yfn8ct (restart=dm)
+14:40:14  INFO      siesta_opt  evaluate → -229.429566 eV
+14:40:14  INFO      siesta_opt  Evaluation #18: -229.429566 eV  scf=5 t=3.76s [dm]
+14:40:14  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:40:14  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:40:14  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_1gn4j8y_ (restart=dm)
+14:40:18  INFO      siesta_opt  evaluate → -229.357488 eV
+14:40:18  INFO      siesta_opt  Evaluation #19: -229.357488 eV  scf=6 t=3.82s [dm]
+14:40:18  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:40:18  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:40:18  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_sutmo2dp (restart=dm)
+14:40:21  INFO      siesta_opt  evaluate → -229.369179 eV
+14:40:21  INFO      siesta_opt  Evaluation #20: -229.369179 eV  scf=5 t=3.34s [dm]
+14:40:21  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:40:21  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:40:21  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_f_odee_d (restart=dm)
+14:40:25  INFO      siesta_opt  evaluate → -229.357318 eV
+14:40:25  INFO      siesta_opt  Evaluation #21: -229.357318 eV  scf=5 t=3.36s [dm]
+14:40:25  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:40:25  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:40:25  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_2gw625ef (restart=dm)
+14:40:28  INFO      siesta_opt  evaluate → -229.427700 eV
+14:40:28  INFO      siesta_opt  Evaluation #22: -229.427700 eV  scf=6 t=3.53s [dm]
+14:40:28  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:40:28  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:40:28  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_6a5t_1h6 (restart=dm)
+14:40:32  INFO      siesta_opt  evaluate → -229.285858 eV
+14:40:32  INFO      siesta_opt  Evaluation #23: -229.285858 eV  scf=5 t=3.52s [dm]
+14:40:32  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:40:32  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:40:32  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_zq8m92s6 (restart=dm)
+14:40:35  INFO      siesta_opt  evaluate → -229.388298 eV
+14:40:35  INFO      siesta_opt  Evaluation #24: -229.388298 eV  scf=5 t=3.75s [dm]
+14:40:35  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:40:35  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:40:35  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_dfpkqowo (restart=dm)
+14:40:39  INFO      siesta_opt  evaluate → -229.364659 eV
+14:40:39  INFO      siesta_opt  Evaluation #25: -229.364659 eV  scf=5 t=3.29s [dm]
+14:40:39  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:40:39  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:40:39  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_p654mcfa (restart=dm)
+14:40:41  INFO      siesta_opt  evaluate → -229.550717 eV
+14:40:41  INFO      siesta_opt  Evaluation #26: -229.550717 eV  *NEW BEST*  scf=5 t=2.85s [dm]
+14:40:41  DEBUG     siesta_opt  Checkpoint written (-229.550717 eV)
+14:40:42  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:40:42  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:40:42  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_ba0da4x2 (restart=dm)
+14:40:44  INFO      siesta_opt  evaluate → -229.591520 eV
+14:40:44  INFO      siesta_opt  Evaluation #27: -229.591520 eV  *NEW BEST*  scf=5 t=2.73s [dm]
+14:40:44  DEBUG     siesta_opt  Checkpoint written (-229.591520 eV)
+14:40:44  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:40:44  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:40:44  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_de1mda9a (restart=dm)
+14:40:47  INFO      siesta_opt  evaluate → -229.588654 eV
+14:40:47  INFO      siesta_opt  Evaluation #28: -229.588654 eV  scf=6 t=3.22s [dm]
+14:40:47  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:40:47  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:40:47  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_1le90mmt (restart=dm)
+14:40:50  INFO      siesta_opt  evaluate → -229.564313 eV
+14:40:50  INFO      siesta_opt  Evaluation #29: -229.564313 eV  scf=5 t=2.69s [dm]
+14:40:50  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:40:50  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:40:50  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_2er1co22 (restart=dm)
+14:40:54  INFO      siesta_opt  evaluate → -229.618323 eV
+14:40:54  INFO      siesta_opt  Evaluation #30: -229.618323 eV  *NEW BEST*  scf=6 t=3.52s [dm]
+14:40:54  DEBUG     siesta_opt  Checkpoint written (-229.618323 eV)
+14:40:54  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:40:54  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:40:54  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_2jwouxnr (restart=dm)
+14:40:57  INFO      siesta_opt  evaluate → -229.675290 eV
+14:40:57  INFO      siesta_opt  Evaluation #31: -229.675290 eV  *NEW BEST*  scf=5 t=2.99s [dm]
+14:40:57  DEBUG     siesta_opt  Checkpoint written (-229.675290 eV)
+14:40:57  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:40:57  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:40:57  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_ewy2g7cv (restart=dm)
+14:41:00  INFO      siesta_opt  evaluate → -229.633971 eV
+14:41:00  INFO      siesta_opt  Evaluation #32: -229.633971 eV  scf=5 t=3.48s [dm]
+14:41:00  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:00  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:00  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_8ra153_t (restart=dm)
+14:41:03  INFO      siesta_opt  evaluate → -229.677823 eV
+14:41:03  INFO      siesta_opt  Evaluation #33: -229.677823 eV  *NEW BEST*  scf=5 t=2.98s [dm]
+14:41:03  DEBUG     siesta_opt  Checkpoint written (-229.677823 eV)
+14:41:03  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:03  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:03  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_bd8612ss (restart=dm)
+14:41:06  INFO      siesta_opt  evaluate → -229.687961 eV
+14:41:06  INFO      siesta_opt  Evaluation #34: -229.687961 eV  *NEW BEST*  scf=5 t=2.97s [dm]
+14:41:06  DEBUG     siesta_opt  Checkpoint written (-229.687961 eV)
+14:41:06  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:06  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:06  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_g409olgj (restart=dm)
+14:41:09  INFO      siesta_opt  evaluate → -229.639244 eV
+14:41:09  INFO      siesta_opt  Evaluation #35: -229.639244 eV  scf=5 t=2.90s [dm]
+14:41:09  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:09  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:09  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_0nus_9y3 (restart=dm)
+14:41:12  INFO      siesta_opt  evaluate → -229.661753 eV
+14:41:12  INFO      siesta_opt  Evaluation #36: -229.661753 eV  scf=5 t=3.35s [dm]
+14:41:12  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:12  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:12  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_bl6dg_si (restart=dm)
+14:41:15  INFO      siesta_opt  evaluate → -229.678475 eV
+14:41:15  INFO      siesta_opt  Evaluation #37: -229.678475 eV  scf=5 t=2.93s [dm]
+14:41:15  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:15  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:15  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_ms70oj58 (restart=dm)
+14:41:18  INFO      siesta_opt  evaluate → -229.688062 eV
+14:41:18  INFO      siesta_opt  Evaluation #38: -229.688062 eV  *NEW BEST*  scf=5 t=2.93s [dm]
+14:41:18  DEBUG     siesta_opt  Checkpoint written (-229.688062 eV)
+14:41:18  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:18  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:18  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_t53_b0oo (restart=dm)
+14:41:21  INFO      siesta_opt  evaluate → -229.690781 eV
+14:41:21  INFO      siesta_opt  Evaluation #39: -229.690781 eV  *NEW BEST*  scf=4 t=2.79s [dm]
+14:41:21  DEBUG     siesta_opt  Checkpoint written (-229.690781 eV)
+14:41:21  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:21  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:21  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_xrp7bion (restart=dm)
+14:41:24  INFO      siesta_opt  evaluate → -229.692936 eV
+14:41:24  INFO      siesta_opt  Evaluation #40: -229.692936 eV  *NEW BEST*  scf=5 t=2.93s [dm]
+14:41:24  DEBUG     siesta_opt  Checkpoint written (-229.692936 eV)
+14:41:24  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:24  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:24  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_z2s7k3pk (restart=dm)
+14:41:27  INFO      siesta_opt  evaluate → -229.691745 eV
+14:41:27  INFO      siesta_opt  Evaluation #41: -229.691745 eV  scf=4 t=2.75s [dm]
+14:41:27  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:27  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:27  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_3nww5t0u (restart=dm)
+14:41:30  INFO      siesta_opt  evaluate → -229.691968 eV
+14:41:30  INFO      siesta_opt  Evaluation #42: -229.691968 eV  scf=5 t=2.94s [dm]
+14:41:30  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:30  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:30  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_affo_7_2 (restart=dm)
+14:41:33  INFO      siesta_opt  evaluate → -229.694314 eV
+14:41:33  INFO      siesta_opt  Evaluation #43: -229.694314 eV  *NEW BEST*  scf=4 t=3.21s [dm]
+14:41:33  DEBUG     siesta_opt  Checkpoint written (-229.694314 eV)
+14:41:33  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:33  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:33  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_s2s0ei4q (restart=dm)
+14:41:36  INFO      siesta_opt  evaluate → -229.694069 eV
+14:41:36  INFO      siesta_opt  Evaluation #44: -229.694069 eV  scf=5 t=2.90s [dm]
+14:41:36  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:36  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:36  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_7zj8ii_z (restart=dm)
+14:41:39  INFO      siesta_opt  evaluate → -229.692622 eV
+14:41:39  INFO      siesta_opt  Evaluation #45: -229.692622 eV  scf=5 t=2.93s [dm]
+14:41:39  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:39  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:39  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_xz7ao076 (restart=dm)
+14:41:42  INFO      siesta_opt  evaluate → -229.694519 eV
+14:41:42  INFO      siesta_opt  Evaluation #46: -229.694519 eV  *NEW BEST*  scf=5 t=2.89s [dm]
+14:41:42  DEBUG     siesta_opt  Checkpoint written (-229.694519 eV)
+14:41:42  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:42  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:42  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_qw9wf0db (restart=dm)
+14:41:45  INFO      siesta_opt  evaluate → -229.696762 eV
+14:41:45  INFO      siesta_opt  Evaluation #47: -229.696762 eV  *NEW BEST*  scf=5 t=2.88s [dm]
+14:41:45  DEBUG     siesta_opt  Checkpoint written (-229.696762 eV)
+14:41:45  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:45  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:45  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_8y_ixc2n (restart=dm)
+14:41:47  INFO      siesta_opt  evaluate → -229.698420 eV
+14:41:47  INFO      siesta_opt  Evaluation #48: -229.698420 eV  *NEW BEST*  scf=4 t=2.72s [dm]
+14:41:47  DEBUG     siesta_opt  Checkpoint written (-229.698420 eV)
+14:41:47  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:47  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:47  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_1yx0jlf7 (restart=dm)
+14:41:50  INFO      siesta_opt  evaluate → -229.699053 eV
+14:41:50  INFO      siesta_opt  Evaluation #49: -229.699053 eV  *NEW BEST*  scf=4 t=2.71s [dm]
+14:41:50  DEBUG     siesta_opt  Checkpoint written (-229.699053 eV)
+14:41:50  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:50  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:50  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_ktp6kkm3 (restart=dm)
+14:41:53  INFO      siesta_opt  evaluate → -229.700376 eV
+14:41:53  INFO      siesta_opt  Evaluation #50: -229.700376 eV  *NEW BEST*  scf=5 t=3.34s [dm]
+14:41:53  DEBUG     siesta_opt  Checkpoint written (-229.700376 eV)
+14:41:53  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:53  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:53  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_0vtyoj69 (restart=dm)
+14:41:57  INFO      siesta_opt  evaluate → -229.694121 eV
+14:41:57  INFO      siesta_opt  Evaluation #51: -229.694121 eV  scf=6 t=3.02s [dm]
+14:41:57  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:57  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:57  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_fil5uvd2 (restart=dm)
+14:41:59  INFO      siesta_opt  evaluate → -229.699413 eV
+14:41:59  INFO      siesta_opt  Evaluation #52: -229.699413 eV  scf=5 t=2.85s [dm]
+14:41:59  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:41:59  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:41:59  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_in3h5uoe (restart=dm)
+14:42:02  INFO      siesta_opt  evaluate → -229.697398 eV
+14:42:02  INFO      siesta_opt  Evaluation #53: -229.697398 eV  scf=6 t=3.03s [dm]
+14:42:02  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:02  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:02  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_t2qfk71_ (restart=dm)
+14:42:05  INFO      siesta_opt  evaluate → -229.700856 eV
+14:42:05  INFO      siesta_opt  Evaluation #54: -229.700856 eV  *NEW BEST*  scf=6 t=3.03s [dm]
+14:42:05  DEBUG     siesta_opt  Checkpoint written (-229.700856 eV)
+14:42:05  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:05  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:05  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_k03y0taz (restart=dm)
+14:42:08  INFO      siesta_opt  evaluate → -229.701097 eV
+14:42:08  INFO      siesta_opt  Evaluation #55: -229.701097 eV  *NEW BEST*  scf=4 t=2.71s [dm]
+14:42:08  DEBUG     siesta_opt  Checkpoint written (-229.701097 eV)
+14:42:08  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:08  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:08  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_6e753_8e (restart=dm)
+14:42:11  INFO      siesta_opt  evaluate → -229.700823 eV
+14:42:11  INFO      siesta_opt  Evaluation #56: -229.700823 eV  scf=5 t=2.86s [dm]
+14:42:11  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:11  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:11  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_onxy1kad (restart=dm)
+14:42:14  INFO      siesta_opt  evaluate → -229.700905 eV
+14:42:14  INFO      siesta_opt  Evaluation #57: -229.700905 eV  scf=5 t=3.31s [dm]
+14:42:14  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:14  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:14  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_lyijh87m (restart=dm)
+14:42:17  INFO      siesta_opt  evaluate → -229.700931 eV
+14:42:17  INFO      siesta_opt  Evaluation #58: -229.700931 eV  scf=5 t=2.88s [dm]
+14:42:17  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:17  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:17  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_8g6hf1yx (restart=dm)
+14:42:20  INFO      siesta_opt  evaluate → -229.700179 eV
+14:42:20  INFO      siesta_opt  Evaluation #59: -229.700179 eV  scf=4 t=2.72s [dm]
+14:42:20  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:20  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:20  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_uk3ojotw (restart=dm)
+14:42:23  INFO      siesta_opt  evaluate → -229.699602 eV
+14:42:23  INFO      siesta_opt  Evaluation #60: -229.699602 eV  scf=5 t=2.88s [dm]
+14:42:23  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:23  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:23  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_kvriemli (restart=dm)
+14:42:26  INFO      siesta_opt  evaluate → -229.701678 eV
+14:42:26  INFO      siesta_opt  Evaluation #61: -229.701678 eV  *NEW BEST*  scf=4 t=2.69s [dm]
+14:42:26  DEBUG     siesta_opt  Checkpoint written (-229.701678 eV)
+14:42:26  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:26  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:26  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_z6ufvmen (restart=dm)
+14:42:28  INFO      siesta_opt  evaluate → -229.701650 eV
+14:42:28  INFO      siesta_opt  Evaluation #62: -229.701650 eV  scf=4 t=2.67s [dm]
+14:42:28  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:28  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:28  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_2pt_zgxx (restart=dm)
+14:42:31  INFO      siesta_opt  evaluate → -229.702491 eV
+14:42:31  INFO      siesta_opt  Evaluation #63: -229.702491 eV  *NEW BEST*  scf=4 t=2.69s [dm]
+14:42:31  DEBUG     siesta_opt  Checkpoint written (-229.702491 eV)
+14:42:31  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:31  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:31  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_4afx4i7l (restart=dm)
+14:42:34  INFO      siesta_opt  evaluate → -229.702913 eV
+14:42:34  INFO      siesta_opt  Evaluation #64: -229.702913 eV  *NEW BEST*  scf=4 t=3.13s [dm]
+14:42:34  DEBUG     siesta_opt  Checkpoint written (-229.702913 eV)
+14:42:34  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:34  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:34  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_96krhici (restart=dm)
+14:42:37  INFO      siesta_opt  evaluate → -229.704195 eV
+14:42:37  INFO      siesta_opt  Evaluation #65: -229.704195 eV  *NEW BEST*  scf=4 t=2.67s [dm]
+14:42:37  DEBUG     siesta_opt  Checkpoint written (-229.704195 eV)
+14:42:37  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:37  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:37  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_1hrzb5w0 (restart=dm)
+14:42:39  INFO      siesta_opt  evaluate → -229.703903 eV
+14:42:39  INFO      siesta_opt  Evaluation #66: -229.703903 eV  scf=4 t=2.56s [dm]
+14:42:39  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:39  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:39  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_c1malxkd (restart=dm)
+14:42:42  INFO      siesta_opt  evaluate → -229.703756 eV
+14:42:42  INFO      siesta_opt  Evaluation #67: -229.703756 eV  scf=5 t=2.66s [dm]
+14:42:42  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:42  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:42  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_nvc5yo8d (restart=dm)
+14:42:45  INFO      siesta_opt  evaluate → -229.704281 eV
+14:42:45  INFO      siesta_opt  Evaluation #68: -229.704281 eV  *NEW BEST*  scf=5 t=2.84s [dm]
+14:42:45  DEBUG     siesta_opt  Checkpoint written (-229.704281 eV)
+14:42:45  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:45  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:45  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_r2lcqls4 (restart=dm)
+14:42:47  INFO      siesta_opt  evaluate → -229.704397 eV
+14:42:47  INFO      siesta_opt  Evaluation #69: -229.704397 eV  *NEW BEST*  scf=4 t=2.52s [dm]
+14:42:47  DEBUG     siesta_opt  Checkpoint written (-229.704397 eV)
+14:42:47  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:47  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:47  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_5acfd8h6 (restart=dm)
+14:42:50  INFO      siesta_opt  evaluate → -229.704316 eV
+14:42:50  INFO      siesta_opt  Evaluation #70: -229.704316 eV  scf=4 t=2.53s [dm]
+14:42:50  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:50  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:50  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_0pqa417f (restart=dm)
+14:42:53  INFO      siesta_opt  evaluate → -229.704055 eV
+14:42:53  INFO      siesta_opt  Evaluation #71: -229.704055 eV  scf=4 t=3.02s [dm]
+14:42:53  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:53  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:53  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_hs_4ceh3 (restart=dm)
+14:42:55  INFO      siesta_opt  evaluate → -229.705987 eV
+14:42:55  INFO      siesta_opt  Evaluation #72: -229.705987 eV  *NEW BEST*  scf=4 t=2.53s [dm]
+14:42:55  DEBUG     siesta_opt  Checkpoint written (-229.705987 eV)
+14:42:55  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:55  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:55  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_7r7214r7 (restart=dm)
+14:42:58  INFO      siesta_opt  evaluate → -229.706018 eV
+14:42:58  INFO      siesta_opt  Evaluation #73: -229.706018 eV  *NEW BEST*  scf=4 t=2.53s [dm]
+14:42:58  DEBUG     siesta_opt  Checkpoint written (-229.706018 eV)
+14:42:58  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:42:58  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:42:58  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_9dj_316h (restart=dm)
+14:43:01  INFO      siesta_opt  evaluate → -229.705986 eV
+14:43:01  INFO      siesta_opt  Evaluation #74: -229.705986 eV  scf=4 t=2.53s [dm]
+14:43:01  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:01  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:01  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_jfg_f63t (restart=dm)
+14:43:03  INFO      siesta_opt  evaluate → -229.704946 eV
+14:43:03  INFO      siesta_opt  Evaluation #75: -229.704946 eV  scf=4 t=2.53s [dm]
+14:43:03  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:03  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:03  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_62e3zyj9 (restart=dm)
+14:43:05  INFO      siesta_opt  evaluate → -229.706036 eV
+14:43:05  INFO      siesta_opt  Evaluation #76: -229.706036 eV  *NEW BEST*  scf=3 t=2.39s [dm]
+14:43:05  DEBUG     siesta_opt  Checkpoint written (-229.706036 eV)
+14:43:05  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:05  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:05  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_exosjtp4 (restart=dm)
+14:43:08  INFO      siesta_opt  evaluate → -229.705050 eV
+14:43:08  INFO      siesta_opt  Evaluation #77: -229.705050 eV  scf=4 t=2.53s [dm]
+14:43:08  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:08  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:08  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_q3g_fetg (restart=dm)
+14:43:11  INFO      siesta_opt  evaluate → -229.706017 eV
+14:43:11  INFO      siesta_opt  Evaluation #78: -229.706017 eV  scf=4 t=2.99s [dm]
+14:43:11  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:11  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:11  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_a2pr3j42 (restart=dm)
+14:43:14  INFO      siesta_opt  evaluate → -229.706055 eV
+14:43:14  INFO      siesta_opt  Evaluation #79: -229.706055 eV  *NEW BEST*  scf=4 t=2.54s [dm]
+14:43:14  DEBUG     siesta_opt  Checkpoint written (-229.706055 eV)
+14:43:14  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:14  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:14  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_apf73yxw (restart=dm)
+14:43:16  INFO      siesta_opt  evaluate → -229.706146 eV
+14:43:16  INFO      siesta_opt  Evaluation #80: -229.706146 eV  *NEW BEST*  scf=4 t=2.52s [dm]
+14:43:16  DEBUG     siesta_opt  Checkpoint written (-229.706146 eV)
+14:43:16  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:16  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:16  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_t3i54g8e (restart=dm)
+14:43:19  INFO      siesta_opt  evaluate → -229.706140 eV
+14:43:19  INFO      siesta_opt  Evaluation #81: -229.706140 eV  scf=3 t=2.40s [dm]
+14:43:19  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:19  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:19  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_gzrul030 (restart=dm)
+14:43:21  INFO      siesta_opt  evaluate → -229.706227 eV
+14:43:21  INFO      siesta_opt  Evaluation #82: -229.706227 eV  *NEW BEST*  scf=4 t=2.59s [dm]
+14:43:21  DEBUG     siesta_opt  Checkpoint written (-229.706227 eV)
+14:43:21  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:21  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:21  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_azewd2gl (restart=dm)
+14:43:24  INFO      siesta_opt  evaluate → -229.706158 eV
+14:43:24  INFO      siesta_opt  Evaluation #83: -229.706158 eV  scf=4 t=2.54s [dm]
+14:43:24  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:24  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:24  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_m6tz0xuq (restart=dm)
+14:43:26  INFO      siesta_opt  evaluate → -229.705230 eV
+14:43:26  INFO      siesta_opt  Evaluation #84: -229.705230 eV  scf=4 t=2.53s [dm]
+14:43:26  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:26  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:26  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_tnf3lkwk (restart=dm)
+14:43:29  INFO      siesta_opt  evaluate → -229.706241 eV
+14:43:29  INFO      siesta_opt  Evaluation #85: -229.706241 eV  *NEW BEST*  scf=4 t=3.00s [dm]
+14:43:29  DEBUG     siesta_opt  Checkpoint written (-229.706241 eV)
+14:43:29  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:29  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:29  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_urewogit (restart=dm)
+14:43:32  INFO      siesta_opt  evaluate → -229.705191 eV
+14:43:32  INFO      siesta_opt  Evaluation #86: -229.705191 eV  scf=4 t=2.54s [dm]
+14:43:32  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:32  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:32  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_qb46ue4a (restart=dm)
+14:43:34  INFO      siesta_opt  evaluate → -229.706158 eV
+14:43:34  INFO      siesta_opt  Evaluation #87: -229.706158 eV  scf=4 t=2.52s [dm]
+14:43:34  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:34  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:34  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_160o0emh (restart=dm)
+14:43:37  INFO      siesta_opt  evaluate → -229.706147 eV
+14:43:37  INFO      siesta_opt  Evaluation #88: -229.706147 eV  scf=2 t=2.26s [dm]
+14:43:37  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:37  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:37  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_t4vh8f9y (restart=dm)
+14:43:39  INFO      siesta_opt  evaluate → -229.706133 eV
+14:43:39  INFO      siesta_opt  Evaluation #89: -229.706133 eV  scf=3 t=2.40s [dm]
+14:43:39  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:39  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:39  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_8g3qu5f_ (restart=dm)
+14:43:41  INFO      siesta_opt  evaluate → -229.706150 eV
+14:43:41  INFO      siesta_opt  Evaluation #90: -229.706150 eV  scf=3 t=2.39s [dm]
+14:43:41  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:41  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:41  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_yqo2ia30 (restart=dm)
+14:43:44  INFO      siesta_opt  evaluate → -229.706252 eV
+14:43:44  INFO      siesta_opt  Evaluation #91: -229.706252 eV  *NEW BEST*  scf=4 t=2.53s [dm]
+14:43:44  DEBUG     siesta_opt  Checkpoint written (-229.706252 eV)
+14:43:44  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:44  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:44  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_dbky5uih (restart=dm)
+14:43:46  INFO      siesta_opt  evaluate → -229.705201 eV
+14:43:46  INFO      siesta_opt  Evaluation #92: -229.705201 eV  scf=4 t=2.54s [dm]
+14:43:46  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:46  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:46  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_kuajku4_ (restart=dm)
+14:43:49  INFO      siesta_opt  evaluate → -229.706248 eV
+14:43:49  INFO      siesta_opt  Evaluation #93: -229.706248 eV  scf=4 t=3.00s [dm]
+14:43:49  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:49  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:49  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_dloapmgn (restart=dm)
+14:43:52  INFO      siesta_opt  evaluate → -229.705272 eV
+14:43:52  INFO      siesta_opt  Evaluation #94: -229.705272 eV  scf=4 t=2.53s [dm]
+14:43:52  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:52  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:52  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_elrrqity (restart=dm)
+14:43:55  INFO      siesta_opt  evaluate → -229.706261 eV
+14:43:55  INFO      siesta_opt  Evaluation #95: -229.706261 eV  *NEW BEST*  scf=4 t=2.54s [dm]
+14:43:55  DEBUG     siesta_opt  Checkpoint written (-229.706261 eV)
+14:43:55  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:55  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:55  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_efdlqf8e (restart=dm)
+14:43:57  INFO      siesta_opt  evaluate → -229.706098 eV
+14:43:57  INFO      siesta_opt  Evaluation #96: -229.706098 eV  scf=3 t=2.39s [dm]
+14:43:57  DEBUG     siesta_opt  Copied input.DM for warm restart
+14:43:57  DEBUG     siesta_opt  Copied input.XV for warm restart
+14:43:57  DEBUG     siesta_opt  Running Siesta in /tmp/siesta_opt_4hk1syp1 (restart=dm)
+14:43:59  INFO      siesta_opt  evaluate → -229.706084 eV
+14:43:59  INFO      siesta_opt  Evaluation #97: -229.706084 eV  scf=4 t=2.53s [dm]
+14:43:59  INFO      siesta_opt  BOBYQA finished: best=-229.706261  nfev=97  wall=286.3 s
+14:43:59  INFO      siesta_opt  === DZP done: enthalpy=-229.706261 eV, evals=97, success=True ===
+14:43:59  DEBUG     siesta_opt  Checkpoint written to siesta_opt/checkpoint.json
+Results saved to siesta_opt/results/results.json
+
+Optimization summary:
+  DZP: -229.706261 eV  (97 evals)  [OK]
+wall time 291.5 s

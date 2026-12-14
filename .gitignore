@@ -10,6 +10,10 @@ __pycache__/
 
 # Build outputs
 cpp/build/
+# pip install / uv build (scikit-build-core): wheels and sdists, and a library installed into the source tree
+/dist/
+/build/
+jax_siesta/_lib/
 docs/_build/
 docs/_doxygen/
 

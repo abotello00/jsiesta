@@ -37,7 +37,7 @@ def birch_murnaghan(v, e0, v0, b0, bp):
 
 def equation_of_state(basis):
     calc = js.Calculation.from_structure(
-        silicon(5.47), PSEUDOS, basis=basis, k_grid=(6, 6, 6), xc_functional="PBE",
+        silicon(5.47), PSEUDOS, basis=basis, k_grid=(6, 6, 6), xc_functional="PBE", mesh_cutoff_ry=150.0,
         use_symmetry=True, mesh_shape=(32, 32, 32),
     )
     lattice = np.linspace(5.25, 5.70, 7)

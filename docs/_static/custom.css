@@ -2,3 +2,29 @@
 .md-grid { max-width: 76rem; }
 .md-typeset table:not([class]) { font-size: 0.72rem; }
 .md-typeset pre > code { font-size: 0.70rem; }
+
+/* Features page (docs/_features.py): status badges and the feature tables. */
+.jsb {
+  display: inline-block;
+  padding: 0 0.5em;
+  border: 1px solid transparent;
+  border-radius: 0.7em;
+  font-size: 0.92em;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.jsb-validated       { color: #1b5e20; background: #e8f5e9; border-color: #81c784; }
+.jsb-self-consistent { color: #0d47a1; background: #e3f2fd; border-color: #64b5f6; }
+.jsb-experimental    { color: #7a4100; background: #fff3e0; border-color: #ffb74d; }
+.jsb-planned         { color: #4a148c; background: #f3e5f5; border-color: #ba68c8; }
+.jsb-not-planned     { color: #424242; background: #f5f5f5; border-color: #bdbdbd; }
+[data-md-color-scheme="slate"] .jsb-validated       { color: #a5d6a7; background: rgba(76, 175, 80, 0.16); border-color: rgba(129, 199, 132, 0.55); }
+[data-md-color-scheme="slate"] .jsb-self-consistent { color: #90caf9; background: rgba(33, 150, 243, 0.16); border-color: rgba(100, 181, 246, 0.55); }
+[data-md-color-scheme="slate"] .jsb-experimental    { color: #ffcc80; background: rgba(255, 152, 0, 0.16); border-color: rgba(255, 183, 77, 0.55); }
+[data-md-color-scheme="slate"] .jsb-planned         { color: #e1bee7; background: rgba(156, 39, 176, 0.18); border-color: rgba(186, 104, 200, 0.55); }
+[data-md-color-scheme="slate"] .jsb-not-planned     { color: #e0e0e0; background: rgba(158, 158, 158, 0.16); border-color: rgba(189, 189, 189, 0.5); }
+/* Long test names and keywords wrap inside their cell instead of widening the table. */
+.md-typeset table.jsiesta-features td { overflow-wrap: anywhere; }
+.md-typeset table.jsiesta-features td ul { margin-top: 0.3em; margin-bottom: 0.3em; }
+.md-typeset table.jsiesta-glance td:not(:first-child) { text-align: center; }

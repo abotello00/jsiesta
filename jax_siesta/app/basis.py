@@ -29,7 +29,13 @@ from pathlib import Path
 from typing import Any
 
 from jax_siesta.core.types import RY_TO_HARTREE, SpeciesData
-from jax_siesta.species.pao_generator import ShellBasisSpec, SpeciesBasisSpec, generate_species_from_psml
+from jax_siesta.species.pao_generator import (
+    SOFT_DEFAULT_RI,
+    SOFT_DEFAULT_V0_HA,
+    ShellBasisSpec,
+    SpeciesBasisSpec,
+    generate_species_from_psml,
+)
 from jax_siesta.species.psml import PSMLBasisLoader
 
 _L_LETTER = "spdfg"
@@ -96,7 +102,9 @@ def find_pseudopotential(label: str, search_dirs: list[Path] | tuple[Path, ...])
         cand = d / f"{label}.psml"
         if cand.is_file():
             return cand
-    legacy = [str(d / f"{label}{ext}") for d in dirs for ext in (".psf", ".vps") if (d / f"{label}{ext}").is_file()]
+    legacy = [
+        str(d / f"{label}{ext}") for d in dirs for ext in (".psf", ".vps") if (d / f"{label}{ext}").is_file()
+    ]
     hint = (
         f" Found {', '.join(legacy)}: jsiesta reads PSML files only (PseudoDojo distributes them; SIESTA's psml "
         "tools convert other formats)."
@@ -111,7 +119,7 @@ def find_pseudopotential(label: str, search_dirs: list[Path] | tuple[Path, ...])
 def parse_pao_basis_block(
     rows: list[list[str]],
     xc: str = "PBE",
-    energy_shift_ha: float = 0.02 * RY_TO_HARTREE,
+    energy_shift_ha: float = 0.01 * RY_TO_HARTREE,
     split_norm: float = 0.15,
 ) -> dict[str, SpeciesBasisSpec]:
     """Translate the rows of ``%block PAO.Basis`` into basis specifications.
@@ -124,7 +132,9 @@ def parse_pao_basis_block(
         soft-confinement potential of Junquera et al.
 
     Algorithm:
-        Sequential read of the token rows. A negative ``ri`` is SIESTA's fraction of the first cut-off radius.
+        Sequential read of the token rows. A negative ``ri`` is SIESTA's fraction of the first cut-off radius
+        (resolved by the generator). A shell without ``E`` gets the soft confinement SIESTA 5 gives it by default
+        (40 Ry, 0.9 of the cut-off radius); ``E 0 0`` gives a hard wall.
 
     Parameters:
         rows: Token rows of the block (from ``tokenize_fdf`` / ``parse_fdf``).
@@ -157,13 +167,18 @@ def parse_pao_basis_block(
         shells: list[ShellBasisSpec] = []
         for _ in range(n_shells):
             if i >= len(rows):
-                raise ValueError(f"PAO.Basis: species {label} declares {n_shells} shells but the block ends early.")
+                raise ValueError(
+                    f"PAO.Basis: species {label} declares {n_shells} shells but the block ends early."
+                )
             sh = rows[i]
             i += 1
             if not sh[0].lower().startswith("n="):
-                raise ValueError(f"PAO.Basis, species {label}: write every shell as 'n=<n> <l> <n_zeta>' (got {' '.join(sh)!r}).")
+                raise ValueError(
+                    f"PAO.Basis, species {label}: write every shell as 'n=<n> <l> <n_zeta>' (got {' '.join(sh)!r})."
+                )
             n_q, l_q, n_zeta = int(sh[0][2:]), int(sh[1]), int(sh[2])
-            n_pol, v0_ry, ri, shell_split = 0, 0.0, 0.0, None
+            # a shell without the E option gets SIESTA 5's default soft confinement (PAO.SoftDefault)
+            n_pol, v0_ry, ri, shell_split = 0, 2.0 * SOFT_DEFAULT_V0_HA, SOFT_DEFAULT_RI, None
             j = 3
             while j < len(sh):
                 opt = sh[j].upper()
@@ -178,14 +193,20 @@ def parse_pao_basis_block(
                     shell_split = float(sh[j + 1])
                     j += 2
                 else:
-                    raise ValueError(f"PAO.Basis, species {label}: option {sh[j]!r} is not supported (use P, E, S).")
+                    raise ValueError(
+                        f"PAO.Basis, species {label}: option {sh[j]!r} is not supported (use P, E, S)."
+                    )
             rcs = tuple(float(x) for x in rows[i][:n_zeta])
             i += 1
             if len(rcs) != n_zeta:
-                raise ValueError(f"PAO.Basis, species {label}, n={n_q} l={l_q}: expected {n_zeta} cut-off radii.")
+                raise ValueError(
+                    f"PAO.Basis, species {label}, n={n_q} l={l_q}: expected {n_zeta} cut-off radii."
+                )
             if i < len(rows) and not rows[i][0].lower().startswith("n=") and _all_floats(rows[i]):
                 if any(abs(float(x) - 1.0) > 1e-12 for x in rows[i]):
-                    raise ValueError(f"PAO.Basis, species {label}: scale factors other than 1 are not supported.")
+                    raise ValueError(
+                        f"PAO.Basis, species {label}: scale factors other than 1 are not supported."
+                    )
                 i += 1
             if all(rc == 0.0 for rc in rcs):
                 rc_list = None
@@ -195,25 +216,34 @@ def parse_pao_basis_block(
                 )
             else:
                 rc_list = rcs
-            if ri < 0.0:
-                if rc_list is None:
-                    raise ValueError(f"PAO.Basis, species {label}: a relative ri needs explicit cut-off radii.")
-                ri = -ri * rc_list[0]
             shells.append(
                 ShellBasisSpec(
-                    n=n_q, l=l_q, n_zeta=n_zeta, rc_list=rc_list, v0_ha=v0_ry * RY_TO_HARTREE, ri_bohr=ri,
+                    n=n_q,
+                    l=l_q,
+                    n_zeta=n_zeta,
+                    rc_list=rc_list,
+                    v0_ha=v0_ry * RY_TO_HARTREE,
+                    ri_bohr=ri,
                     split_norm=shell_split,
                 )
             )
             if n_pol > 0:
                 shells.append(
                     ShellBasisSpec(
-                        n=n_q, l=l_q + 1, n_zeta=n_pol, is_polarization=True, polarization_mode="perturbative",
+                        n=n_q,
+                        l=l_q + 1,
+                        n_zeta=n_pol,
+                        is_polarization=True,
+                        polarization_mode="perturbative",
                         parent_l=l_q,
                     )
                 )
         specs[label] = SpeciesBasisSpec(
-            symbol=label, shells=tuple(shells), ionic_charge=charge, xc=xc, energy_shift_ha=energy_shift_ha,
+            symbol=label,
+            shells=tuple(shells),
+            ionic_charge=charge,
+            xc=xc,
+            energy_shift_ha=energy_shift_ha,
             split_norm=split_norm,
         )
     return specs
@@ -233,7 +263,7 @@ def build_species(
     psml_path: str | Path,
     basis: str | SpeciesBasisSpec = "DZP",
     xc: str = "PBE",
-    energy_shift_ha: float = 0.02 * RY_TO_HARTREE,
+    energy_shift_ha: float = 0.01 * RY_TO_HARTREE,
     split_norm: float = 0.15,
     ion_path: str | Path | None = None,
 ) -> tuple[SpeciesData, dict[str, Any]]:
@@ -254,7 +284,7 @@ def build_species(
         psml_path: PSML pseudopotential file.
         basis: Basis size (``"SZ"``, ``"DZP"``, ``"TZ2P"``...) or an explicit ``SpeciesBasisSpec``.
         xc: Functional of the atomic calculation (see ``atomic_xc_name``).
-        energy_shift_ha: ``PAO.EnergyShift`` in Hartree (SIESTA's default 0.02 Ry).
+        energy_shift_ha: ``PAO.EnergyShift`` in Hartree (0.01 Ry, the default of SIESTA 5).
         split_norm: ``PAO.SplitNorm``.
         ion_path: SIESTA ``<Label>.ion.xml`` file with the basis to use instead of generating one.
 
@@ -305,11 +335,19 @@ def describe_species(species: SpeciesData) -> list[str]:
         f"{len(species.pao_l)} radial functions, {n_orb} orbitals per atom"
         + (", core correction" if species.has_nlcc else "")
     ]
-    for n_q, l_q, zeta, rc in zip(species.pao_n, species.pao_l, species.pao_zeta, species.pao_rcut, strict=True):
+    for n_q, l_q, zeta, rc in zip(
+        species.pao_n, species.pao_l, species.pao_zeta, species.pao_rcut, strict=True
+    ):
         lines.append(f"      n={n_q} {_L_LETTER[l_q]}  zeta {zeta}   rc = {rc:8.4f} Bohr")
     kb = ", ".join(f"{species.kb_l.count(l_q)} {_L_LETTER[l_q]}" for l_q in sorted(set(species.kb_l)))
     lines.append(f"      Kleinman-Bylander projectors: {kb}")
     return lines
 
 
-__all__ = ["atomic_xc_name", "build_species", "describe_species", "find_pseudopotential", "parse_pao_basis_block"]
+__all__ = [
+    "atomic_xc_name",
+    "build_species",
+    "describe_species",
+    "find_pseudopotential",
+    "parse_pao_basis_block",
+]

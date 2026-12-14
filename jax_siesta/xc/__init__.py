@@ -6,7 +6,7 @@ Theory:
     combined with differentiable JAX DFT-D3 (Becke-Johnson) and 3D-FFT rVV10.
 
 Algorithm:
-    Computes grid gradients :math:`\nabla\rho` with ``jax.numpy.fft`` and invokes
+    Computes grid gradients :math:`\nabla\rho` with a seven-point finite difference (rVV10 uses FFTs) and invokes
     the C++ ``xc_eval`` XLA FFI kernel pointwise, keeping grid arrays resident on device.
 
 Invariants:

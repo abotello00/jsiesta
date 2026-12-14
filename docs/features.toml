@@ -1,0 +1,1382 @@
+# Capabilities of jsiesta: the single source of the Features page of the documentation, of the summary on its
+# landing page and of the "What it does" table of README.md (docs/_features.py renders and validates all three).
+#
+# Status values (docs/_features.py, STATUSES):
+#   validated        a test compares it with an external code or with published values (reference, tolerance, tests)
+#   self-consistent  identities, finite differences and round trips only; hand comparisons may be named in
+#                    `reference` with "by hand"
+#   experimental     works in the cases tried, with known open limitations
+#   planned          on the roadmap (`phase`, `workaround`)
+#   not-planned      not implemented, no plan (`workaround`)
+#
+# The authority for status, reference, tolerance and test is MEMORY.md ("Validation status (external references)").
+# Tests are `tests/<file>.py` or `tests/<file>.py::<test_name>`; docs are Sphinx document names under docs/;
+# fdf labels are checked against jax_siesta/io/fdf.py and Python names against the sources of jax_siesta.
+# After an edit: `python docs/_features.py --readme` (or `make features`), then build the documentation.
+
+[[category]]
+id = "calculations"
+name = "Calculations and observables"
+short = "Calculations"
+intro = "Static single points: what a converged calculation gives."
+
+[[category]]
+id = "spin"
+name = "Spin and relativity"
+short = "Spin"
+
+[[category]]
+id = "xc"
+name = "Exchange-correlation functionals"
+short = "Functionals"
+
+[[category]]
+id = "basis"
+name = "Basis sets and pseudopotentials"
+short = "Basis sets"
+
+[[category]]
+id = "kpoints"
+name = "k-points and symmetry"
+short = "k-points and symmetry"
+
+[[category]]
+id = "scf"
+name = "Self-consistency"
+short = "SCF"
+
+[[category]]
+id = "files"
+name = "Files and interoperability"
+short = "Files"
+
+[[category]]
+id = "beyond"
+name = "Beyond DFT"
+short = "Beyond DFT"
+intro = "Down-folding to a lattice model with the constrained random phase approximation, and the coupling to a many-body solver."
+
+[[category]]
+id = "hardware"
+name = "Hardware and performance"
+short = "Hardware"
+
+[[phase]]
+id = 1
+name = "usability and metals"
+
+[[phase]]
+id = 2
+name = "accuracy and reach"
+
+[[phase]]
+id = 3
+name = "scaling"
+
+# ------------------------------------------------------------------------------------------ calculations
+
+[[feature]]
+id = "total-energy"
+name = "Total and free energy"
+category = "calculations"
+summary = "Kohn-Sham total energy, electronic free energy and its components for molecules, slabs and crystals."
+status = "validated"
+reference = "SIESTA 5.4.2 and siesta_spglib_full_impl"
+tolerance = "≤ 2 meV/cell (Si, 3 geometries); Phase 0 matrix ≤ 5 meV except triclinic Si 52 meV"
+tests = [
+  "tests/test_siesta_parity.py::test_siesta_total_and_free_energy_parity",
+  "tests/test_siesta_parity.py::test_siesta_bulk_and_symmetry_parity",
+  "tests/test_siesta_parity.py::test_phase0_matrix_parity_against_siesta",
+]
+python = ["Calculation.run", "Results.energy_ev", "Results.free_energy_ev", "Results.energies_ev"]
+spin = [1, 2, 4, 8]
+forces_stress = true
+gpu = true
+docs = ["getting_started/quickstart", "tutorials/01_first_calculation"]
+limitations = [
+  "Validated with SIESTA's own basis (``User.Basis``); with a generated basis Si is 4.0 to 6.4 meV per cell below SIESTA (D-080).",
+  "The remaining differences are dominated by SIESTA's tabulated neutral-atom pair term (D-025).",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "forces-stress"
+name = "Forces and stress"
+category = "calculations"
+summary = "Atomic forces and the stress tensor as derivatives of the discrete energy at fixed density and energy-density matrices."
+status = "validated"
+reference = "SIESTA 5.4.2 and siesta_spglib_full_impl"
+tolerance = "forces ≤ 1e-4 eV/Å (Co hcp), ≤ 3e-4 eV/Å in the Phase 0 matrix (H2O 0.06, triclinic Si 0.1: SIESTA's neutral-atom table); stress within 3e-3 eV/Å³ (Co hcp)"
+tests = [
+  "tests/test_siesta_parity.py::test_siesta_co_hcp_collinear_symmetry_parity",
+  "tests/test_siesta_parity.py::test_phase0_matrix_parity_against_siesta",
+  "tests/test_stress_components.py::test_stress_terms_match_fixed_dm_finite_differences",
+  "tests/test_stress_components.py::test_forces_match_fixed_dm_finite_differences",
+  "tests/test_phase1_scf_and_forces.py::test_h2o_scf_forces_and_stress_vs_finite_differences",
+  "tests/test_app_interface.py::test_run_without_forces_and_stress_and_adding_them_later",
+]
+fdf = ["JSiesta.ForcesAndStress"]
+python = ["Results.forces_ev_ang", "Results.stress_ev_ang3", "Results.pressure_gpa", "Results.with_forces_and_stress"]
+docs = ["tutorials/03_lattice_constant", "tutorials/05_molecular_geometry", "_generated/theory_variational_forces_stress"]
+limitations = [
+  "σ_zz of Co hcp differs from SIESTA by 2.8 %: the neutral-atom pair term (D-025).",
+  "With non-collinear spin and a GGA the stress is not the strain derivative of the energy (3e-4 eV/Å³ for an H3 triangle, D-058).",
+  "Forces include the egg-box ripple of the mesh; grid-cell sampling is not implemented.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "neutral-atom-pair"
+name = "Exact neutral-atom pair energy"
+category = "calculations"
+summary = "The neutral-atom pair term is integrated exactly instead of being interpolated from a table."
+status = "validated"
+reference = "SIESTA's formula, evaluated exactly"
+tolerance = "0.05–0.07 % (PseudoDojo H2O, Si); SIESTA's printed value is 0.3–2 % off; Co −0.075 % (definitional)"
+tests = ["tests/test_na_pair_exact.py"]
+docs = ["user_guide/siesta_differences", "_generated/theory_naos_and_psml"]
+since = "0.1.0"
+
+[[feature]]
+id = "mesh-selection"
+name = "Real-space mesh from MeshCutoff"
+category = "calculations"
+summary = "The mesh is the smallest one that reaches the requested cutoff, chosen with SIESTA's criterion."
+status = "validated"
+reference = "SIESTA 5.4.2"
+tolerance = "same mesh as SIESTA for 15 cells"
+tests = [
+  "tests/test_siesta_parity.py::test_siesta_mesh_selection_matches_siesta",
+  "tests/test_phase1_grid_xc.py::test_siesta_mesh_criterion_values_and_invariants",
+]
+fdf = ["MeshCutoff", "Mesh.SubDivisions", "Mesh.Sizes"]
+python = ["mesh_cutoff_ry", "mesh_criterion"]
+docs = ["tutorials/02_convergence", "user_guide/performance"]
+since = "0.1.0"
+
+[[feature]]
+id = "bands"
+name = "Eigenvalues and band structures"
+category = "calculations"
+summary = "Eigenvalues at the SCF k-points or at any k-point, band structures along lines, band gaps, and the HOMO, LUMO and gap (direct or indirect) on the SCF k-points in every report."
+status = "self-consistent"
+tolerance = "eigenvalues equal a dense SciPy solution to 1e-8 eV; electron count"
+tests = [
+  "tests/test_app_interface.py::test_band_energies_match_dense_solution_and_electron_count",
+  "tests/test_dos.py::test_si_frontier_levels_and_report_line",
+]
+fdf = ["%block BandLines", "BandLinesScale"]
+python = ["Results.band_structure", "Results.eigenvalues_ev", "BandStructure.band_gap_ev", "Results.frontier_levels"]
+spin = [1, 2, 4, 8]
+forces_stress = "n/a"
+gpu = true
+glance = true
+docs = ["tutorials/04_bands_and_dos", "user_guide/running"]
+limitations = [
+  "``BandPoints`` is not supported.",
+  "The frontier levels are searched on the SCF k-points only; a band extremum between them is missed.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "spin-moments"
+name = "Spin moments"
+category = "calculations"
+summary = "Total spin moment and Mulliken spin moment of each atom, as vectors for non-collinear spin."
+status = "validated"
+reference = "SIESTA 5.4.2 and the pr_mgga branch of SIESTA (total moment)"
+tolerance = "total moment ≤ 1e-3 μB (Co hcp), 5e-3 μB (nspin 4), 1e-4 μB (nspin 8)"
+tests = [
+  "tests/test_siesta_parity.py::test_siesta_co_hcp_collinear_symmetry_parity",
+  "tests/test_mgga_soc.py::test_pr_mgga_si_bulk_noncol_and_soc_parity",
+]
+python = ["Results.spin_moment", "Results.atomic_spin_moments"]
+docs = ["tutorials/06_magnetism"]
+limitations = [
+  "The atomic (Mulliken) moments are not compared with SIESTA.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "net-charge"
+name = "Charged cells"
+category = "calculations"
+summary = "Electrons added or removed with ``NetCharge``."
+status = "experimental"
+tests = ["tests/test_app_interface.py::test_fdf_front_end_keywords_units_includes_and_unused_labels"]
+fdf = ["NetCharge"]
+python = ["net_charge"]
+docs = ["user_guide/fdf_reference"]
+limitations = [
+  "Only the reading of the keyword is tested; no charged system is compared with SIESTA.",
+  "No correction for the interaction of a charged cell with its images (planned, phase 2).",
+]
+since = "0.1.0"
+
+# ------------------------------------------------------------------------------------------ spin
+
+[[feature]]
+id = "spin-collinear"
+name = "Collinear spin"
+category = "spin"
+summary = "Spin-polarised calculations with starting moments per atom (``nspin`` 2)."
+status = "validated"
+reference = "SIESTA 5.4.2 and siesta_spglib_full_impl"
+tolerance = "Co hcp (NLCC, semicore): components ≤ 2e-2 eV, forces ≤ 1e-4 eV/Å, stress within 3e-3 eV/Å³; Co AFM in the Phase 0 matrix"
+tests = [
+  "tests/test_siesta_parity.py::test_siesta_co_hcp_collinear_symmetry_parity",
+  "tests/test_siesta_parity.py::test_phase0_matrix_parity_against_siesta",
+]
+fdf = ["Spin polarized", "%block DM.InitSpin"]
+python = ["nspin=2"]
+docs = ["tutorials/06_magnetism"]
+since = "0.1.0"
+
+[[feature]]
+id = "spin-noncollinear"
+name = "Non-collinear spin"
+category = "spin"
+summary = "Spinor calculations with the moments free to point in any direction (``nspin`` 4)."
+status = "validated"
+reference = "SIESTA, pr_mgga branch"
+tolerance = "Si2 dimer, r2SCAN01: E_xc ≤ 1e-2 eV, moment ≤ 5e-3 μB, forces ≤ 5e-2 eV/Å, stress ≤ 5e-4 eV/Å³"
+tests = [
+  "tests/test_mgga_soc.py::test_pr_mgga_si_bulk_noncol_and_soc_parity",
+  "tests/test_phase1_grid_xc.py::test_noncollinear_xc_derivative_with_frozen_spin_axis",
+]
+fdf = ["Spin non-collinear", "%block DM.InitSpin"]
+python = ["nspin=4"]
+docs = ["tutorials/06_magnetism"]
+limitations = [
+  "Compared with SIESTA only for a meta-GGA case; LDA and GGA non-collinear runs are checked by identities.",
+  "The GGA derivative uses a frozen spin axis: PBE within 7e-5 (relative) on a spin spiral (D-026); the non-collinear GGA stress is not the strain derivative of the energy (D-058).",
+  "The mixers are not covariant under a rotation of the spin axes after the second iteration (D-058).",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "spin-orbit"
+name = "Spin-orbit coupling"
+category = "spin"
+summary = "Spin-orbit coupling from the j-dependent projectors of fully relativistic PSML files (``nspin`` 8)."
+status = "validated"
+reference = "SIESTA, pr_mgga branch"
+tolerance = "Fe atom, r2SCAN01: E_xc and Fermi level ≤ 1e-2 eV, moment ≤ 1e-4 μB, stress ≤ 5e-4 eV/Å³"
+tests = [
+  "tests/test_mgga_soc.py::test_pr_mgga_si_bulk_noncol_and_soc_parity",
+  "tests/test_phase3_profiling.py::test_nspin8_kb_forces_and_stress_against_finite_differences",
+  "tests/test_phase2_step3_and_4_symmetry.py::test_nspin8_offdiagonal_su2_hamiltonian_and_dm_mixing",
+]
+fdf = ["Spin spin-orbit"]
+python = ["nspin=8"]
+docs = ["tutorials/06_magnetism", "user_guide/pseudos_and_basis"]
+limitations = [
+  "Needs fully relativistic PSML files.",
+  "Compared with SIESTA only for one meta-GGA atom.",
+  "A Co atom with spin-orbit coupling and HSE06 stalls at 0.005 Ha electronic temperature (D-058).",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "fully-relativistic-psml"
+name = "Fully relativistic PSML without spin-orbit"
+category = "spin"
+summary = "A fully relativistic PSML file used with ``nspin`` 1, 2 or 4 reads the same projector set as SIESTA."
+status = "validated"
+reference = "SIESTA 5.4.2"
+tolerance = "same tolerances as the scalar-relativistic Phase 0 matrix (H2O, triclinic Si)"
+tests = ["tests/test_siesta_parity.py::test_fully_relativistic_psml_below_nspin8_matches_siesta"]
+docs = ["user_guide/pseudos_and_basis"]
+since = "0.1.0"
+
+# ------------------------------------------------------------------------------------------ xc
+
+[[feature]]
+id = "xc-lda-gga"
+name = "LDA and GGA"
+category = "xc"
+summary = "LDA (CA/PZ, PW92), GGA (PBE, PBEsol) and any Libxc exchange plus correlation pair, evaluated on the mesh."
+status = "validated"
+reference = "SIESTA 5.4.2"
+tolerance = "through the energy, force and stress parity tests (Si, Co hcp, Phase 0 matrix); device kernel = Libxc to 1e-14"
+tests = [
+  "tests/test_siesta_parity.py::test_siesta_bulk_and_symmetry_parity",
+  "tests/test_phase1_grid_xc.py::test_xc_ffi_functional_derivative_and_stress",
+  "tests/test_phase1_grid_xc.py::test_builtin_xc_kernel_matches_libxc",
+]
+fdf = ["XC.Functional", "XC.Authors"]
+python = ["xc_functional"]
+spin = [1, 2, 4, 8]
+forces_stress = true
+gpu = true
+glance = true
+docs = ["user_guide/fdf_reference"]
+limitations = [
+  "Libxc 5.1 to 7.x; the SIESTA parity tests have not been replayed with Libxc 7.x (D-055).",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "xc-meta-gga"
+name = "meta-GGA (r2SCAN, SCAN, TPSS)"
+category = "xc"
+summary = "meta-GGA functionals through Libxc, with the kinetic-energy density on the mesh."
+status = "validated"
+reference = "SIESTA, pr_mgga branch"
+tolerance = "Si, r2SCAN01: E_xc and kinetic energy ≤ 5e-3 eV, forces ≤ 1e-2 eV/Å, stress ≤ 1e-3 eV/Å³"
+tests = [
+  "tests/test_mgga_soc.py::test_pr_mgga_si_bulk_noncol_and_soc_parity",
+  "tests/test_mgga_soc.py::test_mgga_scf_forces_and_stress_vs_finite_differences",
+  "tests/test_mgga_soc.py::test_mgga_ibz_symmetry_vs_full_bz",
+]
+fdf = ["XC.Authors R2SCAN"]
+python = ["xc_functional=\"R2SCAN\""]
+spin = [1, 2, 4, 8]
+forces_stress = true
+gpu = "partly"
+glance = true
+docs = ["user_guide/fdf_reference", "user_guide/performance"]
+limitations = [
+  "Needs Libxc.",
+  "The Libxc meta-GGA evaluation runs on the host (threaded), also in the GPU build.",
+  "Compared with SIESTA for r2SCAN01 only (r2SCAN, TPSS by identities).",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "xc-hybrids"
+name = "Hybrid functionals (HSE06, PBE0, B3LYP)"
+category = "xc"
+summary = "Exact exchange from Gaussian fits of the orbitals (the method of HONPAS), with eigenvalues, forces and stress."
+status = "validated"
+reference = "PySCF 2.15 (integrals, molecular exchange); HONPAS (Si HSE06)"
+tolerance = "four-centre integrals 1e-10, exchange matrix of water 1e-9; HONPAS Si: exchange energy 0.28 meV, forces 2e-4 eV/Å, bands 4 meV"
+tests = [
+  "tests/test_eri.py::test_eri_against_pyscf",
+  "tests/test_hfx.py::test_exchange_matrix_of_water_against_pyscf",
+  "tests/test_hfx_scf.py::test_hse06_silicon_against_honpas",
+  "tests/test_hfx_scf.py::test_hse06_forces_and_stress_against_finite_differences_of_the_total_energy",
+  "tests/test_hfx_scf.py::test_noncollinear_hybrid_stress_against_finite_differences_of_the_total_energy",
+]
+fdf = ["XC.Authors HSE06", "HFX.NumberOfGaussians", "HFX.ScreeningTolerance", "HFX.PatternScale"]
+python = ["xc_functional=\"HSE06\"", "hfx_n_gauss", "hfx_screen_tol", "hfx_pattern_scale"]
+spin = [1, 2, 4, 8]
+forces_stress = true
+gpu = "no (host kernel)"
+glance = true
+docs = ["_generated/theory_hybrid_functionals", "user_guide/siesta_differences"]
+limitations = [
+  "``nspin`` 4 and 8 and periodic PBE0 are checked by identities and finite differences only.",
+  "PBE0 and B3LYP in a crystal need a k-point mesh at least as fine as the range of the sparse pattern, and an insulator.",
+  "Truncation to the sparse pattern, exchange energy per cell: Si 0.14 meV (HSE06), 2.1 meV (PBE0); diamond 1.5 and 8.3 meV.",
+  "The band energies differ from HONPAS by 4 meV (not explained); HONPAS prints a stress without the exchange term, so the stress is checked by finite differences only.",
+  "Far more expensive than a GGA: 7 s per full build of the exchange matrix for Si SZ with 3 Gaussians on a laptop.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "dispersion-d3"
+name = "DFT-D3(BJ) dispersion"
+category = "xc"
+summary = "Grimme's D3 correction with Becke-Johnson damping, parameters chosen from the functional."
+status = "validated"
+reference = "simple-dftd3 1.7 and SIESTA 5.4.2"
+tolerance = "energy = simple-dftd3 to 1e-14 Ha; energy and stress against SIESTA ≤ 2e-6 eV"
+tests = [
+  "tests/test_dispersion.py::test_d3_equals_reference_library",
+  "tests/test_dispersion.py::test_d3_matches_siesta",
+  "tests/test_dispersion.py::test_d3_forces_and_stress_match_finite_differences",
+]
+fdf = ["DFTD3", "JSiesta.Dispersion D3"]
+python = ["dispersion=\"D3\""]
+spin = [1, 2, 4, 8]
+forces_stress = true
+gpu = "no (host library)"
+glance = true
+docs = ["user_guide/fdf_reference"]
+limitations = [
+  "Needs the optional ``dftd3`` package (``pip install .[dispersion]``).",
+  "SIESTA 5.4.2 has known D3 problems (``DFTD3.UseXCDefaults``, the sign of the stress; D-014).",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "dispersion-rvv10"
+name = "rVV10 non-local correlation"
+category = "xc"
+summary = "The rVV10 van der Waals functional evaluated with FFTs on the mesh (an extension: SIESTA does not have it)."
+status = "validated"
+reference = "Quantum ESPRESSO 7.5 (frozen in tests/fixtures/qe_rvv10)"
+tolerance = "non-local energy to 3.5e-11 Ry; analytic kernel; stress against finite differences"
+tests = [
+  "tests/test_dispersion.py::test_rvv10_matches_quantum_espresso",
+  "tests/test_dispersion.py::test_rvv10_kernel_zero_k_is_analytic",
+  "tests/test_dispersion.py::test_rvv10_stress_matches_finite_difference",
+  "tests/test_phase1_grid_xc.py::test_rvv10_potential_is_functional_derivative",
+]
+fdf = ["JSiesta.Dispersion RVV10"]
+python = ["dispersion=\"RVV10\""]
+spin = [1, 2, 4, 8]
+forces_stress = true
+gpu = "not measured"
+glance = true
+docs = ["user_guide/fdf_reference"]
+limitations = ["Other van der Waals density functionals are not implemented."]
+since = "0.1.0"
+
+# ------------------------------------------------------------------------------------------ basis
+
+[[feature]]
+id = "psml"
+name = "PSML pseudopotentials"
+category = "basis"
+summary = "Norm-conserving pseudopotentials in PSML format: scalar and fully relativistic, core corrections, semicore states."
+status = "validated"
+reference = "SIESTA 5.4.2"
+tolerance = "through the Phase 0 matrix and Co hcp parity tests"
+tests = [
+  "tests/test_siesta_parity.py::test_phase0_matrix_parity_against_siesta",
+  "tests/test_siesta_parity.py::test_siesta_co_hcp_collinear_symmetry_parity",
+  "tests/test_phase1_species_and_two_center.py::test_psml_loader_and_psf_rejection",
+]
+fdf = ["%block ChemicalSpeciesLabel"]
+docs = ["user_guide/pseudos_and_basis", "_generated/theory_naos_and_psml"]
+limitations = ["PSML only: ``.psf`` and ``.vps`` files are rejected."]
+since = "0.1.0"
+
+[[feature]]
+id = "basis-ion-import"
+name = "SIESTA basis from .ion.xml"
+category = "basis"
+summary = "Reads the orbitals SIESTA wrote, so both codes use identical basis functions."
+status = "validated"
+reference = "SIESTA 5.4.2"
+tolerance = "the configuration of the parity tests: Si total energy ≤ 2 meV/cell, Co hcp forces ≤ 1e-4 eV/Å"
+tests = [
+  "tests/test_siesta_parity.py::test_siesta_total_and_free_energy_parity",
+  "tests/test_siesta_parity.py::test_siesta_bulk_and_symmetry_parity",
+]
+fdf = ["User.Basis"]
+python = ["build_species(ion_path=...)"]
+spin = [1, 2, 4, 8]
+forces_stress = true
+gpu = true
+glance = true
+docs = ["user_guide/pseudos_and_basis"]
+since = "0.1.0"
+
+[[feature]]
+id = "basis-generator"
+name = "Generated basis (SZ to TZ2P)"
+category = "basis"
+summary = "Numerical atomic orbitals generated from the pseudopotential with SIESTA 5's recipe and defaults."
+status = "experimental"
+reference = "SIESTA 5.4.2 (Si only)"
+tolerance = "radii equal to SIESTA's; Si total energy 4.0–6.4 meV/cell below SIESTA for six bases (D-080)"
+tests = [
+  "tests/test_basis_enthalpy.py::test_si_default_sz_dz_dzp_validation_against_siesta",
+  "tests/test_app_interface.py::test_forces_of_generated_basis_run_are_derivatives_of_its_energy",
+  "tests/test_basis_enthalpy.py::test_pao_generator_explicit_rc_v0_ri_q_invariants",
+]
+fdf = ["PAO.BasisSize", "PAO.EnergyShift", "PAO.SplitNorm", "PAO.SplitNormH"]
+python = ["basis=\"DZP\"", "split_norm_h"]
+spin = [1, 2, 4, 8]
+forces_stress = true
+gpu = "SCF only"
+glance = true
+docs = ["user_guide/pseudos_and_basis", "tutorials/07_basis_sets"]
+limitations = [
+  "Only Si was compared with SIESTA; 5.2 meV of the energy difference is there with SIESTA's own tables too (not traced).",
+  "The automatic polarisation shell may differ from SIESTA's for elements with d or semicore valence states (not compared).",
+  "Hydrogen needs ``PAO.SplitNormH 0.5``.",
+  "Against ABINIT with the same PSML files, all Si bases including TZ2P give a lattice constant 0.008–0.040 Å too short and a bulk modulus 6–15 % too large (D-078, measured before D-080).",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "pao-basis-block"
+name = "Explicit shells (PAO.Basis)"
+category = "basis"
+summary = "Shells, zetas, radii, soft confinement, polarisation and ionic charge given per species, as in SIESTA."
+status = "validated"
+reference = "SIESTA 5.4.2"
+tolerance = "an exported DZP block (Si, C) gives in SIESTA the same cut-off radii and orbital overlaps of 1.00000"
+tests = [
+  "tests/test_basis_enthalpy.py::test_exported_polarised_basis_matches_siesta",
+  "tests/test_app_interface.py::test_pao_basis_block_reader_inverts_the_writer_and_sizes_expand",
+]
+fdf = ["%block PAO.Basis"]
+python = ["SpeciesBasisSpec", "format_pao_basis_block"]
+docs = ["user_guide/pseudos_and_basis", "tutorials/07_basis_sets"]
+limitations = [
+  "Not supported (an error is raised): shells without ``n=``, charge confinement ``Q``, filtering ``F``, scale factors other than 1.",
+  "With the same block, Si total energies are 4 to 6 meV per cell below SIESTA's (D-080).",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "basis-optimiser"
+name = "Basis-enthalpy optimiser"
+category = "basis"
+summary = "Minimises the basis enthalpy over radii and confinement with derivative-free methods (SciPy, BOBYQA) and writes a ``PAO.Basis`` block."
+status = "self-consistent"
+reference = "SIESTA 5.4.2, by hand (D-040, D-079, D-080)"
+tolerance = "Si DZ: line minima within 0.05 Bohr, enthalpy curvatures within 3 % (D-040); bases optimised in jsiesta keep their energy in SIESTA within 5.5–6.4 meV (D-080)"
+tests = [
+  "tests/test_basis_enthalpy.py::test_basis_enthalpy_optimization_explicit_params_and_pressure_shrinkage",
+  "tests/test_basis_enthalpy.py::test_basis_pressure_unit_matches_codata_and_siesta",
+  "tests/test_basis_grad.py::test_bobyqa_lowers_the_basis_enthalpy_of_silicon",
+]
+python = ["optimize_basis_enthalpy", "format_pao_basis_block"]
+spin = [1]
+forces_stress = "n/a"
+gpu = true
+glance = true
+docs = ["user_guide/pseudos_and_basis", "tutorials/12_basis_optimisation", "api/species"]
+limitations = [
+  "Used and tested with ``nspin`` 1.",
+  "``method=\"bobyqa\"`` needs the optional Py-BOBYQA package.",
+  "The objective has no stress or energy-difference term: optimised bases give a worse equation of state than the default DZP (D-078).",
+  "A new neighbour set costs a recompilation; large symmetric cells spend tens of seconds in the projection table.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "basis-gradient"
+name = "Analytic gradient of the basis enthalpy"
+category = "basis"
+summary = "Gradient of the enthalpy with respect to radii and confinement parameters through tangent orbitals, used by L-BFGS."
+status = "self-consistent"
+tolerance = "against finite differences of the SCF enthalpy: 1.6e-4 (Si DZ), 2e-5 (Si DZP), 3e-3 in the mapped coordinates (SiC, 16 parameters)"
+tests = [
+  "tests/test_basis_grad.py::test_basis_enthalpy_gradient_matches_finite_differences_of_the_scf",
+  "tests/test_basis_grad.py::test_two_species_objective_gradient_in_the_mapped_coordinates",
+  "tests/test_basis_grad.py::test_lbfgs_lowers_the_basis_enthalpy_of_silicon",
+]
+python = ["BasisEnthalpyGradientObjective", "MappedBasisSpace", "optimize_basis_enthalpy(method=\"lbfgs\")"]
+spin = [1]
+forces_stress = "n/a"
+gpu = "not measured"
+glance = true
+docs = ["tutorials/12_basis_optimisation", "tutorials/13_basis_optimisation_two_species"]
+limitations = [
+  "``nspin`` 1, LDA or GGA, no symmetry, no dispersion, no species charge.",
+  "One perturbative polarisation orbital per shell; soft confinement on every shell (D-074).",
+  "The numbers of D-073 to D-078 and of tutorials 12 and 13 were measured with the generator before D-080.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "basis-assessment"
+name = "Basis assessment (equation of state, bands)"
+category = "basis"
+summary = "Equation of state and band energies of a basis, and their comparison with a reference calculation."
+status = "self-consistent"
+reference = "ABINIT references for Si and SiC frozen in examples/basis_optimisation/reference (used by the examples, not by the tests)"
+tolerance = "fitted pressure equals the pressure from the stress tensor"
+tests = ["tests/test_basis_assessment.py"]
+python = ["equation_of_state", "fit_equation_of_state", "band_energies_on", "compare_bands"]
+docs = ["tutorials/12_basis_optimisation"]
+limitations = ["``band_energies_on`` is written for ``nspin`` 1."]
+since = "0.1.0"
+
+# ------------------------------------------------------------------------------------------ k-points and symmetry
+
+[[feature]]
+id = "kgrid"
+name = "Monkhorst-Pack k-point grids"
+category = "kpoints"
+summary = "Diagonal Monkhorst-Pack grids with a displacement."
+status = "validated"
+reference = "SIESTA 5.4.2"
+tolerance = "through the bulk parity tests (Si, Co hcp)"
+tests = [
+  "tests/test_siesta_parity.py::test_siesta_bulk_and_symmetry_parity",
+  "tests/test_siesta_parity.py::test_siesta_co_hcp_collinear_symmetry_parity",
+]
+fdf = ["%block kgrid.MonkhorstPack"]
+python = ["k_grid"]
+docs = ["tutorials/02_convergence", "user_guide/fdf_reference"]
+limitations = [
+  "Diagonal grids only; ``kgrid.Cutoff`` is not supported.",
+  "Without symmetry the k-points are not folded by time reversal (planned).",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "symmetry"
+name = "Space-group symmetry"
+category = "kpoints"
+summary = "spglib space group: irreducible k-points, symmetrised density and energy-density matrices, forces, stress and a commensurate mesh."
+status = "validated"
+reference = "siesta_spglib_full_impl"
+tolerance = "Si bulk and Co hcp parity; irreducible against full Brillouin zone 2e-9 eV (Si 4x4x4)"
+tests = [
+  "tests/test_siesta_parity.py::test_siesta_bulk_and_symmetry_parity",
+  "tests/test_phase2_step3_and_4_symmetry.py::test_ibz_symmetrized_vs_full_bz_unsymmetrized_parity",
+  "tests/test_phase2_step2_projection.py::test_symmetry_closed_pattern_wigner_d_and_projection_invariants",
+  "tests/test_phase2_step1_spacegroup.py::test_ibz_kmesh_and_commensurate_grid_permutations",
+]
+fdf = ["JSiesta.UseSymmetry", "kgrid.UseSymmetry"]
+python = ["use_symmetry"]
+spin = [1, 2, 4, 8]
+forces_stress = true
+gpu = true
+glance = true
+docs = ["user_guide/performance", "_generated/theory_symmetry_and_scf"]
+limitations = [
+  "Off by default, so that a run uses the same k-points and mesh as SIESTA.",
+  "Shifted grids on primitive fcc or hexagonal cells break the lattice symmetry.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "magnetic-symmetry"
+name = "Magnetic symmetry"
+category = "kpoints"
+summary = "Magnetic groups for collinear, non-collinear and spin-orbit calculations, with time reversal and SU(2) spinor rotations."
+status = "validated"
+reference = "siesta_spglib_full_impl (Co hcp, collinear)"
+tolerance = "Co hcp collinear parity; non-collinear and spin-orbit against the full Brillouin zone"
+tests = [
+  "tests/test_siesta_parity.py::test_siesta_co_hcp_collinear_symmetry_parity",
+  "tests/test_phase2_step1_spacegroup.py::test_spacegroup_atom_maps_and_magnetic_covariance",
+  "tests/test_mgga_soc.py::test_mgga_ibz_symmetry_vs_full_bz",
+]
+fdf = ["JSiesta.UseSymmetry"]
+python = ["use_symmetry", "mag_symprec"]
+docs = ["_generated/theory_symmetry_and_scf"]
+limitations = [
+  "Non-collinear and spin-orbit symmetry are compared with the full Brillouin zone, not with another code.",
+  "siesta_spglib_full_impl does not symmetrise the forces of symmetric structures (1e-3 eV/Å residual in Co hcp).",
+]
+since = "0.1.0"
+
+# ------------------------------------------------------------------------------------------ SCF
+
+[[feature]]
+id = "mixer-default"
+name = "Tikhonov-Pulay mixer with adaptive controller"
+category = "scf"
+summary = "Regularised Pulay mixing of the Hamiltonian or density matrix with a trust-region step controller; weight and history chosen from the system."
+status = "self-consistent"
+tolerance = "SVD contract, controller and annealing guard; same end point as the other mixers (Si, Co hcp)"
+tests = [
+  "tests/test_phase1_scf_and_forces.py::test_scalar_svd_contract_and_descriptors",
+  "tests/test_phase1_scf_and_forces.py::test_adaptive_controller_and_annealing_guard",
+  "tests/test_phase1_scf_and_forces.py::test_si_bulk_and_co_hcp_spin_modes_and_mixer_endpoint_agreement",
+]
+fdf = ["SCF.Mix", "SCF.Mixer.Weight", "SCF.Mixer.History", "SCF.DM.Tolerance", "SCF.H.Tolerance", "SCF.FreeE.Tolerance", "MaxSCFIterations"]
+python = ["mix_target", "mix_weight", "mix_history", "d_tol", "h_tol_ha", "e_tol_ha"]
+docs = ["_generated/theory_symmetry_and_scf", "user_guide/siesta_differences"]
+limitations = [
+  "No Kerker-type preconditioner (planned).",
+  "Not covariant under a rotation of the spin axes after the second iteration (D-058).",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "mixers-other"
+name = "Pulay, Broyden and ADIIS mixers"
+category = "scf"
+summary = "Plain Pulay (DIIS), Broyden and ADIIS as alternatives to the default."
+status = "self-consistent"
+tolerance = "model problems (secant condition, feasibility, descent) and the Co hcp end point and trajectory (D-022)"
+tests = [
+  "tests/test_mixers.py",
+  "tests/test_phase1_scf_and_forces.py::test_si_bulk_and_co_hcp_spin_modes_and_mixer_endpoint_agreement",
+]
+fdf = ["SCF.Mixer.Method"]
+python = ["mixer_variant=\"broyden\"", "mixer_variant=\"adiis\""]
+docs = ["user_guide/fdf_reference"]
+limitations = [
+  "No external reference exists for the mixers themselves.",
+  "ADIIS is slower than Tikhonov-Pulay on all benchmark systems and needs Hamiltonian mixing; the input file selects ``pulay`` or ``broyden`` only.",
+  "GR-Pulay is not implemented (by choice).",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "harris"
+name = "Harris energy"
+category = "scf"
+summary = "Harris-Foulkes energy at every iteration, printed next to the Kohn-Sham energy."
+status = "self-consistent"
+tolerance = "equals an independent recomputation; exact under density-matrix mixing, SIESTA's convention under Hamiltonian mixing (D-023)"
+tests = ["tests/test_harris.py"]
+docs = ["user_guide/running"]
+limitations = ["Not compared with SIESTA iteration by iteration (needs SIESTA's initial density matrix; not done by choice)."]
+since = "0.1.0"
+
+[[feature]]
+id = "occupations"
+name = "Fermi-Dirac occupations"
+category = "scf"
+summary = "Fermi-Dirac occupations at an electronic temperature, with the electronic free energy."
+status = "validated"
+reference = "SIESTA 5.4.2"
+tolerance = "free energy ≤ 2 meV/cell (Si, 3 geometries)"
+tests = [
+  "tests/test_siesta_parity.py::test_siesta_total_and_free_energy_parity",
+  "tests/test_phase1_scf_and_forces.py::test_no_convergence_on_dm_built_at_annealed_temperature",
+]
+fdf = ["ElectronicTemperature", "OccupationFunction"]
+python = ["electronic_temp_ha", "electronic_temperature_k", "occupation_function"]
+docs = ["user_guide/fdf_reference", "user_guide/python_interface"]
+limitations = [
+  "The other occupation functions are the separate entries *Methfessel-Paxton and cold smearing* and *Fixed spin moment*.",
+]
+since = "0.1.0"
+
+# ------------------------------------------------------------------------------------------ files
+
+[[feature]]
+id = "fdf-input"
+name = "SIESTA .fdf input and the jsiesta command"
+category = "files"
+summary = "Runs a SIESTA input file with ``<Label>.psml`` files and prints a SIESTA-style report; unused labels are listed."
+status = "self-consistent"
+tolerance = "keywords, units, ``%include``, unused labels, exit codes"
+tests = [
+  "tests/test_app_interface.py::test_fdf_front_end_keywords_units_includes_and_unused_labels",
+  "tests/test_app_interface.py::test_jsiesta_command_runs_restarts_and_reports_errors",
+  "tests/test_app_interface.py::test_same_fdf_input_in_siesta_and_jsiesta",
+]
+fdf = ["SystemLabel", "LatticeConstant", "%block LatticeVectors", "%block AtomicCoordinatesAndAtomicSpecies", "AtomicCoordinatesFormat"]
+docs = ["user_guide/running", "user_guide/fdf_reference", "getting_started/quickstart"]
+limitations = [
+  "``test_same_fdf_input_in_siesta_and_jsiesta`` (same input in both codes) needs a SIESTA binary and has never run.",
+  "``MD.TypeOfRun`` with steps gives a warning and a single point.",
+  "The text output resembles SIESTA's but is not a drop-in replacement for its parsers.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "python-api"
+name = "Python interface"
+category = "files"
+summary = "``Calculation`` and ``Results`` in eV and Å, loops over structures and settings, access to every stage below them."
+status = "self-consistent"
+tolerance = "units, file round trips; force against a finite difference 1.1e-5 eV/Å"
+tests = [
+  "tests/test_app_interface.py::test_results_units_and_output_files_round_trip",
+  "tests/test_app_interface.py::test_forces_of_generated_basis_run_are_derivatives_of_its_energy",
+]
+python = ["Calculation.from_fdf", "Calculation.from_structure", "make_structure", "Calculation.with_config"]
+docs = ["user_guide/python_interface", "tutorials/08_under_the_hood"]
+since = "0.1.0"
+
+[[feature]]
+id = "restart-dm-xv"
+name = ".DM and .XV restart files"
+category = "files"
+summary = "Reads and writes SIESTA's density-matrix and geometry files, converting sparsity layout, spin components and units."
+status = "validated"
+reference = "files written by SIESTA"
+tolerance = "byte for byte"
+tests = [
+  "tests/test_siesta_files.py::test_siesta_written_dm_and_xv_are_reproduced_byte_for_byte",
+  "tests/test_siesta_files.py::test_dm_file_round_trip",
+  "tests/test_siesta_files.py::test_xv_round_trip_and_template",
+  "tests/test_siesta_files.py::test_spin_conventions_reproduce_siesta_diag3k",
+]
+fdf = ["DM.UseSaveDM", "MD.UseSaveXV", "UseSaveData", "File.DM.Init"]
+python = ["read_dm", "structure_from_xv", "write_restart_files"]
+docs = ["user_guide/restart_files"]
+limitations = [
+  "The exchange with a running SIESTA (``test_siesta_reads_jsiesta_files_and_jsiesta_reads_siesta_files``) has never run.",
+  "The ``nspin`` 4 and 8 conventions are checked only against a transcription of SIESTA's ``diag3k``.",
+  "Both codes must use the same basis and list the species in the same order.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "restart-nc"
+name = ".nc file and Hamiltonian restart"
+category = "files"
+summary = "Writes SIESTA's ``CDF.Save`` file (geometry, S, H, DM, EDM, forces, stress) and starts a run from its Hamiltonian."
+status = "self-consistent"
+tolerance = "round trip of the layout; warm starts"
+tests = [
+  "tests/test_siesta_files.py::test_nc_round_trip_and_layout",
+  "tests/test_siesta_files.py::test_warm_start_from_nc_file",
+]
+fdf = ["CDF.Save"]
+python = ["read_nc_restart", "initial_h"]
+docs = ["user_guide/restart_files"]
+limitations = [
+  "Needs the optional ``netCDF4`` package.",
+  "SIESTA cannot restart from a Hamiltonian: the file is for jsiesta and for tools such as sisl.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "output-files"
+name = "Output files (.FA, .EIG, .bands, .json)"
+category = "files"
+summary = "Forces, eigenvalues and bands in SIESTA's formats, and every result in a JSON file."
+status = "self-consistent"
+tolerance = "files read back equal the results"
+tests = ["tests/test_app_interface.py::test_results_units_and_output_files_round_trip"]
+python = ["write_outputs", "Results.to_dict"]
+docs = ["user_guide/running"]
+limitations = [
+  "The layouts follow the SIESTA sources but were not compared with files written by SIESTA.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "model-files"
+name = "TRIQS and Wannier90 model files"
+category = "files"
+summary = "The down-folded model as ``<label>_hr.dat`` (Wannier90 format) and ``<label>.downfold.h5`` in the layout of the TRIQS archive."
+status = "self-consistent"
+reference = "TRIQS 3.3.1, by hand on a cluster (D-071)"
+tolerance = "hopping integrals read by TRIQS equal the stored ones to 4e-11 eV (D-071)"
+tests = [
+  "tests/test_downfold_model.py::test_files_round_trip",
+  "tests/test_downfold_model.py::test_triqs_reads_the_files",
+]
+fdf = ["%block Downfold.Orbitals"]
+python = ["DownfoldedModel.write_hdf5", "read_downfolded_model"]
+docs = ["tutorials/10_effective_model"]
+limitations = [
+  "The HDF5 file needs ``h5py``.",
+  "``test_triqs_reads_the_files`` is skipped without TRIQS; the check of D-071 was run by hand.",
+]
+since = "0.1.0"
+
+# ------------------------------------------------------------------------------------------ beyond DFT
+
+[[feature]]
+id = "rpa-response"
+name = "RPA polarisation and dielectric matrix"
+category = "beyond"
+summary = "Plane-wave matrix elements of orbital pairs, the RPA polarisation and dielectric matrix at zero and imaginary frequency, per spin."
+status = "validated"
+reference = "ABINIT 10.9 (Si, frozen in tests/fixtures/abinit_rpa)"
+tolerance = "dielectric constant 21.29 (DZP) against 22.08; short-wavelength screening within 6 % with closure (38 % without); imaginary frequencies to 3 Ha within 5.3 % with closure"
+tests = [
+  "tests/test_downfold_polarisation.py::test_silicon_dielectric_matrix_against_abinit",
+  "tests/test_downfold_polarisation.py::test_polarisation_identities",
+  "tests/test_downfold_planewaves.py::test_matrix_elements_two_routes_and_symmetries",
+  "tests/test_downfold_spin_frequency.py::test_imaginary_frequency_identities",
+]
+fdf = ["Downfold.Cutoff", "Downfold.Frequency", "Downfold.Closure"]
+python = ["StaticResponse.polarisation", "inverse_dielectric_matrix", "screening_matrix"]
+spin = [1, 2]
+forces_stress = false
+gpu = "not measured"
+glance = true
+docs = ["_generated/theory_rpa_downfolding"]
+limitations = [
+  "The closure correction is parameter-free but tested on silicon only.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "downfold-target"
+name = "Target bands and hopping integrals"
+category = "beyond"
+summary = "Localised orbitals of an isolated or entangled group of bands (disentanglement, selection by symmetry) and the hopping integrals t(R)."
+status = "self-consistent"
+reference = "published SrVO3 values, by hand (D-065, D-067)"
+tolerance = "SrVO3 t2g hoppings −0.270, −0.023, −0.080 eV (published −0.259, −0.026, −0.086)"
+tests = ["tests/test_downfold_target.py", "tests/test_downfold_entangled.py"]
+fdf = ["Downfold.Bands", "Downfold.Window", "Downfold.OuterBands", "Downfold.FrozenWindow", "Downfold.MinProjection"]
+python = ["Disentanglement"]
+docs = ["tutorials/10_effective_model", "_generated/theory_rpa_downfolding"]
+limitations = [
+  "The weighted method does not converge with the mesh for the SrVO3 d-dp model (D-067).",
+  "The automatic basis polarises V 3d and Sr 4p instead of V 4s and Sr 5s: SrVO3 needs an explicit ``PAO.Basis``.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "crpa-interaction"
+name = "Constrained-RPA interaction"
+category = "beyond"
+summary = "Bare and screened (cRPA, RPA) interaction U, U', J between localised orbitals, with a truncated Coulomb interaction for layers and imaginary frequencies."
+status = "self-consistent"
+reference = "published cRPA values, by hand (SrVO3 D-066, graphene D-068)"
+tolerance = "SrVO3 t2g at 8x8x8: U 3.53, U' 2.53, J 0.47 eV (published 3.50, 2.43, 0.51); graphene pz cRPA U00 9.92 eV (published 9.3–9.7)"
+tests = [
+  "tests/test_downfold_interaction.py",
+  "tests/test_downfold_layer.py",
+  "tests/test_downfold_spin_frequency.py",
+  "tests/test_downfold_references.py",
+]
+fdf = ["Downfold.Correlated", "Downfold.Truncation", "Downfold.InteractionRange", "Downfold.DensityCutoff"]
+python = ["coulomb_integrals", "coulomb_kernel", "screening_matrix"]
+docs = ["tutorials/10_effective_model", "_generated/theory_rpa_downfolding"]
+limitations = [
+  "The comparisons with published values are hand runs on a cluster, not tests.",
+  "The q → 0 term is for cubic cells only (one direction, no wings).",
+  "A fully polarised H lattice does not converge in the SCF with PBE; no magnetic solid has been run (D-069).",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "downfold-driver"
+name = "Down-folding driver"
+category = "beyond"
+summary = "One call, or one input block, from a converged calculation to a lattice model with its interaction and the files for a model solver."
+status = "self-consistent"
+tolerance = "driver equals its building blocks; model bands reproduce the target bands"
+tests = [
+  "tests/test_downfold_model.py::test_driver_against_building_blocks_and_bands",
+  "tests/test_downfold_model.py::test_fdf_keys_and_command",
+  "tests/test_downfold_model.py::test_interaction_conventions",
+]
+fdf = ["%block Downfold.Orbitals", "Downfold.kgrid", "Downfold.Method", "Downfold.Interaction"]
+python = ["Results.downfold", "downfold_model"]
+spin = [1]
+forces_stress = false
+gpu = "not measured"
+glance = true
+docs = ["tutorials/10_effective_model", "user_guide/fdf_reference"]
+limitations = ["The driver refuses spin-polarised calculations."]
+since = "0.1.0"
+
+[[feature]]
+id = "dft-dmft"
+name = "Charge self-consistent DFT+DMFT"
+category = "beyond"
+summary = "Kohn-Sham step in jsiesta and DMFT step in TRIQS, coupled by files through a correction of the density matrix."
+status = "experimental"
+reference = "SrVO3 t2g with TRIQS/CTHYB on a cluster, by hand (D-072)"
+tolerance = "a cycle with a solver of known answer reproduces the ordinary calculation; SrVO3 Z 0.58, converged to solver noise"
+tests = ["tests/test_downfold_charge.py::test_cycle_with_a_known_answer"]
+python = ["Calculation.run(dm_correction=...)", "correlated_subspace", "read_occupation_change"]
+spin = [1]
+forces_stress = false
+gpu = "not measured"
+glance = true
+docs = ["tutorials/11_charge_self_consistent_dmft"]
+limitations = [
+  "Open: the total energy, the double counting, entangled bands (D-072).",
+  "``nspin`` 1 only; TRIQS runs outside jsiesta.",
+]
+since = "0.1.0"
+
+# ------------------------------------------------------------------------------------------ hardware
+
+[[feature]]
+id = "cpu-threads"
+name = "Threaded CPU kernels"
+category = "hardware"
+summary = "C++ kernels for integrals, grid plans and Libxc run on ``OMP_NUM_THREADS`` threads (at most 8 by default)."
+status = "self-consistent"
+tolerance = "kernels equal NumPy references; threaded builds bitwise identical to the serial ones (D-047)"
+tests = [
+  "tests/test_phase1_species_and_two_center.py::test_native_kb_kernel_matches_numpy_reference",
+  "tests/test_phase1_species_and_two_center.py::test_vectorised_neighbour_searches_match_scalar_reference",
+]
+docs = ["user_guide/performance"]
+limitations = ["No MPI: one node."]
+since = "0.1.0"
+
+[[feature]]
+id = "cuda"
+name = "CUDA kernels"
+category = "hardware"
+summary = "Orbital-grid operations and their adjoints, and LDA/GGA exchange-correlation, on an NVIDIA GPU; grid plans streamed from host memory when they do not fit."
+status = "self-consistent"
+reference = "the CPU path of jsiesta (24 of 24 tests on an A100)"
+tolerance = "device LDA/GGA exchange-correlation equals Libxc to 1e-14"
+tests = ["tests/test_phase3_cuda.py"]
+docs = ["user_guide/performance"]
+limitations = [
+  "Libxc meta-GGA, exact exchange, down-folding kernels and parts of the set-up run on the host.",
+  "Not compared with SIESTA on the GPU: the parity tests have not been replayed against a reference cache there.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "compilation"
+name = "Compilation reuse and cache"
+category = "hardware"
+summary = "Compiled once per set of array shapes; a new geometry with the same shapes compiles nothing; optional cache on disk."
+status = "self-consistent"
+tolerance = "no compilation for a second geometry with the same shapes"
+tests = [
+  "tests/test_compilation.py::test_new_geometry_with_same_shapes_compiles_nothing",
+  "tests/test_compilation.py::test_compilation_cache_is_opt_in",
+]
+python = ["enable_compilation_cache"]
+docs = ["user_guide/performance"]
+limitations = [
+  "Changing the mesh, the basis, the k-grid or the number of neighbours compiles again.",
+  "Set-up and compilation dominate small cells: Si 64 atoms PBE 17.3 s (9.7 s with a warm cache) on an A100.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "measured-sizes"
+name = "Measured sizes and timings"
+category = "hardware"
+summary = "Bulk Si with PBE from 8 to 512 atoms measured on one A100 against SIESTA on 18 and 192 CPU ranks."
+status = "experimental"
+reference = "SIESTA timings on shared nodes (A100 node, Snellius)"
+tolerance = "SCF iteration 2.4–7.7x faster than SIESTA on 18 ranks, 1.5–3.0x than on 192; forces and stress 0.31–6.5 s"
+tests = ["tests/test_phase3_profiling.py::test_phase3_profiler_evidence_contract_and_adaptive_benchmark"]
+docs = ["user_guide/performance"]
+limitations = [
+  "``int32`` offsets cap a grid plan at 2^31 orbital values (about 2800 Si atoms); the host plan must fit in host memory.",
+  "Forces and stress are 2–4x slower than SIESTA on 192 ranks; dense diagonalisation of the full spectrum.",
+  "The SIESTA timings come from shared nodes without ELPA; an exclusive-node measurement is open.",
+]
+since = "0.1.0"
+
+# ------------------------------------------------------------------------------------------ planned
+
+[[feature]]
+id = "ase-calculator"
+name = "ASE calculator and structure import/export"
+category = "files"
+summary = "The ``JSiesta`` ASE calculator (energy, free energy, forces, stress, spin moments) for ASE's relaxations, cell filters, equations of state, NEB and vibrations, and conversions between ``ase.Atoms`` and jsiesta structures and results (every ASE file format)."
+status = "self-consistent"
+tolerance = "stress vs ASE's numerical stress ≤ 1e-4 eV/Å³ (measured 1.7e-5, Si); forces vs ASE's numerical forces ≤ 5e-5 eV/Å (H2); BFGS bond length of H2 within 3e-3 Å of a scan; calculator = ``Calculation.run`` to 1e-8"
+tests = [
+  "tests/test_ase_interface.py::test_calculator_reproduces_calculation_run_in_ase_units_and_voigt_order",
+  "tests/test_ase_interface.py::test_stress_sign_and_definition_against_ase_numerical_stress",
+  "tests/test_ase_interface.py::test_forces_against_finite_differences_of_the_free_energy",
+  "tests/test_ase_interface.py::test_bfgs_relaxation_of_h2_reaches_the_minimum_of_a_scan",
+  "tests/test_ase_interface.py::test_atoms_structure_round_trip_labels_moments_and_cell_errors",
+]
+python = ["JSiesta", "structure_from_ase", "atoms_from_structure", "Calculation.from_ase", "Results.to_ase"]
+spin = [1, 2]
+forces_stress = true
+gpu = true
+docs = ["user_guide/ase", "tutorials/05_molecular_geometry"]
+limitations = [
+  "Needs ASE (``pip install jsiesta[ase]``); tested with ASE 3.30.0.",
+  "Energy, forces and stress are always computed together; ``kpts`` only as Monkhorst-Pack divisions (no dictionary or density form).",
+  "Non-periodic directions are a periodic box with vacuum (the stress is then withheld); per-atom initial charges are refused.",
+  "The density-matrix warm start between steps is not used with ``use_symmetry=True``; ``nspin`` 4 and 8 are passed through to jsiesta but not tested with the calculator.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "smearing"
+name = "Methfessel-Paxton and cold smearing"
+category = "scf"
+summary = "Gaussian, Methfessel-Paxton (any order) and cold (Marzari-Vanderbilt) occupations for metals, with the generalised entropy and the energy extrapolated to zero smearing; forces and stress are derivatives of the free energy."
+status = "validated"
+reference = "SIESTA 5.4.2 (same basis via ``User.Basis``)"
+tolerance = "Total and Fermi level ≤ 0.1 meV, FreeEng − Total ≤ 0.01 meV (sc H, MP and Cold); forces and stress against finite differences of F ≤ 3e-5 eV/Å, 5e-5 eV/Å³"
+tests = [
+  "tests/test_occupations.py::test_occupation_functions_against_siesta",
+  "tests/test_occupations.py::test_forces_and_stress_are_derivatives_of_the_free_energy",
+  "tests/test_occupations.py::test_entropy_makes_the_free_energy_variational",
+  "tests/test_occupations.py::test_methfessel_paxton_integrates_polynomials_exactly",
+  "tests/test_occupations.py::test_fermi_level_with_a_non_monotone_count_picks_the_root_nearest_the_gaussian_one",
+  "tests/test_occupations.py::test_extrapolated_energy_removes_the_leading_width_dependence",
+  "tests/test_occupations.py::test_density_matrix_with_negative_occupations_equals_numpy",
+]
+fdf = ["OccupationFunction", "OccupationMPOrder", "ElectronicTemperature"]
+python = ["occupation_function", "mp_order", "energy_extrapolated_ev"]
+docs = ["user_guide/python_interface", "user_guide/fdf_reference", "user_guide/siesta_differences"]
+spin = [1, 2, 4, 8]
+forces_stress = true
+limitations = [
+  "SIESTA's entropy of ``Cold`` has the opposite sign; jsiesta's ``FreeEng`` for cold smearing differs from SIESTA's by 2σS (the variational one is jsiesta's).",
+  "The energy extrapolated to zero width assumes a density of states smooth on the scale of the width; it is not a variational energy.",
+  "Down-folding (``Results.downfold``) needs Fermi-Dirac occupations.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "fixed-spin-moment"
+name = "Fixed spin moment"
+category = "spin"
+summary = "Collinear calculations at a fixed total moment N↑ − N↓: one Fermi level per channel, any occupation function, forces and stress, with dF/dm = (μ↑ − μ↓)/2."
+status = "validated"
+reference = "SIESTA 5.4.2 (same basis via ``User.Basis``)"
+tolerance = "Total, FreeEng, Fermi_up and Fermi_dn ≤ 0.1 meV (sc H, m = 0.6, MP); dF/dm against (μ↑ − μ↓)/2 ≤ 0.2 meV"
+tests = [
+  "tests/test_fixed_spin.py::test_fixed_spin_moment_against_siesta",
+  "tests/test_fixed_spin.py::test_two_fermi_levels_give_the_channel_counts",
+  "tests/test_fixed_spin.py::test_fixing_the_free_moment_reproduces_the_free_run",
+  "tests/test_fixed_spin.py::test_free_energy_is_smallest_at_the_free_moment_and_its_slope_is_half_the_level_splitting",
+  "tests/test_fixed_spin.py::test_forces_and_stress_at_fixed_moment_are_derivatives_of_the_free_energy",
+  "tests/test_fixed_spin.py::test_symmetry_and_chunked_k_loop_give_the_same_fixed_moment_run",
+]
+fdf = ["Spin.Fix", "FixSpin", "Spin.Total", "TotalSpin"]
+python = ["fixed_spin_moment", "fermi_levels_ev"]
+docs = ["user_guide/python_interface", "user_guide/fdf_reference"]
+spin = [2]
+forces_stress = true
+limitations = [
+  "Collinear spin (``nspin`` 2) only, as in SIESTA.",
+  "With symmetry, starting moments whose magnetic group has time-reversal operations (antiferromagnetic) are refused.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "populations"
+name = "Mulliken and Hirshfeld populations"
+category = "calculations"
+summary = "Mulliken populations, net charges and spin moments per orbital, shell and atom, bond overlap populations, and Hirshfeld charges."
+status = "self-consistent"
+tolerance = "orbital populations equal the occupied eigenvectors projected with S(k) to 1e-6; sum to N to 1e-6; moments equal the spin-moment code to 1e-10"
+tests = ["tests/test_populations.py"]
+fdf = ["WriteMullikenPop", "Charge.Mulliken", "Charge.Mulliken.Format", "WriteHirshfeldPop", "Charge.Hirshfeld"]
+python = ["Results.mulliken", "Results.overlap_populations", "Results.hirshfeld", "MullikenPopulations.to_dict"]
+spin = [1, 2, 4, 8]
+forces_stress = "n/a"
+gpu = true
+glance = true
+docs = ["user_guide/analysis"]
+limitations = [
+  "Not compared with SIESTA's numbers; the report layout is not SIESTA's.",
+  "``WriteMullikenPop 3`` (orbital overlap populations) is not produced; level 2 gives atom-pair overlap populations.",
+  "Hirshfeld uses the free-atom valence densities of the pseudopotential files (SIESTA builds them from the basis orbitals), so the charges differ from SIESTA's.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "dos-pdos"
+name = "Density of states and projected DOS"
+category = "calculations"
+summary = "Total and Mulliken-projected density of states on any Monkhorst-Pack grid from the converged Hamiltonian, with SIESTA's .DOS and .PDOS files."
+status = "self-consistent"
+tolerance = "PDOS summed over orbitals equals the DOS pointwise (1e-10); full integral = number of states (1e-6); PDOS to E_F = Mulliken populations (2e-3); moment projections = atomic moments (1e-3)"
+tests = ["tests/test_dos.py"]
+fdf = ["%block ProjectedDensityOfStates", "PDOS.kgrid.MonkhorstPack", "DOS.kgrid.MonkhorstPack"]
+python = ["Results.dos", "Results.pdos", "ProjectedDensityOfStates.select", "DensityOfStates.plot"]
+spin = [1, 2, 4, 8]
+forces_stress = "n/a"
+gpu = true
+glance = true
+docs = ["user_guide/analysis"]
+limitations = [
+  "The ``.DOS`` and ``.PDOS`` layouts were written from the SIESTA 5.4.2 sources and not compared with files written by SIESTA; ``.PDOS.xml`` is not written.",
+  "The polarisation flag ``P`` of the ``.PDOS`` orbitals is always ``false``.",
+  "Gaussian broadening only; ``PDOS.kgrid.Cutoff`` and k-points from a file are not supported.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "grid-outputs"
+name = "Density and potentials as cube files"
+category = "files"
+summary = "Valence and spin densities, δρ, the Hartree, neutral-atom, electrostatic and total local potentials on the mesh, as Gaussian cube or XSF files."
+status = "self-consistent"
+tolerance = "∫ρ = N and ∫δρ = 0 to 1e-3; ∫(ρ↑ − ρ↓) = moment to 1e-3; G²V_H = 4πδρ to 1e-8; cube and XSF read back by ASE"
+tests = ["tests/test_cube.py"]
+fdf = ["SaveRho", "SaveDeltaRho", "SaveElectrostaticPotential", "SaveNeutralAtomPotential", "SaveTotalPotential"]
+python = ["Results.density", "Results.grid_function", "GridFunction.write_cube", "GridFunction.write_xsf"]
+spin = [1, 2, 4, 8]
+forces_stress = "n/a"
+gpu = true
+docs = ["user_guide/analysis"]
+limitations = [
+  "Cube files instead of SIESTA's binary ``.RHO``, ``.DRHO``, ``.VH``, ``.VNA``, ``.VT``.",
+  "The total potential has no exact-exchange or meta-GGA kinetic-energy part (they are not local potentials).",
+  "``SaveRhoXC``, ``SaveIonicCharge``, ``SaveTotalCharge``, ``SaveBaderCharge`` are not produced.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "k-folding"
+name = "k/−k folding without symmetry and a chunked k-point loop"
+category = "kpoints"
+summary = "Time-reversal reduction of the k-points without the space group (automatic for ``nspin`` 1 and 2 without symmetry), and a k-point loop in chunks to bound memory (size from a memory budget, or ``JSIESTA_K_BATCH``)."
+status = "self-consistent"
+tests = [
+  "tests/test_scf_performance_paths.py::test_time_reversal_mesh_covers_the_full_mesh",
+  "tests/test_scf_performance_paths.py::test_folded_mesh_gives_the_full_mesh_results",
+  "tests/test_scf_performance_paths.py::test_folded_mesh_is_refused_for_noncollinear_spin",
+  "tests/test_scf_performance_paths.py::test_chunked_solve_equals_unchunked",
+  "tests/test_scf_performance_paths.py::test_k_batch_size_budget_and_environment",
+]
+python = ["build_monkhorst_pack_mesh", "choose_k_batch_size"]
+docs = ["user_guide/performance"]
+spin = [1, 2, 4, 8]
+forces_stress = true
+limitations = [
+  "No folding for ``nspin`` 4 and 8 (time reversal flips the spin); the chunked loop works for every spin mode.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "pip-build"
+name = "pip install that builds the compiled library"
+category = "hardware"
+summary = "``pip install`` from a checkout or an sdist builds the C++ library with CMake (scikit-build-core) and installs it inside the package, with Libxc found through ``LIBXC_ROOT``, CMake or pkg-config (required unless ``JSIESTA_USE_LIBXC=OFF``); the CUDA kernels with ``JSIESTA_ENABLE_CUDA=ON``."
+status = "experimental"
+tests = ["tests/test_packaging.py"]
+python = ["find_ffi_library", "ffi_library_candidates"]
+docs = ["getting_started/installation"]
+limitations = [
+  "No PyPI or conda package, no prebuilt wheels, no container: every installation compiles the library.",
+  "A built wheel records the Libxc directory of the build machine in its run path: it is machine-specific.",
+  "Verified on Linux x86-64 with Python 3.11 (wheel, sdist and editable installs); the CUDA build through pip, macOS and other Python versions have not been tried. The CI job that installs with Ubuntu's Libxc 5.2.3 has not run yet.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "provenance"
+name = "Provenance of every run"
+category = "files"
+summary = "Every report starts with a provenance block (version and git commit, library versions, the compiled library with Libxc and CUDA, devices, threads, environment, SHA-256 of the input and pseudopotential files); the full record is in ``<label>.json`` and ``Results.provenance``, and ``jsiesta --info`` prints the installation."
+status = "self-consistent"
+tests = ["tests/test_provenance.py"]
+python = ["collect_provenance", "Results.provenance"]
+docs = ["user_guide/running"]
+limitations = [
+  "Thread counts of the C++ kernels and of XLA are the expected values of their rules, not read from the libraries.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "slab-corrections"
+name = "Slab dipole and charged-cell corrections"
+category = "calculations"
+summary = "Dipole correction for asymmetric slabs and a correction for charged cells."
+status = "planned"
+phase = 2
+workaround = "Symmetric slabs, and a vacuum converged for the quantity of interest."
+
+[[feature]]
+id = "grid-cell-sampling"
+name = "Grid-cell sampling"
+category = "calculations"
+summary = "Averaging over displacements of the mesh to remove the egg-box effect, as SIESTA's ``GridCellSampling``."
+status = "planned"
+phase = 2
+workaround = "Raise ``MeshCutoff`` until the forces of interest are converged (tutorial 2)."
+docs = ["tutorials/02_convergence"]
+
+[[feature]]
+id = "validation-ci"
+name = "Validation set in CI with frozen references"
+category = "calculations"
+summary = "The cross-code tests in continuous integration from frozen references, and more elements in the validation set."
+status = "planned"
+phase = 2
+workaround = "``make test-refs`` with local SIESTA builds; ``make refs-cache`` stores their runs for replay."
+docs = ["development/index"]
+
+[[feature]]
+id = "kerker"
+name = "Kerker-type preconditioner"
+category = "scf"
+summary = "A preconditioner of the mixing against charge sloshing in large cells and metals."
+status = "planned"
+phase = 2
+workaround = "The adaptive controller; a smaller ``SCF.Mixer.Weight`` by hand."
+
+[[feature]]
+id = "iterative-eigensolver"
+name = "Partial-spectrum eigensolver"
+category = "hardware"
+summary = "An iterative or partial-spectrum eigensolver for more than about 10 000 orbitals."
+status = "planned"
+phase = 3
+workaround = "Dense diagonalisation of the full spectrum."
+
+[[feature]]
+id = "lri-exchange"
+name = "Local resolution-of-identity exact exchange"
+category = "xc"
+summary = "Exact exchange through a local resolution of the identity, for larger hybrid calculations."
+status = "planned"
+phase = 3
+workaround = "The four-centre Gaussian route (``HFX.*`` keywords)."
+
+[[feature]]
+id = "pao-charge-scale"
+name = "Charge confinement and scale factors in PAO.Basis"
+category = "basis"
+summary = "The ``Q`` charge confinement and scale factors other than 1 in ``%block PAO.Basis``."
+status = "planned"
+phase = 3
+workaround = "Soft confinement (``E``) and explicit radii."
+
+# ------------------------------------------------------------------------------------------ not planned
+
+[[feature]]
+id = "relaxation-md"
+name = "Geometry relaxation, molecular dynamics, phonons"
+category = "calculations"
+summary = "No native optimiser, dynamics or phonon driver: single points only."
+status = "not-planned"
+workaround = "An external optimiser on the forces and stress from Python (tutorial 5, which also computes vibrations by finite displacements); an ASE calculator is planned."
+docs = ["tutorials/05_molecular_geometry"]
+
+[[feature]]
+id = "other-pseudo-formats"
+name = "Pseudopotentials other than PSML"
+category = "basis"
+summary = "``.psf`` and ``.vps`` files are not read."
+status = "not-planned"
+workaround = "PSML files, for example from PseudoDojo."
+docs = ["user_guide/pseudos_and_basis"]
+
+[[feature]]
+id = "other-solvers"
+name = "Order-N, PEXSI, ELSI, TranSIESTA"
+category = "hardware"
+summary = "Diagonalisation is the only solver; no transport."
+status = "not-planned"
+workaround = "None in jsiesta; SIESTA for these methods."
+
+[[feature]]
+id = "dft-plus-u"
+name = "DFT+U"
+category = "xc"
+summary = "No Hubbard correction."
+status = "not-planned"
+workaround = "None in jsiesta; hybrid functionals, or the down-folded model with a many-body solver, address related physics."
+
+[[feature]]
+id = "vdw-df"
+name = "vdW-DF functionals other than rVV10"
+category = "xc"
+summary = "DRSLL, KBM, BH and the other van der Waals density functionals of SIESTA."
+status = "not-planned"
+workaround = "rVV10 or DFT-D3(BJ)."
+
+[[feature]]
+id = "electric-field"
+name = "External electric field"
+category = "calculations"
+summary = "No external field."
+status = "not-planned"
+workaround = "None."
+
+[[feature]]
+id = "mpi"
+name = "MPI"
+category = "hardware"
+summary = "No distributed-memory parallelism."
+status = "not-planned"
+workaround = "Threads on one node and a GPU."
+docs = ["user_guide/performance"]
+
+[[feature]]
+id = "non-diagonal-k"
+name = "Non-diagonal k-grids, kgrid.Cutoff, BandPoints"
+category = "kpoints"
+summary = "Only diagonal Monkhorst-Pack grids and band lines."
+status = "not-planned"
+workaround = "A diagonal ``%block kgrid.MonkhorstPack``; eigenvalues at any k-point with ``Results.eigenvalues_ev(kpoints_frac)``."
+
+[[feature]]
+id = "input-extras"
+name = "Ghost atoms, Z-matrix, constraints"
+category = "files"
+summary = "Ghost and synthetic atoms, Z-matrix input and constraints are not read."
+status = "not-planned"
+workaround = "Build the structure in Python; constraints belong to the external optimiser."
+
+[[feature]]
+id = "extra-outputs"
+name = "Wavefunction, .PDOS.xml, COOP and .HSX outputs"
+category = "files"
+summary = "These SIESTA output files are not written."
+status = "not-planned"
+workaround = "H and S are in the ``.nc`` file (``CDF.Save``) and in ``Results`` from Python; the DOS and PDOS are written by ``%block ProjectedDensityOfStates`` (``.DOS``, ``.PDOS``) and computed by ``Results.dos`` and ``Results.pdos``."
+docs = ["user_guide/restart_files"]

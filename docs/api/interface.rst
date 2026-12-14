@@ -22,6 +22,10 @@ Birch-Murnaghan form, ``band_energies_on`` and ``compare_bands`` give the deviat
 (for example plane-wave bands with the same pseudopotentials) in a window around the Fermi level. See
 :doc:`../tutorials/12_basis_optimisation` and ``examples/basis_optimisation``.
 
-Usage is described in :doc:`../user_guide/python_interface` and :doc:`../user_guide/running`.
+``jax_siesta.interop.ase`` is the ASE calculator ``JSiesta`` and the conversions between ``ase.Atoms`` and
+``Structure`` (optional: it needs ASE, which ``import jax_siesta`` does not import).
+
+Usage is described in :doc:`../user_guide/python_interface`, :doc:`../user_guide/ase` and
+:doc:`../user_guide/running`.
 
 .. include:: ../_generated/api/interface.inc

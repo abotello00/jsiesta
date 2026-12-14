@@ -1,11 +1,13 @@
 r"""Exchange-correlation evaluation via C++ XLA FFI (``libxc`` or analytical C++ LDA/PBE) + JAX FFTs.
 
 Theory:
-    Evaluates LDA (Slater + PZ81 / PW92) and GGA (PBE, PBEsol) exchange-correlation
-    energies, grid potentials :math:`V_{\text{xc}}(\mathbf{r})`, and stress tensors.
-    Density gradients :math:`\nabla\rho_\sigma` are computed on the uniform 3D mesh via
-    exact Fourier differentiation in ``jax.numpy.fft``, and pointwise energy densities
-    and derivatives are evaluated in compiled C++ via ``jsiesta_xc_eval_f64``.
+    Evaluates LDA (Slater + PZ81 / PW92), GGA (PBE, PBEsol) and, through Libxc, meta-GGA
+    exchange-correlation energies, grid potentials :math:`V_{\text{xc}}(\mathbf{r})`, and stress tensors.
+    Density gradients :math:`\nabla\rho_\sigma` are computed on the uniform 3D mesh by 7-point (sixth-order)
+    central finite differences along the mesh axes, as SIESTA's ``libgridxc`` (the Fourier gradient of this module
+    serves rVV10), and pointwise energy densities and derivatives are evaluated in compiled C++ via
+    ``jsiesta_xc_eval_f64``. Functionals that depend on the Laplacian of the density are rejected: the mesh
+    Laplacian is not computed.
 
     For ``nspin in (4, 8)``, non-collinear magnetization
     :math:`\mathbf{m}(\mathbf{r}) = (2\Re\rho_{\uparrow\downarrow}, -2\Im\rho_{\uparrow\downarrow}, \rho_{\uparrow\uparrow}-\rho_{\downarrow\downarrow})`
@@ -116,13 +118,78 @@ class ExactExchangeSpec:
         return self.alpha != 0.0 or self.beta != 0.0
 
 
+#: ``XC_FLAGS_NEEDS_LAPLACIAN`` of Libxc's ``xc.h`` (the same bit, 1 << 15, from Libxc 5 to 7).
+_LIBXC_FLAG_NEEDS_LAPLACIAN = 1 << 15
+
+#: Libxc ids whose functional needs the Laplacian of the density, as flagged by Libxc 6.2.2 (``xc_func_info_get_flags``
+#: over ids 1 to 1299). Libxc never reuses an id, so the list is a second line of defence when the flags cannot be
+#: read from the library; the flag read from the linked library is the first.
+_LIBXC_LAPLACIAN_IDS = frozenset({
+    42, 72, 206, 207, 208, 209, 210, 211, 214, 220, 229, 230, 243, 256, 284, 319, 389, 397, 398, 543, 564, 586, 598,
+    602, 617, 618, 621, 627, 628, 629, 630, 631, 632, 634, 686, 687, 688, 689, 690, 691, 695, 700, 701, 702, 703, 704,
+    718, 719,
+})  # fmt: skip
+
+
+def _libxc_needs_laplacian(lib: ctypes.CDLL, fid: int) -> bool | None:
+    """Laplacian flag of a Libxc id read from the Libxc library linked to ``lib``, ``None`` if it cannot be read.
+
+    ``libjsiesta_ffi`` links Libxc dynamically, so the symbols of Libxc's C interface resolve through its handle.
+    """
+    try:
+        alloc, init, get_info = lib.xc_func_alloc, lib.xc_func_init, lib.xc_func_get_info
+        get_flags, end, free = lib.xc_func_info_get_flags, lib.xc_func_end, lib.xc_func_free
+    except AttributeError:
+        return None
+    alloc.restype = ctypes.c_void_p
+    alloc.argtypes = []
+    init.restype = ctypes.c_int
+    init.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
+    get_info.restype = ctypes.c_void_p
+    get_info.argtypes = [ctypes.c_void_p]
+    get_flags.restype = ctypes.c_int
+    get_flags.argtypes = [ctypes.c_void_p]
+    end.restype = None
+    end.argtypes = [ctypes.c_void_p]
+    free.restype = None
+    free.argtypes = [ctypes.c_void_p]
+    func = alloc()
+    if not func:
+        return None
+    try:
+        if init(func, int(fid), 1) != 0:  # 1 = XC_UNPOLARIZED
+            return None
+        flags = int(get_flags(get_info(func)))
+        end(func)
+    finally:
+        free(func)
+    return bool(flags & _LIBXC_FLAG_NEEDS_LAPLACIAN)
+
+
+def _reject_laplacian(lib: ctypes.CDLL, fid: int, name: str) -> None:
+    """Raise ``ValueError`` when Libxc id ``fid`` needs the Laplacian of the density (flag, else the id list)."""
+    needs = _libxc_needs_laplacian(lib, fid)
+    if needs is None:
+        needs = fid in _LIBXC_LAPLACIAN_IDS
+    if needs:
+        raise ValueError(
+            f"Functional {name!r}: Libxc id {fid} needs the Laplacian of the density, which jsiesta does not "
+            "provide (its kernels would receive zero for it and return wrong energies and potentials). Use a "
+            "meta-GGA that depends on the kinetic-energy density only (for example R2SCAN, SCAN, TPSS)."
+        )
+
+
 def _libxc_ids_need_tau(ids: tuple[int, int], name: str) -> bool:
-    """Classify Libxc ids via the FFI (semilocal family); reject VV10 functionals, which belong to ``dispersion``."""
+    """Classify Libxc ids via the FFI (semilocal family); reject VV10 functionals, which belong to ``dispersion``,
+    and functionals that need the Laplacian of the density."""
     from jax_siesta.core.ffi import load_ffi_library
 
     lib = load_ffi_library()
     query = getattr(lib, "jsiesta_libxc_info", None)
     if query is None:  # older library build: keep the previous (meta-GGA) assumption
+        for fid in ids:
+            if fid > 0 and fid in _LIBXC_LAPLACIAN_IDS:
+                _reject_laplacian(lib, fid, name)
         return True
     is_mgga = False
     for fid in ids:
@@ -136,6 +203,8 @@ def _libxc_ids_need_tau(ids: tuple[int, int], name: str) -> bool:
             raise ValueError(f"Unknown Libxc functional id {fid} in {name!r}.")
         if vv10.value:
             raise ValueError(f"Libxc id {fid} in {name!r} contains VV10; use dispersion='RVV10' instead.")
+        if fam.value == _LIBXC_FAMILY_MGGA:
+            _reject_laplacian(lib, fid, name)
         is_mgga = is_mgga or fam.value == _LIBXC_FAMILY_MGGA
     return is_mgga
 
@@ -247,7 +316,9 @@ def resolve_xc_spec(name: str) -> tuple[bool, int, tuple[int, int]]:
     Algorithm:
         Checks named functional tables (``XC_IDS``, ``_MGGA_LIBXC_PAIRS``, the named hybrids) and parses
         explicit ``LIBXC-<x>+<c>`` or ``LIBXC-<id>`` syntax. For a hybrid the ids describe the semilocal
-        remainder; ``exact_exchange_spec`` gives the exact-exchange part.
+        remainder; ``exact_exchange_spec`` gives the exact-exchange part. A Libxc meta-GGA id is checked for
+        ``XC_FLAGS_NEEDS_LAPLACIAN``, read from the linked Libxc (its C interface ``xc_func_init``,
+        ``xc_func_info_get_flags``), or from a list of the flagged ids when that interface cannot be reached.
 
     Parameters:
         name: Functional name string (e.g., ``"PBE"``, ``"R2SCAN01"``, ``"LIBXC-645+642"``).
@@ -256,7 +327,8 @@ def resolve_xc_spec(name: str) -> tuple[bool, int, tuple[int, int]]:
         Tuple ``(is_mgga, legacy_xc_id, (libxc_x_id, libxc_c_id))``.
 
     Invariants:
-        Raises ``ValueError`` for unknown functional identifiers.
+        Raises ``ValueError`` for unknown functional identifiers, for VV10 functionals and for functionals that
+        need the Laplacian of the density (the kernels pass zero for it, so such a functional would be wrong).
 
     SIESTA Mapping:
         Mirrors ``XC.functional`` / ``XC.authors`` parsing in SIESTA ``readxcinfo.F``.

@@ -9,7 +9,11 @@ Theory:
 
 Algorithm:
     Bloch assembly and batched diagonalisation shared with the SCF eigensolver
-    (``jax_siesta.scf.eigensolver``), in batches of k-points to bound memory.
+    (``jax_siesta.scf.eigensolver``), in batches of k-points to bound memory (one compiled function per batch
+    shape; the last batch is padded). The orthogonalising transform of :math:`S(\mathbf{k})` is computed once per
+    batch and shared by the spin channels. When only energies are wanted the transformed matrices
+    :math:`X^\dagger H X` are diagonalised by an eigenvalue-only LAPACK routine (NumPy) instead of ``eigh``
+    with vectors, and the problem is real when every ``2k`` of the batch is integer (``nspin`` 1 and 2).
 
 Invariants:
     - Eigenvalues are real and sorted in ascending order for every k-point and spin channel.
@@ -21,13 +25,26 @@ SIESTA Mapping:
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
 from jax_siesta.core.types import SparsePattern
-from jax_siesta.scf.eigensolver import _assembly_plan, _bloch_assemble, batched_generalized_eigh
+from jax_siesta.scf.eigensolver import (
+    AssemblyPlan,
+    CellPlan,
+    _bloch_phases,
+    _chunk_hamiltonians,
+    _chunk_overlaps,
+    _device_assembly_plan,
+    _orthogonal_hamiltonian,
+    _overlap_transform_single,
+    _solve_with_transform_single,
+    choose_k_batch_size,
+)
 
 
 def band_energies(
@@ -36,7 +53,7 @@ def band_energies(
     pattern: SparsePattern,
     kpoints_frac: Any,
     nspin: int,
-    k_batch_size: int = 64,
+    k_batch_size: int | None = None,
 ) -> np.ndarray:
     r"""Kohn-Sham eigenvalues of a sparse Hamiltonian at the given k-points.
 
@@ -47,8 +64,11 @@ def band_energies(
         set of :math:`2N` bands.
 
     Algorithm:
-        ``_bloch_assemble`` for :math:`H(\mathbf{k})` and :math:`S(\mathbf{k})`, then
-        ``batched_generalized_eigh``, ``k_batch_size`` k-points at a time.
+        Per batch of ``k_batch_size`` k-points (compiled): Bloch assembly of :math:`H(\mathbf{k})` and
+        :math:`S(\mathbf{k})`, one orthogonalising transform :math:`X` for all channels and
+        :math:`X^\dagger H X` with the discarded directions of a singular overlap moved above the spectrum, as
+        in the SCF; then eigenvalue-only ``numpy.linalg.eigvalsh``. Real arithmetic when every ``2k`` of the
+        batch is integer and ``nspin`` is 1 or 2.
 
     Parameters:
         h_sparse: Hamiltonian ``(n_spin_mat, n_edges)`` in Hartree (e.g. ``SCFState.h_sparse``).
@@ -56,7 +76,8 @@ def band_energies(
         pattern: ``SparsePattern`` of both matrices.
         kpoints_frac: k-points ``(n_k, 3)`` in fractional reciprocal coordinates.
         nspin: Spin mode ``1, 2, 4, 8``.
-        k_batch_size: Number of k-points diagonalised at once.
+        k_batch_size: Number of k-points diagonalised at once (default: ``choose_k_batch_size``, from the memory
+            budget of the SCF solve and ``JSIESTA_K_BATCH``).
 
     Returns:
         Eigenvalues in Hartree, shape ``(n_channels, n_k, n_bands)``: ``n_channels`` is 2 for ``nspin`` 2 and 1
@@ -65,6 +86,9 @@ def band_energies(
     Invariants:
         - Ascending eigenvalues for each k-point and channel.
         - Independent of ``k_batch_size``.
+        - When :math:`S(\mathbf{k})` is singular to working precision, the directions the eigensolver discards
+          are the last bands of that k-point, more than 1e3 Ha above the physical ones (see
+          ``scf.eigensolver.batched_generalized_eigh``).
 
     SIESTA Mapping:
         The diagonalisation part of ``bands.F``.
@@ -78,7 +102,7 @@ def band_states(
     pattern: SparsePattern,
     kpoints_frac: Any,
     nspin: int,
-    k_batch_size: int = 64,
+    k_batch_size: int | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     r"""Kohn-Sham eigenvalues and eigenvectors of a sparse Hamiltonian at the given k-points.
 
@@ -91,7 +115,8 @@ def band_states(
         :math:`C^\dagger S(\mathbf{k}) C = 1`.
 
     Algorithm:
-        As :func:`band_energies`, keeping the eigenvectors of ``batched_generalized_eigh``.
+        As :func:`band_energies`, but ``eigh`` with vectors (always in complex arithmetic, so the gauge of the
+        coefficients does not depend on the k-points of the batch), :math:`C = X U`.
 
     Parameters:
         h_sparse: Hamiltonian ``(n_spin_mat, n_edges)`` in Hartree (e.g. ``SCFState.h_sparse``).
@@ -99,7 +124,7 @@ def band_states(
         pattern: ``SparsePattern`` of both matrices.
         kpoints_frac: k-points ``(n_k, 3)`` in fractional reciprocal coordinates.
         nspin: Spin mode ``1, 2, 4, 8``.
-        k_batch_size: Number of k-points diagonalised at once.
+        k_batch_size: Number of k-points diagonalised at once (default: ``choose_k_batch_size``).
 
     Returns:
         ``(energies, coefficients)``. Energies in Hartree, ``(n_channels, n_k, n_bands)`` as in
@@ -119,54 +144,61 @@ def band_states(
     return energies, coeffs
 
 
+@partial(jax.jit, static_argnames=("nspin", "real", "want_vectors"))
+def _bands_batch(
+    h_edges: jax.Array,
+    s_edges: jax.Array,
+    kpts: jax.Array,
+    pattern: SparsePattern,
+    plan: AssemblyPlan | CellPlan | None,
+    nspin: int,
+    real: bool,
+    want_vectors: bool,
+) -> tuple[jax.Array, jax.Array]:
+    """One batch: ``(eps, C)`` with vectors, else ``(X^H H X, 0)`` for a host eigenvalue-only solve."""
+    ph = _bloch_phases(kpts, pattern, real, plan)
+    x = jax.vmap(_overlap_transform_single)(_chunk_overlaps(s_edges, ph, pattern, nspin, real, plan))
+    h_k = _chunk_hamiltonians(h_edges, ph, pattern, nspin, real, plan)  # (n_ch, c, M, M)
+    if want_vectors:
+        return jax.vmap(jax.vmap(_solve_with_transform_single), in_axes=(0, None))(h_k, x)  # type: ignore[no-any-return]
+    return jax.vmap(jax.vmap(_orthogonal_hamiltonian), in_axes=(0, None))(h_k, x), jnp.zeros(())
+
+
 def _solve_bands(
     h_sparse: Any,
     overlap: Any,
     pattern: SparsePattern,
     kpoints_frac: Any,
     nspin: int,
-    k_batch_size: int,
+    k_batch_size: int | None,
     want_vectors: bool,
 ) -> tuple[np.ndarray, np.ndarray | None]:
     """Bloch assembly and diagonalisation in batches of k-points; eigenvectors only when asked for."""
     kpts = np.atleast_2d(np.asarray(kpoints_frac, dtype=np.float64))
-    n_orb = pattern.n_orb
-    src, dst = pattern.src_orb, pattern.dst_unit_orb
-    shifts = pattern.cell_shifts[pattern.edge_cell_idx].astype(jnp.float64)
-    plan = _assembly_plan(src, dst, n_orb)
+    n_k = int(kpts.shape[0])
+    n_basis = pattern.n_orb * (2 if nspin in (4, 8) else 1)
+    n_ch = 2 if nspin == 2 else 1
+    batch = (choose_k_batch_size(n_k, pattern.n_edges, n_basis, n_ch) if k_batch_size is None
+             else max(1, min(int(k_batch_size), n_k)))  # fmt: skip
+    plan = _device_assembly_plan(pattern)
     h_edges = jnp.asarray(h_sparse)
-    s_edges = jnp.asarray(overlap).astype(jnp.complex128)
-
-    def _bloch(edges: Any, k_block: Any) -> Any:
-        return _bloch_assemble(edges.astype(jnp.complex128), src, dst, shifts, k_block, n_orb, plan)
-
+    s_edges = jnp.asarray(overlap)
     out: list[np.ndarray] = []
     vecs: list[np.ndarray] = []
-    for start in range(0, kpts.shape[0], max(int(k_batch_size), 1)):
-        k_block = jnp.asarray(kpts[start : start + max(int(k_batch_size), 1)])
-        s_k = _bloch(s_edges, k_block)
-        if nspin in (1, 2):
-            solved = [batched_generalized_eigh(_bloch(h_edges[i], k_block), s_k) for i in range(nspin)]
-        else:
-            h_ud = _bloch(h_edges[2] + 1j * h_edges[3], k_block)
-            h_2n = jnp.concatenate(
-                [
-                    jnp.concatenate([_bloch(h_edges[0], k_block), h_ud], axis=2),
-                    jnp.concatenate([jnp.swapaxes(jnp.conj(h_ud), -1, -2), _bloch(h_edges[1], k_block)], axis=2),
-                ],
-                axis=1,
-            )
-            z_k = jnp.zeros_like(s_k)
-            s_2n = jnp.concatenate(
-                [jnp.concatenate([s_k, z_k], axis=2), jnp.concatenate([z_k, s_k], axis=2)], axis=1
-            )
-            solved = [batched_generalized_eigh(h_2n, s_2n)]
-        out.append(np.stack([np.asarray(e, dtype=np.float64) for e, _ in solved], axis=0))
+    for start in range(0, n_k, batch):
+        block = kpts[start : start + batch]
+        n_real = block.shape[0]
+        if n_real < batch:  # pad the last batch so that every batch has the same compiled shape
+            block = np.concatenate([block, np.repeat(block[:1], batch - n_real, axis=0)], axis=0)
+        real = (not want_vectors) and nspin in (1, 2) and bool(np.all(2.0 * block == np.round(2.0 * block)))
+        a, b = _bands_batch(h_edges, s_edges, jnp.asarray(block), pattern, plan, nspin=nspin, real=real,
+                            want_vectors=want_vectors)  # fmt: skip
         if want_vectors:
-            vecs.append(np.stack([np.asarray(c, dtype=np.complex128) for _, c in solved], axis=0))
+            out.append(np.asarray(a, dtype=np.float64)[:, :n_real])
+            vecs.append(np.asarray(b, dtype=np.complex128)[:, :n_real])
+        else:
+            out.append(np.linalg.eigvalsh(np.asarray(a)[:, :n_real]).astype(np.float64))
     return np.concatenate(out, axis=1), (np.concatenate(vecs, axis=1) if want_vectors else None)
-
-
 
 
 __all__ = ["band_energies", "band_states"]

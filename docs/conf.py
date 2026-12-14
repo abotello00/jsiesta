@@ -86,7 +86,7 @@ napoleon_custom_sections = [
 ]
 
 autodoc_mock_imports = [
-    m for m in ("numpy", "scipy", "spglib", "lxml") if importlib.util.find_spec(m) is None
+    m for m in ("numpy", "scipy", "spglib", "lxml", "ase") if importlib.util.find_spec(m) is None
 ]
 autodoc_default_options = {
     "undoc-members": False,
@@ -203,7 +203,7 @@ def _md_to_rst(text: str) -> str:
 
 # Sections of the Python API reference (docs/api/<section>.rst) and the packages each one documents.
 API_SECTIONS: dict[str, list[str]] = {
-    "interface": ["jax_siesta.app"],
+    "interface": ["jax_siesta.app", "jax_siesta.interop"],
     "core": ["jax_siesta", "jax_siesta.core"],
     "species": ["jax_siesta.species"],
     "integrals": ["jax_siesta.integrals"],
@@ -415,6 +415,11 @@ def _sync_generated_rst() -> None:
         if body:
             cpp_out.extend([title, "-" * len(title), "", CPP_INTROS.get(title, ""), "", *body])
     (api_dir / "cpp.inc").write_text("\n".join(cpp_out), encoding="utf-8")
+
+    # 5. Features page and front-page summary from docs/features.toml; invalid data fails the build
+    import _features
+
+    _features.write_docs(gen_dir)
 
 
 _sync_generated_rst()

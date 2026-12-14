@@ -74,6 +74,8 @@ typing-inspection==0.4.5
 tzdata==2026.6
 urllib3==2.8.0
 uvicorn==0.45.0
+# ASE calculator tests (tests/test_ase_interface.py) and examples/ase
+ase==3.30.0
 # Reference for the four-centre integrals of the hybrid functionals (tests/test_eri.py, tests/test_hfx.py)
 h5py==3.16.0
 pyscf==2.15.1

@@ -1,0 +1,96 @@
+{
+ "siesta_opt": {
+  "ndim": 12,
+  "n_evaluations": 97,
+  "wall_s": 291.5,
+  "s_per_evaluation": 3.0051546391752577,
+  "start_ev": -229.386452,
+  "final_ev": -229.706261,
+  "within_5_mev": {
+   "evaluations": 61,
+   "wall_s": 195.94637500888854
+  },
+  "within_1_mev": {
+   "evaluations": 72,
+   "wall_s": 226.38287036566743
+  },
+  "enthalpy_in_siesta_ev": -229.706261
+ },
+ "jsiesta_matched": {
+  "ndim": 12,
+  "n_evaluations": 148,
+  "wall_s": 396.1535762549611,
+  "s_per_evaluation": 2.6767133530740614,
+  "start_ev": -229.39043866936632,
+  "final_ev": -229.8273177679854,
+  "within_5_mev": {
+   "evaluations": 120,
+   "wall_s": 321.72629980999045
+  },
+  "within_1_mev": {
+   "evaluations": 123,
+   "wall_s": 329.65515627595596
+  },
+  "enthalpy_in_siesta_ev": -229.821181
+ },
+ "jsiesta_smooth": {
+  "ndim": 8,
+  "n_evaluations": 187,
+  "wall_s": 871.0209299699636,
+  "s_per_evaluation": 4.657865935668255,
+  "start_ev": -229.29141028193766,
+  "final_ev": -229.80569335027323,
+  "within_5_mev": {
+   "evaluations": 87,
+   "wall_s": 472.98396774102
+  },
+  "within_1_mev": {
+   "evaluations": 121,
+   "wall_s": 607.6362296909792
+  },
+  "enthalpy_in_siesta_ev": -229.79925
+ },
+ "jsiesta_lbfgs": {
+  "ndim": 8,
+  "n_evaluations": 37,
+  "wall_s": 482.6469346139347,
+  "s_per_evaluation": 13.04451174632256,
+  "start_ev": -229.29141028194326,
+  "final_ev": -229.80271679217998,
+  "within_5_mev": {
+   "evaluations": 30,
+   "wall_s": 407.76505313790403
+  },
+  "within_1_mev": {
+   "evaluations": 34,
+   "wall_s": 450.8862866139971
+  },
+  "enthalpy_in_siesta_ev": -229.797175
+ },
+ "siesta_check": {
+  "start": {
+   "energy_ev": -229.727862,
+   "enthalpy_ev": -229.386452
+  },
+  "default_dzp": {
+   "energy_ev": -230.011861,
+   "enthalpy_ev": -229.633622
+  },
+  "siesta_opt": {
+   "energy_ev": -230.02534,
+   "enthalpy_ev": -229.706261
+  },
+  "jsiesta_matched": {
+   "energy_ev": -230.088561,
+   "enthalpy_ev": -229.821181
+  },
+  "jsiesta_smooth": {
+   "energy_ev": -230.101272,
+   "enthalpy_ev": -229.79925
+  },
+  "jsiesta_lbfgs": {
+   "energy_ev": -230.095433,
+   "enthalpy_ev": -229.797175
+  }
+ }
+}

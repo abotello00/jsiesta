@@ -1,7 +1,9 @@
 # jsiesta quality gates. `make check` is the CI entry point (docs/design/IMPLEMENTATION_PLAN.md §5.3, §5.4).
 #
 #   make venv      create .venv with pinned dependencies (uv)
-#   make ffi       build cpp/build/libjsiesta_ffi (Libxc 5.1 to 7.x from LIBXC_ROOT, else /opt/etsf)
+#   make ffi       build cpp/build/libjsiesta_ffi (Libxc 5.1 to 7.x from LIBXC_ROOT, CMAKE_PREFIX_PATH or pkg-config;
+#                  fails without Libxc unless JSIESTA_USE_LIBXC=OFF). `pip install .` builds the same library
+#                  into the installed package instead (docs/getting_started/installation.rst)
 #   make lint      ruff
 #   make typecheck mypy on jax_siesta/ and kg/
 #   make docs      doxygen + sphinx -W (warnings are errors)
@@ -11,6 +13,7 @@
 #   make test-refs same, but missing SIESTA references fail instead of skip
 #   make kg-results re-ingest reports/pytest.junit.xml into the KG (pass/fail/skip per verified_by edge)
 #   make refs-cache  run the SIESTA-parity tests that support replay and store each SIESTA run in refs_cache/
+#   make features  rewrite the feature table of README.md from docs/features.toml (the docs build renders the rest)
 #   make check     lint + typecheck + docs + kg + test + kg-results
 
 PY      ?= .venv/bin/python
@@ -20,15 +23,18 @@ REPORTS := reports
 REFS_CACHE_TESTS := tests/test_siesta_parity.py tests/test_na_pair_exact.py tests/test_dispersion.py::test_d3_matches_siesta \
     tests/test_mgga_soc.py::test_pr_mgga_si_bulk_noncol_and_soc_parity
 
-.PHONY: venv ffi lint typecheck docs tutorials kg kg-results test test-refs refs-cache check clean
+.PHONY: venv ffi lint typecheck docs tutorials features kg kg-results test test-refs refs-cache check clean
 
 venv:
 	uv venv --python 3.11 .venv
 	uv pip install --python $(PY) -r requirements-dev.txt
 	uv pip install --python $(PY) --no-deps -e .
 
+# ON (default): Libxc is required and configuring fails without it; JSIESTA_USE_LIBXC=OFF make ffi opts out.
+JSIESTA_USE_LIBXC ?= ON
+
 ffi:
-	cmake -S cpp -B cpp/build -DJSIESTA_USE_LIBXC=ON
+	cmake -S cpp -B cpp/build -DJSIESTA_USE_LIBXC=$(JSIESTA_USE_LIBXC)
 	cmake --build cpp/build -j
 
 lint:
@@ -50,6 +56,9 @@ tutorials:
 	    $(VENV_BIN)/jupytext --quiet --to ipynb --set-kernel python3 $$f && \
 	    PATH="$(VENV_BIN):$$PATH" $(VENV_BIN)/jupyter-execute --inplace --timeout=3600 $${f%.py}.ipynb || exit 1; \
 	done
+
+features:
+	$(PY) docs/_features.py --readme
 
 kg: docs
 	$(PY) kg/build_kg.py

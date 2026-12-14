@@ -26,12 +26,16 @@ Where to start
 
    * - :doc:`getting_started/index`
      - Install the package, build the compiled library, run a first calculation in five minutes.
+   * - :doc:`features/index`
+     - What the code does and how each item is validated (reference, tolerance, test); what is missing, with
+       workarounds and the roadmap.
    * - :doc:`user_guide/index`
      - How to run calculations: the ``jsiesta`` command and its input keywords, the Python interface,
        pseudopotentials and basis sets, restart files, performance, differences from SIESTA.
    * - :doc:`tutorials/index`
      - Worked examples with exercises, as notebooks and Python scripts: convergence, lattice constants, band
-       structures, molecular geometry, magnetism, basis sets, and the internals of a calculation.
+       structures, molecular geometry, magnetism, basis sets and their optimisation, the internals of a
+       calculation, down-folding to a lattice model and charge self-consistent DFT+DMFT.
    * - :doc:`api/index`
      - Reference of every public function and class, organised by the stage of the calculation it belongs to.
    * - :doc:`theory/index`
@@ -42,33 +46,18 @@ Where to start
 What it can do
 --------------
 
-.. list-table::
-   :widths: 25 75
+.. include:: _generated/features_summary.inc
 
-   * - Calculations
-     - Static single points: total energy, forces, stress, band energies, Mulliken spin moments
-   * - Spin
-     - Unpolarised, collinear, non-collinear and spin-orbit
-   * - Functionals
-     - LDA, GGA and meta-GGA (r2SCAN, SCAN, TPSS) through Libxc; DFT-D3(BJ) and rVV10 dispersion
-   * - Basis sets
-     - Generated from the pseudopotential (SZ to TZ2P, or ``PAO.Basis``), read from SIESTA ``.ion.xml`` files,
-       and a basis-enthalpy optimiser
-   * - Symmetry
-     - Space and magnetic groups (spglib): irreducible k-points, symmetrised matrices, forces and stress
-   * - Files
-     - SIESTA ``.fdf`` input; ``.XV``, ``.DM``, ``.nc`` restart files read and written; ``.FA``, ``.EIG``,
-       ``.bands`` written
-   * - Hardware
-     - Multi-threaded CPU; CUDA kernels for the mesh operations and semilocal functionals
-
-It does **not** do geometry relaxation or molecular dynamics by itself, and it reads PSML pseudopotentials only;
-see :doc:`user_guide/siesta_differences`.
+Each item, with the code or published values it was compared with, the tolerance and the test, is on the
+:doc:`features/index` page. jsiesta does **not** do geometry relaxation or molecular dynamics by itself, reads
+PSML pseudopotentials only and runs on one node (threads and a GPU, no MPI); the full list of what is missing,
+with workarounds and the roadmap, is in the same page (see also :doc:`user_guide/siesta_differences`).
 
 .. toctree::
    :hidden:
 
    getting_started/index
+   features/index
    user_guide/index
    tutorials/index
    api/index

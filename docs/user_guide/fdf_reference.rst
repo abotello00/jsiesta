@@ -6,8 +6,45 @@ values may carry units; ``#``, ``!`` and ``;`` start comments; ``%block Label`` 
 multi-line data; ``%include file`` and ``%block Label < file`` are followed; the first definition of a label
 wins.
 
-A label that is not in the tables below is reported in the output as *not used*. Nothing is ignored silently
-except the print-control options listed at the end.
+Numbers may use Fortran exponents (``1.d-4``, ``2.5D0``) everywhere, in single-line values and in blocks.
+
+Every label of an input file falls into one of four classes:
+
+1. **Interpreted**: the keywords of the tables below.
+2. **Known SIESTA options that jsiesta does not implement** and that would change the calculation (DFT+U, an
+   electric field, a relaxation...): listed in :ref:`fdf-unsupported`. Running without them would give a
+   different calculation from the one the input describes, so their presence is an **error** (exit status 2),
+   listing every offending label at once with the reason. ``jsiesta --ignore-unsupported`` (Python:
+   ``Calculation.from_fdf(..., ignore_unsupported=True)``) continues without them and lists them as warnings.
+3. **Requested outputs that jsiesta does not write** (``SaveRhoXC``, ``SaveHS``...; :ref:`fdf-not-produced`):
+   not an error, but one warning line ``requested but not produced: SaveRhoXC (.RHOXC), ...``.
+4. **Unknown labels**: a warning, with a suggestion (``did you mean ...?``) when a known label is similar. A
+   label very similar to an interpreted one (``MeshCutof``, ``SpinPolarised``, ``XC.Author``) is taken as a
+   misspelling whose setting would be dropped, and is an error like class 2 (overridable in the same way).
+   A label that must be a block but is given on one line (or the reverse) is an error too.
+
+Only the print-control and performance options of :ref:`fdf-ignored` are accepted without any message. Every
+warning is printed in the header of the output, repeated at its end, written to standard error by the command,
+stored in ``<label>.json`` under ``"warnings"`` and in ``Calculation.info["warnings"]``, and emitted with
+``warnings.warn`` (category ``jax_siesta.JSiestaWarning``) by ``Calculation.from_fdf``.
+
+Units
+-----
+
+Units are compared case-insensitively. An unknown unit is an error that names the keyword, the unit and the
+accepted units; it is never replaced by the default unit.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
+
+   * - Dimension
+     - Accepted units
+   * - length
+     - ``Bohr``, ``Ang`` / ``Angstrom``, ``nm``, ``cm``, ``m``
+   * - energy
+     - ``Ha`` / ``Hartree``, ``mHa`` / ``mHartree``, ``Ry`` / ``Rydberg``, ``mRy``, ``eV``, ``meV``, and
+       ``K`` / ``Kelvin`` (as k_B T, for ``ElectronicTemperature`` in particular)
 
 Structure
 ---------
@@ -24,13 +61,19 @@ Structure
      - Prefix of the output files
    * - ``LatticeConstant``
      - 1 Bohr
-     - Units: ``Bohr``, ``Ang``, ``nm``
+     - Units: ``Bohr``, ``Ang``, ``nm``, ``cm``, ``m``. Scales the lattice blocks; it does not define a cell on
+       its own
    * - ``%block LatticeVectors``
-     - identity
-     - Rows are the lattice vectors, in units of ``LatticeConstant``
+     - required
+     - Rows are the lattice vectors, in units of ``LatticeConstant``. One of ``LatticeVectors`` and
+       ``LatticeParameters`` is required: jsiesta does not build SIESTA's automatic cell for molecules (give a
+       box large enough for the orbitals not to overlap their periodic images)
    * - ``%block LatticeParameters``
      -
-     - ``a b c alpha beta gamma`` (used when ``LatticeVectors`` is absent)
+     - ``a b c alpha beta gamma``. Giving both lattice blocks is an error, as in SIESTA
+   * - ``NumberOfAtoms``, ``NumberOfSpecies``
+     -
+     - Optional; when given they must agree with the blocks (an error otherwise)
    * - ``%block ChemicalSpeciesLabel``
      - required
      - ``index Z Label``; the pseudopotential is ``Label.psml``. Ghost atoms (negative Z) are not supported.
@@ -40,7 +83,9 @@ Structure
        ``NotScaledCartesian...`` names
    * - ``%block AtomicCoordinatesAndAtomicSpecies``
      - required
-     - ``x y z species_index``
+     - ``x y z species_index``. A malformed line is reported with the block, the line within the block, the
+       file line and what was expected. Two atoms closer than 0.2 Ang (periodic images included) are an error,
+       closer than 0.5 Ang a warning
    * - ``NetCharge``
      - 0
      - In units of \|e\|; positive removes electrons
@@ -60,8 +105,8 @@ Basis set
      - ``SZ``, ``DZ``, ``TZ``, ``QZ``, with ``P`` or ``2P`` (``SZP``, ``DZP``, ``TZP``, ``TZ2P``...);
        ``MINIMAL`` and ``STANDARD``
    * - ``PAO.EnergyShift``
-     - 0.02 Ry
-     - Sets the cut-off radii of the first zetas
+     - 0.01 Ry
+     - Sets the cut-off radii of the first zetas (the default of SIESTA 5)
    * - ``PAO.SplitNorm``
      - 0.15
      - Sets the radii of the inner zetas
@@ -87,7 +132,11 @@ Hamiltonian
      - Notes
    * - ``XC.Functional`` / ``XC.Authors``
      - ``LDA`` / ``CA``
-     - ``LDA``: ``CA`` (= ``PZ``), ``PW92``. ``GGA``: ``PBE``, ``PBEsol``. Also accepted as ``XC.Authors``:
+     - The functional is checked when the input is read: an unknown one (``revPBE``, ``RPBE``, ``BLYP``...) is
+       an input error, and ``XC.Functional VDW`` (``DRSLL``, ``LMKLL``, ``KBM``, ``C09``, ``BH``, ``VV``) is
+       rejected because vdW-DF functionals are not implemented (rVV10 is available with
+       ``JSiesta.Dispersion RVV10``). ``LDA``: ``CA`` (= ``PZ``), ``PW92``. ``GGA``: ``PBE``, ``PBEsol``. Also
+       accepted as ``XC.Authors``:
        ``R2SCAN``, ``SCAN``, ``TPSS``, and ``LIBXC-<x>+<c>`` with Libxc numbers. Hybrid functionals:
        ``XC.Authors HSE06``, ``PBE0``, ``B3LYP``, or a Libxc hybrid id. ``PBE0`` and ``B3LYP`` (full-range
        exchange) need, in a crystal, a k-point mesh at least as fine as the range of the orbitals (the error
@@ -140,17 +189,38 @@ Brillouin zone and occupations
      - Notes
    * - ``%block kgrid.MonkhorstPack``
      - Gamma
-     - Diagonal grids only; the fourth column is the displacement. ``kgrid.Cutoff`` is not supported.
+     - Diagonal grids only; the fourth column is the displacement. The list form
+       ``kgrid.MonkhorstPack [n1 n2 n3]`` (no displacement) is read too; giving both forms is an error.
+       ``kgrid.Cutoff`` and ``kgrid.File`` are not supported (errors).
    * - ``JSiesta.UseSymmetry``
      - ``F``
      - Use the space group: irreducible k-points, symmetrised density matrix, forces and stress (jsiesta
        extension). ``kgrid.UseSymmetry`` is accepted as an alias.
    * - ``ElectronicTemperature``
      - 300 K
-     - Units ``K``, ``eV``, ``meV``, ``Ry``...
+     - Units ``K``, ``eV``, ``meV``, ``Ry``... The smearing width of every occupation function is
+       :math:`k_B T`, as in SIESTA.
    * - ``OccupationFunction``
      - ``FD``
-     - Fermi-Dirac only
+     - ``FD`` (Fermi-Dirac), ``MP`` (Methfessel-Paxton) or ``Cold`` (Marzari-Vanderbilt cold smearing); other
+       values are errors. See :ref:`metals-smearing` for the energies printed (``Total``, ``FreeEng``,
+       ``E(sigma->0)``).
+   * - ``OccupationMPOrder``
+     - 1
+     - Order :math:`N` of ``MP`` (0 is Gaussian smearing; at most 10). An error without ``OccupationFunction MP``,
+       where SIESTA ignores it.
+   * - ``Spin.Fix`` (``FixSpin``)
+     - ``F``
+     - Fix the total spin moment :math:`N_\uparrow - N_\downarrow` to ``Spin.Total``: two Fermi levels, both
+       printed (``Fermi_up``, ``Fermi_dn``). Collinear spin (``Spin polarized``) only, as in SIESTA; otherwise
+       an error. The newer name wins when both are given.
+   * - ``Spin.Total`` (``TotalSpin``)
+     - 0
+     - The fixed moment in Bohr magnetons (:math:`N_\uparrow - N_\downarrow`, SIESTA's convention). An error
+       without ``Spin.Fix T`` (SIESTA ignores it then).
+   * - ``SolutionMethod``
+     - ``diagon``
+     - Diagonalisation is the only solver; other values are unsupported options
 
 Self-consistency
 ----------------
@@ -189,7 +259,17 @@ Self-consistency
      -
    * - ``SCF.MustConverge``
      - ``T``
-     - Exit status 1 without convergence
+     - Exit status 1 without convergence; in Python the default of ``run(must_converge=...)``
+   * - ``SCF.DM.Converge``, ``SCF.H.Converge``, ``SCF.FreeE.Converge``
+     - ``T``, ``T``, ``F``
+     - jsiesta always applies all three criteria; ``SCF.DM.Converge F`` and ``SCF.H.Converge F`` are
+       unsupported options
+   * - ``MD.TypeOfRun``, ``MD.Steps`` (``MD.NumCGsteps``), ``MD.InitialTimeStep``, ``MD.FinalTimeStep``
+     - ``CG``, 0
+     - Single points only: a relaxation (``CG``, ``Broyden``, ``FIRE``) with steps, molecular dynamics
+       (``Verlet``, ``Nose``... with ``MD.FinalTimeStep`` above ``MD.InitialTimeStep``) or another run type
+       (``FC``, ``Lua``...) is an unsupported option. Drive relaxations from Python (tutorial on molecular
+       geometry). The other ``MD.*`` options are accepted silently: they only steer what is not run
 
 Files and post-processing
 -------------------------
@@ -203,10 +283,11 @@ Files and post-processing
      - Notes
    * - ``DM.UseSaveDM``, ``File.DM.Init``
      - ``F``
-     - Start from a ``.DM`` file
+     - Start from a ``.DM`` file in the run directory (``--out-dir`` or the current directory; not the
+       directory of the input file, as in SIESTA). A missing file is a warning that gives the full path searched
    * - ``MD.UseSaveXV``
      - ``F``
-     - Geometry from the ``.XV`` file
+     - Geometry from the ``.XV`` file in the run directory
    * - ``UseSaveData``
      - ``F``
      - Both of the above
@@ -216,6 +297,35 @@ Files and post-processing
    * - ``%block BandLines``, ``BandLinesScale``
      -
      - Write ``<label>.bands``
+   * - ``WriteMullikenPop`` (``Charge.Mulliken.Format``; ``Charge.Mulliken``)
+     - 0
+     - The Mulliken charges of the atoms are always printed. 1: also per orbital; 2: also the overlap
+       populations of atom pairs; 3: as 2, with a line saying that orbital overlap populations are not
+       produced. ``Charge.Mulliken`` other than ``none`` means level 1 (:doc:`analysis`)
+   * - ``WriteHirshfeldPop`` (``Charge.Hirshfeld``)
+     - ``F``
+     - Print Hirshfeld charges (free-atom densities of the pseudopotential files) and store them in ``.json``
+   * - ``%block ProjectedDensityOfStates``
+     -
+     - One line ``E1 E2 sigma npoints unit``, or ``EF E1 E2 sigma npoints unit`` with energies relative to the
+       Fermi level; ``sigma`` is SIESTA's Gaussian width parameter. Writes ``<label>.DOS``, ``<label>.PDOS``
+       and ``<label>.pdos.json``
+   * - ``PDOS.kgrid.MonkhorstPack`` (``DOS.kgrid.MonkhorstPack``)
+     - SCF grid
+     - k-grid of the DOS and PDOS (non-self-consistent), block or ``[n1 n2 n3]``; diagonal grids only
+   * - ``SaveRho``, ``SaveDeltaRho``
+     - ``F``
+     - Write the valence (spin) density and ``rho - rho_atoms`` as ``<label>.RHO.cube`` and
+       ``<label>.DRHO.cube`` (Gaussian cube, e/Bohr³; one file per spin component). SIESTA's binary files are
+       not written
+   * - ``SaveElectrostaticPotential``, ``SaveNeutralAtomPotential``, ``SaveTotalPotential``
+     - ``F``
+     - Write ``V_NA + V_H[rho - rho_atoms]``, ``V_NA`` and that plus ``V_xc`` as ``<label>.VH.cube``,
+       ``<label>.VNA.cube`` and ``<label>.VT.cube`` (Hartree)
+   * - ``JSiesta.ForcesAndStress``
+     - ``T``
+     - ``F`` stops after the energy: no forces, stress or ``.FA`` (not a SIESTA keyword); in Python the default
+       of ``run(compute_forces_stress=...)``
 
 Down-folding to a lattice model
 -------------------------------
@@ -288,15 +398,151 @@ is needed. Calculations with spin polarisation are not handled.
      - ``T``
      - Compute centres and spreads of the orbitals
 
-Accepted and ignored
---------------------
+.. _fdf-unsupported:
 
-``SystemName``, ``NumberOfAtoms``, ``NumberOfSpecies``, the ``Write...`` and ``Save...`` print options,
-``LongOutput``, ``SolutionMethod`` (diagonalisation is the only solver), ``Diag.*``, ``NumberOfEigenStates``,
-``XML.Write``, ``PAO.BasisType``, ``DM.MixSCF1``, timer and allocation reports.
+SIESTA options that jsiesta does not implement
+----------------------------------------------
 
-Requested but not done
-----------------------
+Each of these is an input error (exit status 2) unless ``--ignore-unsupported`` is given; all offending labels
+are listed at once. "When" says which values are offending; a block with the label always is.
 
-``MD.TypeOfRun`` with ``MD.Steps`` > 0 (relaxation or dynamics) gives a warning and a single point of the input
-geometry. To relax a structure, drive jsiesta from Python: see the tutorial on molecular geometry.
+.. list-table::
+   :header-rows: 1
+   :widths: 34 16 50
+
+   * - Label
+     - When
+     - Reason or alternative
+   * - ``SolutionMethod``
+     - not ``diagon``
+     - only diagonalisation is implemented (no order-N, PEXSI, ELSI, CheSS, OMM, TranSIESTA)
+   * - ``PAO.BasisType``
+     - not ``split``
+     - only the split-norm basis is generated
+   * - ``DFTU.*``, ``LDAU.*`` (labels and blocks)
+     - present
+     - DFT+U is not implemented
+   * - ``ExternalElectricField``
+     - present
+     - external electric fields are not implemented
+   * - ``Slab.DipoleCorrection``, ``SlabDipoleCorrection``
+     - true
+     - dipole corrections are not implemented
+   * - ``Geometry.Hartree``, ``Geometry.Charge``
+     - present
+     - charge confinement / added potentials and charges are not implemented
+   * - ``kgrid.Cutoff``, ``kgrid.File``
+     - present
+     - give the k-grid as ``%block kgrid.MonkhorstPack`` or ``kgrid.MonkhorstPack [n1 n2 n3]``
+   * - ``SuperCell``
+     - present
+     - give the supercell geometry itself
+   * - ``Zmatrix``, ``ZM.*``
+     - present
+     - Z-matrix input is not implemented; give ``AtomicCoordinatesAndAtomicSpecies``
+   * - ``Geometry.Constraints``
+     - present
+     - constraints (of relaxations) are not implemented
+   * - ``AtomicCoordinatesOrigin``
+     - present
+     - shift the coordinates yourself
+   * - ``UseStructFile``
+     - true
+     - the geometry is read from the input file only
+   * - ``Spin.Spiral``, ``Spin.OrbitStrength``
+     - present
+     - spin spirals and scaled spin-orbit coupling are not implemented
+   * - ``DM.InitSpinAF``
+     - true
+     - antiferromagnetic starting moments are not generated; give ``%block DM.InitSpin``
+   * - ``SimulateDoping``, ``Harris_functional``
+     - true
+     - not implemented
+   * - ``XC.mix``
+     - present
+     - functional mixtures; use ``XC.Authors`` or ``LIBXC-<x>+<c>``
+   * - ``SyntheticAtoms``, ``PS.KBprojectors``, ``PS.lmax``
+     - present
+     - synthetic atoms are not supported; the projectors are those of the PSML file
+   * - ``SCF.Mixers``, ``SCF.Mixer.Kick``, ``SCF.Mixer.Kick.Weight``, ``DM.NumberKick``,
+       ``DM.KickMixingWeight``, ``SCF.Mixer.Variant``, ``SCF.Mixer.Restart``, ``SCF.Mixer.Linear.After``,
+       ``SCF.Mix.First``, ``DM.MixSCF1``, ``SCF.Mix.Spin``
+     - present
+     - SIESTA's mixer chains, kicks, variants and first-step options are not implemented; jsiesta mixes from the
+       first iteration with ``SCF.Mixer.Method``, ``.Weight`` and ``.History``
+   * - ``SCF.DM.Converge``, ``SCF.H.Converge``; ``SCF.EDM.Converge``
+     - false; true
+     - jsiesta always applies the dDmax and dHmax criteria; the EDM criterion is not implemented
+   * - ``SCF.Read.Charge.NetCDF``, ``SCF.Read.Deformation.Charge.NetCDF``
+     - true
+     - restarts from a charge density are not implemented (use ``.DM`` or ``.nc``)
+   * - ``MD.TypeOfRun``
+     - not a single point
+     - see the self-consistency table: relaxations and dynamics are not run
+   * - ``MD.VariableCell``
+     - true
+     - variable-cell relaxations are not implemented (the stress is computed)
+   * - ``BandPoints``, ``LocalDensityOfStates``, ``WaveFuncKPoints``
+     - present
+     - these analyses are not implemented; use ``%block BandLines`` and ``Results.eigenvalues_ev`` /
+       ``band_structure``
+   * - ``PDOS.kgrid.Cutoff``, ``DOS.kgrid.Cutoff``, ``PDOS.kgrid.File``
+     - present
+     - give the PDOS k-grid as ``%block PDOS.kgrid.MonkhorstPack``
+   * - ``TS.*``, ``TBT.*``
+     - present
+     - TranSIESTA / TBtrans (NEGF) are not implemented
+   * - ``Lua.Script``
+     - present
+     - Lua scripting is not supported
+   * - ``PAO.SplitTailNorm``, ``PAO.FixSplitTable``, ``PAO.NewSplitCode``, ``PAO.OldStylePolOrbs``
+     - true
+     - basis-generation options not implemented in jsiesta's generator
+   * - ``PAO.SoftDefault``, ``PAO.SoftInnerRadius``, ``PAO.SoftPotential``, ``PAO.Polarization.Scheme``,
+       ``PAO.EnergyPolarizationShift``, ``PAO.EnergyCutoff``, ``PAO.EnergyPolCutoff``, ``PAO.ContractionCutoff``
+     - present
+     - basis-generation options not implemented in jsiesta's generator (soft confinement is set per shell
+       with ``E`` in ``%block PAO.Basis``)
+
+.. _fdf-not-produced:
+
+Requested outputs that are not produced
+---------------------------------------
+
+When set to a true (or non-zero) value these give one warning line ``requested but not produced: ...``; the
+run goes on.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Label
+     - Output SIESTA would write
+   * - ``SaveRhoXC``, ``SaveTotalCharge``, ``SaveIonicCharge``, ``SaveBaderCharge``, ``SaveInitialChargeDensity``
+     - densities on the mesh (``.RHOXC``, ``.TOCH``, ``.IOCH``, ``.BADER``, ``.RHOINIT``); ``SaveRho`` and
+       ``SaveDeltaRho`` write cube files (:doc:`analysis`)
+   * - ``SaveHS``, ``Write.HSX``, ``WriteHS``
+     - ``.HSX`` / ``.HS``; ``CDF.Save T`` writes H and S to ``<label>.nc``
+   * - ``MullikenInSCF``, ``WriteVoronoiPop``
+     - Mulliken populations at every SCF step (the final ones are printed), Voronoi populations
+   * - ``COOP.Write``, ``WriteWaveFunctions``, ``WriteDenchar``
+     - ``.fullBZ.WFSX``, ``.WFS``, ``.PLD`` / ``.DIM``
+   * - ``WriteCoorXmol``, ``WriteCoorCerius``, ``WriteMDXmol``, ``WriteMDHistory``, ``WriteCoorStep.XYZ``
+     - ``.xyz``, ``.xtl``, ``.ANI``, ``.MD``
+   * - ``WriteIonPlotFiles``, ``XML.Write``, ``WriteDM.NetCDF``, ``WriteDMHS.NetCDF``
+     - ion plot files, ``.xml``, the netCDF density-matrix files
+
+.. _fdf-ignored:
+
+Accepted and ignored without a message
+--------------------------------------
+
+Print-control and performance options that cannot change the results: ``SystemName``, ``LongOutput``,
+``WriteCoorInitial``, ``WriteCoorStep``, ``WriteForces``, ``WriteKpoints``, ``WriteEigenvalues``,
+``WriteKbands``, ``WriteBands``, ``WriteDM``, ``WriteDM.End.Of.Cycle``, ``Write.DM``, ``WriteCoorPrecision``
+(jsiesta always writes the ``.DM``), ``NumberOfEigenStates`` (jsiesta computes all states), ``DirectPhi``,
+``BlockSize``, ``ProcessorY``, ``Mesh.ProcessorX/Y/Z``, ``UseSpatialDecomposition``,
+``UseDomainDecomposition``, ``TimerReportThreshold``, ``UseTreeTimer``, ``AllocReportLevel``,
+``AllocReportThreshold``, ``AtomicMass``, ``SCF.FreeE.Converge`` (the energy criterion is always applied), and
+every label starting with ``Diag.``, ``PEXSI.``, ``ELSI.``, ``OMM.``, ``ON.``, ``CheSS.``, ``Optim.`` or ``MD.``
+other than those in the tables above (they steer solvers that are not used and relaxations that are rejected).

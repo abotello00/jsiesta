@@ -323,16 +323,14 @@ class MappedBasisSpace:
         species_shells: dict[str, tuple[ShellOptConfig, ...]],
         xc: str = "PBE",
         frozen: dict[str, float] | None = None,
-        log_grid_step: float = 0.004,
+        log_grid_step: float = 0.001,
     ) -> None:
         self.specs = list(specs)
         self.species_shells = species_shells
         self.xc = xc
         self.log_grid_step = float(log_grid_step)
         self._intrinsic_frozen: dict[str, float] = {
-            sp.name: float(sp.lo)
-            for sp in self.specs
-            if sp.hi is not None and np.isclose(sp.hi, sp.lo)
+            sp.name: float(sp.lo) for sp in self.specs if sp.hi is not None and np.isclose(sp.hi, sp.lo)
         }
         self._frozen: dict[str, float] = dict(self._intrinsic_frozen)
         if frozen:
@@ -897,7 +895,9 @@ class BasisEnthalpyObjective:
         cache = self._sym_caches.get(i_tgt)
         if cache is None:
             tgt = self.targets[i_tgt]
-            cache = NativeSymmetrySetupCache(tgt.structure, tgt.k_grid, self.scf_config, k_shifts=tgt.k_shifts)
+            cache = NativeSymmetrySetupCache(
+                tgt.structure, tgt.k_grid, self.scf_config, k_shifts=tgt.k_shifts
+            )
             self._sym_caches[i_tgt] = cache
         return cache
 
@@ -1074,7 +1074,9 @@ class BasisEnthalpyObjective:
         """
         params, specs = self.space.decode_to_species_specs(u)
         species = {
-            sym: generate_species_from_psml(self.psml_paths[sym], basis_spec=sp_spec, xc=self.scf_config.xc_functional)[0]
+            sym: generate_species_from_psml(
+                self.psml_paths[sym], basis_spec=sp_spec, xc=self.scf_config.xc_functional
+            )[0]
             for sym, sp_spec in specs.items()
         }
         return params, specs, species
@@ -1128,7 +1130,9 @@ class BasisEnthalpyGradientObjective:
         for lbl, shells in space.species_shells.items():
             q_name = f"{lbl}_q"
             if q_name not in space._frozen:
-                raise ValueError(f"{lbl}: the gradient does not cover the species charge; build the space with optimize_q=False.")
+                raise ValueError(
+                    f"{lbl}: the gradient does not cover the species charge; build the space with optimize_q=False."
+                )
             valence = [sh for sh in shells if not sh.is_polarization]
             cont: list[ContinuousShell] = []
             for sh in valence:
@@ -1141,14 +1145,18 @@ class BasisEnthalpyGradientObjective:
                 par_l = sh.parent_l if sh.parent_l is not None else sh.l - 1
                 parents = [i for i, v in enumerate(valence) if v.l == par_l]
                 if sh.polarization_mode != "perturbative" or sh.n_zeta != 1 or not parents:
-                    raise NotImplementedError(f"{lbl}: a polarisation shell must be perturbative, single zeta, with a valence parent.")
+                    raise NotImplementedError(
+                        f"{lbl}: a polarisation shell must be perturbative, single zeta, with a valence parent."
+                    )
                 i_par = parents[-1]
                 cont[i_par] = dataclasses.replace(cont[i_par], n_polarization=1)
             self.atoms[lbl] = atom_reference(
                 self.psml_paths[lbl], tuple(cont), xc=space.xc, ionic_charge=float(space._frozen[q_name]), symbol=lbl,
                 table_radius=table_radius, n_table=int(round(table_radius * 60.0)) + 1,
             )  # fmt: skip
-            self._names[lbl] = [f"{lbl}_{n}_ha" if n.endswith("_v0") else f"{lbl}_{n}" for n in self.atoms[lbl].param_names]
+            self._names[lbl] = [
+                f"{lbl}_{n}_ha" if n.endswith("_v0") else f"{lbl}_{n}" for n in self.atoms[lbl].param_names
+            ]
 
         self.n_evaluations: int = 0
         self.n_gradients: int = 0
@@ -1185,9 +1193,8 @@ class BasisEnthalpyGradientObjective:
     def _specs(self, params: dict[str, float]) -> dict[str, SpeciesBasisSpec]:
         """Species specifications at ``params`` on the radial grid of the atom references.
 
-        The tables of ``generate_species_from_psml`` other than the orbitals depend on ``log_grid_step`` (D-077),
-        and the atom references are built at its default: a specification with another step would not give the
-        optimised energy in a normal calculation.
+        The atom references are built on the default radial grid (SIESTA's, D-080); the specifications carry the
+        same grid, so that a normal calculation with them gives the optimised energy.
         """
         step = float(SpeciesBasisSpec.__dataclass_fields__["log_grid_step"].default)  # type: ignore[arg-type]
         specs = self.space.species_specs_from_params(params)
@@ -1195,7 +1202,9 @@ class BasisEnthalpyGradientObjective:
 
     def _thetas(self, params: dict[str, float]) -> dict[str, np.ndarray]:
         """Parameter vector of each species in the order of the continuous generator."""
-        return {lbl: np.array([params[n] for n in names], dtype=np.float64) for lbl, names in self._names.items()}
+        return {
+            lbl: np.array([params[n] for n in names], dtype=np.float64) for lbl, names in self._names.items()
+        }
 
     def basis_at(self, u: np.ndarray) -> tuple[dict[str, float], dict[str, SpeciesBasisSpec], dict[str, Any]]:
         """Basis described by the unconstrained vector ``u``.
@@ -1379,15 +1388,20 @@ def default_opt_space_from_psml(
     )
 
 
+# bounds of the BOBYQA search in the unconstrained coordinates (several periods of both mappings), as in SiestaOpt
+_BOBYQA_BOUND = 5.0 * math.pi
+
+
 def optimize_basis_enthalpy(
     objective: BasisEnthalpyObjective | BasisEnthalpyGradientObjective,
     *,
-    method: Literal["nm", "powell", "de", "de+nm", "lbfgs"] = "nm",
+    method: Literal["nm", "powell", "de", "de+nm", "lbfgs", "bobyqa"] = "nm",
     max_evaluations: int | None = 40,
     seed: int = 42,
     enthalpy_tol_ev: float | None = None,
     tol_iterations: int = 2,
     initial_u: np.ndarray | None = None,
+    method_options: dict[str, Any] | None = None,
 ) -> BasisOptimizationResult:
     r"""Minimize Basis Enthalpy :math:`H_{\text{basis}}` over explicit ``(rc, V0, ri, q)``.
 
@@ -1395,7 +1409,9 @@ def optimize_basis_enthalpy(
         Minimizes the scalar ``BasisEnthalpyObjective`` in the unconstrained arccos-mapped
         coordinate space using derivative-free local (Nelder-Mead, Powell) or global + local
         (``de``, ``de+nm``) optimization, or, with a :class:`BasisEnthalpyGradientObjective`, the
-        quasi-Newton method L-BFGS with the analytic gradient (``lbfgs``).
+        quasi-Newton method L-BFGS with the analytic gradient (``lbfgs``). ``bobyqa`` is the
+        derivative-free trust-region method of Powell, which interpolates the enthalpy with a quadratic
+        model on ``2 ndim + 1`` points and shrinks the trust radius from ``rhobeg`` to ``rhoend``.
 
     Algorithm:
         Starts from ``objective.initial_u()``, enforces the ``max_evaluations`` budget,
@@ -1403,14 +1419,19 @@ def optimize_basis_enthalpy(
         :class:`BasisOptimizationResult`. With ``enthalpy_tol_ev`` the L-BFGS run stops after the first
         iteration at which the best enthalpy found is less than ``enthalpy_tol_ev`` below the best
         enthalpy ``tol_iterations`` iterations earlier. An iteration is one accepted line search, so
-        trial steps that raise the enthalpy do not end the run.
+        trial steps that raise the enthalpy do not end the run. ``bobyqa`` calls ``pybobyqa.solve``
+        (package Py-BOBYQA, imported on use) with the bounds :math:`\pm 5\pi` on every coordinate, as
+        ``SiestaOpt`` does, and stops at the trust radius ``rhoend`` or at the budget. It takes either
+        objective and uses the value only, so with a :class:`BasisEnthalpyGradientObjective` the enthalpy
+        is that of the continuous orbital generator and no gradient is computed.
 
     Parameters:
         objective: Configured :class:`BasisEnthalpyObjective`.
-        method: Optimization algorithm (``"nm"``, ``"powell"``, ``"de"``, ``"de+nm"`` or ``"lbfgs"``;
-            the last one needs a :class:`BasisEnthalpyGradientObjective`).
-        max_evaluations: Maximum number of SCF evaluations, or ``None`` for no limit (``lbfgs`` only,
-            together with ``enthalpy_tol_ev``). L-BFGS completes the line search in progress.
+        method: Optimization algorithm (``"nm"``, ``"powell"``, ``"de"``, ``"de+nm"``, ``"bobyqa"`` or
+            ``"lbfgs"``; the last one needs a :class:`BasisEnthalpyGradientObjective`).
+        max_evaluations: Maximum number of SCF evaluations, or ``None`` for no limit (``lbfgs`` together
+            with ``enthalpy_tol_ev``, or ``bobyqa``, which then ends at ``rhoend``). L-BFGS completes the
+            line search in progress. BOBYQA needs ``2 ndim + 1`` evaluations to build its first model.
         seed: Random seed for stochastic global search (``de`` / ``de+nm``).
         enthalpy_tol_ev: Convergence threshold on the decrease of the basis enthalpy in eV (per cell,
             weighted mean over the training structures), ``lbfgs`` only. ``None`` leaves the stopping
@@ -1419,6 +1440,9 @@ def optimize_basis_enthalpy(
         initial_u: Starting vector in the coordinates of the objective (default ``objective.initial_u()``).
             Passing the ``best_u`` of an earlier result restarts the method there, for L-BFGS with an
             empty curvature memory; the history of the objective continues.
+        method_options: Keyword arguments of ``pybobyqa.solve`` for ``bobyqa`` (for example ``rhobeg``,
+            ``rhoend``, ``npt``), which replace the defaults ``rhoend = 1e-5`` and ``maxfun`` from
+            ``max_evaluations``. Lengths are in the unconstrained coordinates. Not used by other methods.
 
     Returns:
         :class:`BasisOptimizationResult` containing best basis parameters and PyTrees.
@@ -1433,10 +1457,14 @@ def optimize_basis_enthalpy(
     u0 = objective.initial_u() if initial_u is None else np.array(initial_u, dtype=np.float64)
     ndim = len(u0)
     algo = method.lower()
-    if algo != "lbfgs" and (enthalpy_tol_ev is not None or max_evaluations is None):
-        raise ValueError("enthalpy_tol_ev and max_evaluations=None are available for method 'lbfgs' only.")
-    if max_evaluations is None and enthalpy_tol_ev is None:
+    if algo != "lbfgs" and enthalpy_tol_ev is not None:
+        raise ValueError("enthalpy_tol_ev is available for method 'lbfgs' only.")
+    if algo not in ("lbfgs", "bobyqa") and max_evaluations is None:
+        raise ValueError("max_evaluations=None is available for the methods 'lbfgs' and 'bobyqa' only.")
+    if algo == "lbfgs" and max_evaluations is None and enthalpy_tol_ev is None:
         raise ValueError("An unlimited budget needs a convergence threshold (enthalpy_tol_ev).")
+    if method_options and algo != "bobyqa":
+        raise ValueError("method_options is available for method 'bobyqa' only.")
     budget = 10**9 if max_evaluations is None else max(1, max_evaluations)
     message = "ok"
 
@@ -1472,6 +1500,16 @@ def optimize_basis_enthalpy(
                 if converged
                 else f"not converged to {enthalpy_tol_ev:g} eV ({n_it} iterations)"
             )
+    elif algo == "bobyqa":
+        try:
+            import pybobyqa
+        except ImportError as exc:
+            raise ImportError("method 'bobyqa' needs the package Py-BOBYQA (pip install Py-BOBYQA).") from exc
+        options: dict[str, Any] = {"rhoend": 1e-5, "maxfun": budget, "do_logging": False}
+        options.update(method_options or {})
+        bound = np.full(ndim, _BOBYQA_BOUND)
+        solution = pybobyqa.solve(lambda u: float(objective(u)), u0, bounds=(-bound, bound), **options)
+        message = f"bobyqa: {solution.msg}"
     elif algo == "nm":
         minimize(
             objective,
@@ -1510,7 +1548,9 @@ def optimize_basis_enthalpy(
                 options={"maxfev": rem, "xatol": 1e-4, "fatol": 1e-5},
             )
     else:
-        raise ValueError(f"Unsupported optimizer method {method!r}; expected 'nm', 'powell', 'de', 'de+nm' or 'lbfgs'.")
+        raise ValueError(
+            f"Unsupported optimizer method {method!r}; expected 'nm', 'powell', 'de', 'de+nm', 'bobyqa' or 'lbfgs'."
+        )
 
     best_u = objective.best_u if objective.best_u is not None else u0
     best_params, best_specs, best_species = objective.basis_at(best_u)
@@ -1573,7 +1613,9 @@ def format_pao_basis_block(species_specs: dict[str, SpeciesBasisSpec]) -> str:
         parent_ls = {sh.l for sh in main}
         missing = sorted(set(pol_of) - parent_ls)
         if missing:
-            raise ValueError(f"{sym}: perturbative polarisation of l={missing} has no parent shell in the basis.")
+            raise ValueError(
+                f"{sym}: perturbative polarisation of l={missing} has no parent shell in the basis."
+            )
         lines.append(f"  {sym}  {len(main)}  {round(sp.ionic_charge, 5) + 0.0:.5f}")
         for sh in main:
             rcs = sh.rc_list or (5.0,) * sh.n_zeta
@@ -1582,8 +1624,8 @@ def format_pao_basis_block(species_specs: dict[str, SpeciesBasisSpec]) -> str:
             hdr = [f"n={n_out}", f"{sh.l}", f"{sh.n_zeta}"]
             if sh.l in pol_of and sh is max((m for m in main if m.l == sh.l), key=lambda m: m.n):
                 hdr.append(f"P {pol_of[sh.l].n_zeta}")
-            if sh.v0_ha != 0.0 or sh.ri_bohr > 0.0:
-                hdr.append(f"E {2.0 * sh.v0_ha:.3f} {sh.ri_bohr:.4f}")
+            # always written: SIESTA 5 gives a shell without the E option a soft confinement of its own
+            hdr.append(f"E {2.0 * sh.v0_ha:.3f} {sh.ri_bohr:.4f}")
             lines.append("  " + "  ".join(hdr))
             lines.append("    " + " ".join(f"{r:.4f}" for r in rcs))
             lines.append("    " + " ".join("1.0000" for _ in rcs))

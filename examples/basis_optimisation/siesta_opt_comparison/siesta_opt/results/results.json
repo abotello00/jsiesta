@@ -1,0 +1,30 @@
+{
+  "basis_sizes": [
+    "DZP"
+  ],
+  "total_evaluations": 97,
+  "results": {
+    "DZP": {
+      "basis_size": "DZP",
+      "best_enthalpy_ev": -229.706261,
+      "n_evaluations": 97,
+      "success": true,
+      "message": "ok",
+      "pao_basis_block": "%block pao-basis\n  Si  3  0.14917\n  n=3  0  2  E 4.597 3.7360\n    5.6781 4.3961\n    1.0000 1.0000\n  n=3  1  2  E 1.912 5.1054\n    6.6133 5.6133\n    1.0000 1.0000\n  n=3  2  1  E 39.387 2.7883\n    4.4684\n    1.0000\n%endblock pao-basis\n",
+      "best_params": {
+        "Si_ionic_charge": 0.1492,
+        "Si_3s_rc_z1": 5.6781,
+        "Si_3s_vcte": 4.5966,
+        "Si_3s_rc_z2": 4.3961,
+        "Si_3s_rinn": 3.736,
+        "Si_3p_rc_z1": 6.6133,
+        "Si_3p_vcte": 1.9116,
+        "Si_3p_rc_z2": 5.6133,
+        "Si_3p_rinn": 5.1054,
+        "Si_3d_rc_z1": 4.4684,
+        "Si_3d_vcte": 39.3869,
+        "Si_3d_rinn": 2.7883
+      }
+    }
+  }
+}

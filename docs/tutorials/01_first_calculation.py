@@ -157,9 +157,11 @@ print("time for the SCF (s):", round(results.timings["scf"], 2), "->", round(sym
 # %% [markdown]
 # ## Checking an input without running it
 #
-# `jsiesta input.fdf --check` reads the input, builds the basis and stops. It also shows the most useful
-# warning of the program: keywords that were **not used**. Below, `MeshCutof` is misspelt and `MD.Steps` asks
-# for a relaxation that jsiesta does not do.
+# `jsiesta input.fdf --check` does the whole set-up of a run without the SCF: it reads the input, builds the
+# basis, the k-points and the mesh, and reports the closest atoms and an estimate of the memory. It also checks
+# the keywords. Below, `MeshCutof` is misspelt and `MD.Steps` asks for a relaxation that jsiesta does not do.
+# Both would make the run differ from what the input describes, so jsiesta stops with an error (exit status 2)
+# that lists them; `--ignore-unsupported` would continue without them.
 
 # %%
 (WORK / "typo.fdf").write_text(fdf + "MeshCutof 300 Ry\nMD.TypeOfRun CG\nMD.Steps 50\n")
@@ -167,7 +169,8 @@ check = subprocess.run(
     [sys.executable, "-m", "jax_siesta", "typo.fdf", "--pseudo-dir", str(PSEUDOS), "--check"],
     cwd=WORK, capture_output=True, text=True,
 )
-print("\n".join(line for line in check.stdout.splitlines() if "WARNING" in line or "check" in line))
+print("exit status:", check.returncode)
+print(check.stderr)
 
 # %% [markdown]
 # ## Exercises

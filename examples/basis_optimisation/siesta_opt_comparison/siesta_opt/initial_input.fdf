@@ -1,0 +1,53 @@
+SystemLabel  input
+NumberOfAtoms  2
+NumberOfSpecies  1
+
+%block ChemicalSpeciesLabel
+  1  14  Si
+%endblock ChemicalSpeciesLabel
+
+LatticeConstant  1.0 Ang
+%block LatticeVectors
+  0.000000  2.735000  2.735000
+  2.735000  0.000000  2.735000
+  2.735000  2.735000  0.000000
+%endblock LatticeVectors
+
+AtomicCoordinatesFormat  Ang
+%block AtomicCoordinatesAndAtomicSpecies
+  0.000000  0.000000  0.000000  1
+  1.367500  1.367500  1.367500  1
+%endblock AtomicCoordinatesAndAtomicSpecies
+
+%block pao-basis
+  Si  3  -0.00000
+  n=3  0  2  E 40.000 3.0920
+    5.3920 4.0920
+    1.0000 1.0000
+  n=3  1  2  E 40.000 4.5440
+    6.8440 5.5440
+    1.0000 1.0000
+  n=3  2  1  E 40.000 4.4752
+    5.4752
+    1.0000
+%endblock pao-basis
+
+%block Kgrid_Monkhorst_Pack
+  6  0  0  0.0
+  0  6  0  0.0
+  0  0  6  0.0
+%endblock Kgrid_Monkhorst_Pack
+
+xc-functional  GGA
+xc-authors  PBE
+max-scfiterations  100
+dm-numberpulay  4
+dm-mixingweight  0.3
+dm-tolerance  1.e-5
+Solution-method  diagon
+mesh-cutoff  200 Ry
+electronic-temperature  25 meV
+SCF.H.Tolerance  1.e-4 eV
+Diag.ParallelOverK  true
+BasisPressure  0.05 GPa
+SaveRho  T

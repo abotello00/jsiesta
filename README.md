@@ -33,10 +33,11 @@ results.band_structure([("L", (.5, .5, .5)), ("Γ", (0, 0, 0)), ("X", (.5, 0, .5
 | | |
 |---|---|
 | [Getting started](https://abotello00.github.io/jsiesta/getting_started/index.html) | Installation and a first calculation |
+| [Features](https://abotello00.github.io/jsiesta/features/index.html) | What the code does, how each item is validated (reference, tolerance, test), what is missing and the roadmap |
 | [User guide](https://abotello00.github.io/jsiesta/user_guide/index.html) | The command, supported FDF keywords, Python interface, basis sets, restart files, differences from SIESTA |
-| [Tutorials](https://abotello00.github.io/jsiesta/tutorials/index.html) | Eight notebooks with exercises and solutions (`docs/tutorials`), also as plain Python scripts |
+| [Tutorials](https://abotello00.github.io/jsiesta/tutorials/index.html) | Thirteen tutorials (`docs/tutorials`): twelve notebooks with exercises, also as plain Python scripts (tutorial 9 holds the solutions), and a recorded charge self-consistent DFT+DMFT run (tutorial 11) |
 | [API reference](https://abotello00.github.io/jsiesta/api/index.html) | Organised by stage of the calculation, each with an introduction |
-| [`examples/`](examples/) | Ready-to-run inputs and PseudoDojo pseudopotentials for H, C, O, Si |
+| [`examples/`](examples/) | Ready-to-run inputs and PseudoDojo pseudopotentials for H, C, O, Si, Sr, V |
 
 Scope: static single points only (no relaxation or dynamics in the code itself; forces and stress are available to
 external optimisers), PSML pseudopotentials only.
@@ -50,19 +51,28 @@ external optimisers), PSML pseudopotentials only.
 
 ## What it does
 
+<!-- features:begin -->
+<!-- Generated from docs/features.toml by `python docs/_features.py --readme` (make features). -->
+
 | Area | Capability |
 |---|---|
-| Spin | `nspin` 1, 2, 4 (non-collinear) and 8 (spin–orbit) |
-| Exchange–correlation | LDA, GGA and meta-GGA (r2SCAN) through Libxc; hybrid functionals (HSE06, PBE0, B3LYP) for all spin modes, with forces and stress; DFT-D3(BJ) and rVV10 dispersion |
-| Symmetry | spglib space and magnetic groups, irreducible k-points, symmetrised density and energy-density matrices, symmetry-commensurate mesh |
-| SCF | Tikhonov–Pulay, Broyden and ADIIS mixers, adaptive trust-region controller, mandatory post-SCF `DM_out` evaluation, Harris energy |
-| Observables | Forces and stress at fixed (D, E) by automatic differentiation of the discrete energy, Mulliken moments |
-| Basis | SIESTA `.ion` import, PAO generator (`PAO.BasisSize` SZ to TZ2P, `PAO.Basis`), basis-enthalpy optimiser |
-| Interface | `jsiesta` command for SIESTA `.fdf` inputs, `Calculation` / `Results` Python API, band structures, `.FA` / `.EIG` / `.bands` output |
-| Restart files | SIESTA `.XV`, `.DM` and `.nc` (`CDF.Save`) read and written: start from a SIESTA geometry, density matrix or Hamiltonian, and leave files SIESTA can continue from |
-| GPU | CUDA kernels for the orbital–grid operations and their adjoints, device LDA/GGA XC, grid plans streamed from host memory when they do not fit |
+| Calculations | Total and free energy — validated; Forces and stress — validated; Exact neutral-atom pair energy — validated; Real-space mesh from MeshCutoff — validated; Eigenvalues and band structures — self-consistent; Spin moments — validated; Charged cells — experimental; Mulliken and Hirshfeld populations — self-consistent; Density of states and projected DOS — self-consistent |
+| Spin | Collinear spin — validated; Non-collinear spin — validated; Spin-orbit coupling — validated; Fully relativistic PSML without spin-orbit — validated; Fixed spin moment — validated |
+| Functionals | LDA and GGA — validated; meta-GGA (r2SCAN, SCAN, TPSS) — validated; Hybrid functionals (HSE06, PBE0, B3LYP) — validated; DFT-D3(BJ) dispersion — validated; rVV10 non-local correlation — validated |
+| Basis sets | PSML pseudopotentials — validated; SIESTA basis from .ion.xml — validated; Generated basis (SZ to TZ2P) — experimental; Explicit shells (PAO.Basis) — validated; Basis-enthalpy optimiser — self-consistent; Analytic gradient of the basis enthalpy — self-consistent; Basis assessment (equation of state, bands) — self-consistent |
+| k-points and symmetry | Monkhorst-Pack k-point grids — validated; Space-group symmetry — validated; Magnetic symmetry — validated; k/−k folding without symmetry and a chunked k-point loop — self-consistent |
+| SCF | Tikhonov-Pulay mixer with adaptive controller — self-consistent; Pulay, Broyden and ADIIS mixers — self-consistent; Harris energy — self-consistent; Fermi-Dirac occupations — validated; Methfessel-Paxton and cold smearing — validated |
+| Files | SIESTA .fdf input and the jsiesta command — self-consistent; Python interface — self-consistent; .DM and .XV restart files — validated; .nc file and Hamiltonian restart — self-consistent; Output files (.FA, .EIG, .bands, .json) — self-consistent; TRIQS and Wannier90 model files — self-consistent; ASE calculator and structure import/export — self-consistent; Density and potentials as cube files — self-consistent; Provenance of every run — self-consistent |
+| Beyond DFT | RPA polarisation and dielectric matrix — validated; Target bands and hopping integrals — self-consistent; Constrained-RPA interaction — self-consistent; Down-folding driver — self-consistent; Charge self-consistent DFT+DMFT — experimental |
+| Hardware | Threaded CPU kernels — self-consistent; CUDA kernels — self-consistent; Compilation reuse and cache — self-consistent; Measured sizes and timings — experimental; pip install that builds the compiled library — experimental |
+| Planned | Slab dipole and charged-cell corrections — phase 2; Grid-cell sampling — phase 2; Validation set in CI with frozen references — phase 2; Kerker-type preconditioner — phase 2; Partial-spectrum eigensolver — phase 3; Local resolution-of-identity exact exchange — phase 3; Charge confinement and scale factors in PAO.Basis — phase 3 |
+| Not implemented | Geometry relaxation, molecular dynamics, phonons; Pseudopotentials other than PSML; Order-N, PEXSI, ELSI, TranSIESTA; DFT+U; vdW-DF functionals other than rVV10; External electric field; MPI; Non-diagonal k-grids, kgrid.Cutoff, BandPoints; Ghost atoms, Z-matrix, constraints; Wavefunction, .PDOS.xml, COOP and .HSX outputs |
 
-The validation status of each item, with the test that checks it against an external reference, is kept in
+*validated*: a test compares it with an external code or published values; *self-consistent*: checked by identities, finite differences and round trips only; *experimental*: works in the cases tried, with known open limitations. References, tolerances, the tests that check each item, input keywords and limitations are on the [Features](https://abotello00.github.io/jsiesta/features/index.html) page of the documentation.
+<!-- features:end -->
+
+The table is generated from [docs/features.toml](docs/features.toml), which also feeds the Features page of the
+documentation; the live validation status of each item, with the test that checks it, is kept in
 [MEMORY.md](MEMORY.md).
 
 ## Layout
@@ -98,9 +108,10 @@ by editing the core kernels.
 
 ```bash
 make venv          # .venv from requirements-dev.txt (uv, Python 3.11), editable install
-make ffi           # cpp/build/libjsiesta_ffi with Libxc (from /opt/etsf or LIBXC_ROOT)
+make ffi           # cpp/build/libjsiesta_ffi with Libxc (LIBXC_ROOT, CMake package or pkg-config)
 make check         # ruff, mypy, Doxygen + Sphinx -W, knowledge graph, pytest with JUnit XML in reports/
-make tutorials     # execute docs/tutorials/*.py into notebooks (about 12 minutes on a laptop)
+make tutorials     # execute docs/tutorials/*.py into notebooks (about 55 minutes on a laptop, 40 of them for 12 and 13)
+make features      # regenerate the "What it does" table from docs/features.toml
 
 # the case runner used by the validation manifests: energies, forces and stress go to observables.json
 JAX_ENABLE_X64=True .venv/bin/python jax_siesta/testing/run_case.py \
@@ -166,7 +177,7 @@ and the SIESTA references, so they run with `make check` outside the CI. `make k
 rebuilds the knowledge graph in `kg/current/` (code entities, theory notes, decisions, validation edges) and the
 diagrams in `docs/architecture/`; `make kg-results` adds the pass/fail status of the last test run.
 `python kg/server_mcp.py` serves the graph to MCP clients (`resume_session_context`, `trace_physics_lineage`,
-`check_staleness`).
+`check_staleness`); it needs the `mcp` package (in `requirements-dev.txt`, or `pip install .[kg]`).
 
 ## Vendored tools
 
@@ -174,7 +185,8 @@ diagrams in `docs/architecture/`; `make kg-results` adds the pass/fail status of
 project. They index a SIESTA source tree for code navigation (`rebuild_index.py <siesta-source> indexes/default`,
 then `siesta_mcp.py indexes/default/current/docs.db`) and run manifest-driven numerical comparisons
 (`validation.py <manifest.json>`); `test_mcp.py` is a stdio smoke test of the MCP server. The evidence contract is
-[docs/design/EVIDENCE.md](docs/design/EVIDENCE.md).
+[docs/design/EVIDENCE.md](docs/design/EVIDENCE.md). These modules and `kg/` are run from a checkout of the repository
+and are not installed with the package.
 
 ## Design documents
 

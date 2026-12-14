@@ -405,7 +405,7 @@ def test_nc_round_trip_and_layout(tmp_path: Path, si, nspin: int) -> None:
 def test_fdf_restart_keywords(tmp_path: Path) -> None:
     fdf = tmp_path / "in.fdf"
     fdf.write_text(
-        "SystemLabel water\nDM.UseSaveDM T\nMD.UseSaveXV\nCDF.Save true\nSaveHS .false.\n"
+        "SystemLabel water\n%block LatticeVectors\n10 0 0\n0 10 0\n0 0 10\n%endblock LatticeVectors\nDM.UseSaveDM T\nMD.UseSaveXV\nCDF.Save true\nSaveHS .false.\n"
         "%block ChemicalSpeciesLabel\n1 8 O\n%endblock ChemicalSpeciesLabel\n"
         "%block AtomicCoordinatesAndAtomicSpecies\n0 0 0 1\n%endblock AtomicCoordinatesAndAtomicSpecies\n",
         encoding="utf-8",
@@ -413,7 +413,7 @@ def test_fdf_restart_keywords(tmp_path: Path) -> None:
     io = parse_fdf(fdf)["io"]
     assert io == {
         "system_label": "water", "use_save_xv": True, "use_save_dm": True, "dm_init_file": "water.DM",
-        "cdf_save": True, "save_hs": False, "must_converge": True,
+        "cdf_save": True, "save_hs": False, "must_converge": True, "forces_and_stress": True,
     }
 
 

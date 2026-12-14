@@ -18,7 +18,12 @@ from typing import Callable, Iterator, Mapping
 
 import pytest
 
-from jax_siesta.testing.external_refs import missing_refs, ref_path
+# The jsiesta command turns the persistent compilation cache on by default (in ~/.cache/jsiesta). Tests that call
+# cli.main must neither write there nor switch the cache on for the rest of the process: off unless the caller
+# chose a directory. Set before jax_siesta is imported, so that its import-time check sees it too.
+os.environ.setdefault("JSIESTA_COMPILATION_CACHE", "off")
+
+from jax_siesta.testing.external_refs import missing_refs, ref_path  # noqa: E402
 
 _MISSING: dict[str, list[str]] = {}
 

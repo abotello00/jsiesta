@@ -18,7 +18,6 @@ import numpy as np
 
 import jax_siesta as js
 from jax_siesta.app import write_bands
-from jax_siesta.scf import build_monkhorst_pack_mesh
 
 PSEUDOS = Path("../../examples/pseudos").resolve()
 WORK = Path("work/04")
@@ -105,17 +104,14 @@ print("\n".join((WORK / "si.bands").read_text().splitlines()[:5]))
 #
 # The density of states counts eigenvalues per unit energy, averaged over the Brillouin zone. We take the
 # eigenvalues on a 12 x 12 x 12 grid, much denser than the one used for self-consistency, and replace each one
-# by a Gaussian.
+# by a Gaussian. `Results.dos` does this with the converged Hamiltonian (a non-self-consistent calculation);
+# its `broadening_ev` is SIESTA's width parameter, sqrt(2) times the standard deviation of the Gaussian, and
+# the DOS counts both spins (two states per band). `Results.pdos` gives the same curve split over the orbitals.
 
 # %%
-dense = build_monkhorst_pack_mesh((12, 12, 12))
-eig = results.eigenvalues_ev(dense.kpoints_frac)[0]  # (n_k, n_bands)
-weights = np.asarray(dense.weights)
-
 energy = np.linspace(-14.0, 8.0, 800) + results.fermi_level_ev
-sigma = 0.10  # eV
-gauss = np.exp(-0.5 * ((energy[:, None, None] - eig[None]) / sigma) ** 2) / (sigma * np.sqrt(2.0 * np.pi))
-dos = 2.0 * np.einsum("ekb,k->e", gauss, weights)  # factor 2 for spin
+sigma = 0.10  # eV, standard deviation of the Gaussian
+dos = results.dos(k_grid=(12, 12, 12), energies=energy, broadening_ev=sigma * np.sqrt(2.0)).values[0]
 
 fig, ax = plt.subplots(figsize=(6, 3.2))
 ax.fill_between(energy - results.fermi_level_ev, dos, alpha=0.4)

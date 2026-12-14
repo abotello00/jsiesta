@@ -40,7 +40,7 @@ def silicon(a):
 
 # %%
 calc = js.Calculation.from_structure(
-    silicon(5.47), PSEUDOS, basis="DZP", k_grid=(6, 6, 6), xc_functional="PBE",
+    silicon(5.47), PSEUDOS, basis="DZP", k_grid=(6, 6, 6), xc_functional="PBE", mesh_cutoff_ry=150.0,
     use_symmetry=True, mesh_shape=(32, 32, 32),
 )
 lattice = np.linspace(5.25, 5.70, 7)

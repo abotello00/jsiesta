@@ -32,7 +32,7 @@ MESH = (16, 16, 16)
 
 def _system(cell_ang, symbols, positions_ang, basis: str):
     structure = make_structure(np.asarray(cell_ang), symbols, np.asarray(positions_ang))
-    calc = Calculation.from_structure(structure, pseudo_dir=PSEUDOS, basis=basis)
+    calc = Calculation.from_structure(structure, pseudo_dir=PSEUDOS, basis=basis, xc_functional="PBE", mesh_cutoff_ry=150.0)
     orbitals = PSMLBasisLoader().build_basis(structure, calc.species)
     pattern = build_sparse_pattern(structure, orbitals)
     two_center = TwoCenterEvaluator().evaluate(structure, orbitals, pattern, calc.config)

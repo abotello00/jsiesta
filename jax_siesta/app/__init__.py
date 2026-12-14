@@ -14,11 +14,22 @@ Algorithm:
 Invariants:
     - Nothing here adds physics: every number comes from the stage modules, which remain usable directly.
     - Input that is not understood is reported, never ignored silently.
+    - Options jsiesta does not implement are errors unless ignored explicitly; other input problems warn.
 
 SIESTA Mapping:
     ``siesta.F`` (program flow), ``siesta_init``, ``siesta_analysis`` and the output routines.
 """
 
+from jax_siesta.app.errors import (
+    InputError,
+    InstallationError,
+    JSiestaError,
+    JSiestaWarning,
+    NumericalBreakdownError,
+    SCFConvergenceError,
+    UnsupportedFeatureError,
+)
+from jax_siesta.app.defaults import USER_DEFAULTS
 from jax_siesta.app.assessment import (
     BandComparison,
     EquationOfState,
@@ -35,15 +46,33 @@ from jax_siesta.app.basis import (
     find_pseudopotential,
     parse_pao_basis_block,
 )
-from jax_siesta.app.calculation import BandStructure, Calculation, Results, make_structure
+from jax_siesta.app.calculation import (
+    BandStructure,
+    Calculation,
+    CheckReport,
+    ForcesNotComputedError,
+    Results,
+    estimate_memory_bytes,
+    make_structure,
+)
 from jax_siesta.app.outputs import band_lines_path, write_bands, write_eigenvalues, write_forces, write_outputs
 
 __all__ = [
+    "USER_DEFAULTS",
     "BandComparison",
     "BandStructure",
     "Calculation",
+    "CheckReport",
     "EquationOfState",
+    "InputError",
+    "InstallationError",
+    "JSiestaError",
+    "JSiestaWarning",
+    "NumericalBreakdownError",
     "Results",
+    "ForcesNotComputedError",
+    "SCFConvergenceError",
+    "UnsupportedFeatureError",
     "atomic_xc_name",
     "band_energies_on",
     "band_lines_path",
@@ -52,6 +81,7 @@ __all__ = [
     "compare_bands",
     "describe_species",
     "equation_of_state",
+    "estimate_memory_bytes",
     "find_pseudopotential",
     "fit_equation_of_state",
     "make_structure",

@@ -66,7 +66,7 @@ if state_path.exists():
         correction = a.mix * correction
 
 results = calc.run(
-    log=print, dm_correction=correction, initial_dm=None if previous is None else previous["dm"],
+    log=print, dm_correction=correction, initial_dm=None if previous is None else previous["dm"], must_converge=False,
 )
 if not results.converged:
     raise SystemExit("csc: the Kohn-Sham cycle did not converge")

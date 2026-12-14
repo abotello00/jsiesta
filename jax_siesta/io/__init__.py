@@ -9,7 +9,8 @@ Algorithm:
     Pure Python parsers with explicit unit conversion to internal atomic units
     (Bohr, Hartree) and structured JSON export compatible with ``validation.py``.
     ``siesta_files`` reads and writes SIESTA's ``.XV`` geometry, ``.DM`` density-matrix and ``.nc`` sparse-matrix
-    files, converting sparsity layout, spin components and units (Ry) to and from the jsiesta ones.
+    files, converting sparsity layout, spin components and units (Ry) to and from the jsiesta ones. ``cube`` writes
+    fields on the mesh as Gaussian cube and XSF files.
 
 Invariants:
     - Every exported observable carries explicit atomic or eV/Angstrom units.
@@ -20,6 +21,7 @@ SIESTA Mapping:
     ``m_ncdf_siesta`` for the restart files.
 """
 
+from jax_siesta.io.cube import read_cube, write_cube, write_xsf
 from jax_siesta.io.fdf import load_case_json, observables_to_validation_dict, parse_fdf, tokenize_fdf
 from jax_siesta.io.siesta_files import (
     MappingInfo,
@@ -65,6 +67,7 @@ __all__ = [
     "observables_to_validation_dict",
     "parse_fdf",
     "pattern_to_siesta",
+    "read_cube",
     "read_dm",
     "read_dm_file",
     "read_nc_restart",
@@ -74,9 +77,11 @@ __all__ = [
     "structure_from_nc",
     "structure_from_xv",
     "tokenize_fdf",
+    "write_cube",
     "write_dm",
     "write_dm_file",
     "write_restart_files",
     "write_siesta_nc",
+    "write_xsf",
     "write_xv",
 ]

@@ -83,7 +83,7 @@ def test_long_wavelength_limit_and_overlap_correction(small) -> None:
     # a cubic crystal: the same along another direction
     assert abs(resp.dielectric_constant(g_int, direction=(1.0, 0.0, 0.0), q_length=1e-3)[0] / eps_a[0] - 1.0) < 2e-3
     # without the correction the mesh error of the overlap, divided by |q|, takes over
-    raw = resp.dielectric_constant(g_int, q_length=1e-5, correct_overlap="none")
+    raw = resp.dielectric_constant(g_int, q_length=1e-7, correct_overlap="none")
     assert abs(raw[0] / eps_a[0] - 1.0) > 0.05
 
 

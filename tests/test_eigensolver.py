@@ -48,14 +48,16 @@ def test_precomputed_transform_is_identical_and_solves_the_pencil() -> None:
     np.testing.assert_allclose(np.asarray(e1), ref, atol=1e-10)
 
 
-def test_lowdin_branch_for_near_singular_overlap() -> None:
+def test_canonical_branch_for_near_singular_overlap() -> None:
+    """min eig(S) <= 1e-8 max eig(S): X = V diag(s^-1/2) with the column of the discarded direction exactly zero."""
     _, s = _random_pencil(2, 12, seed=2, min_s_eig=1e-9)
     x = np.asarray(batched_overlap_transform(s))
-    w, v = np.linalg.eigh(np.asarray(s))
-    inv_sqrt = np.where(w > 1e-10, 1.0 / np.sqrt(np.maximum(w, 1e-10)), 0.0)
-    # S^-1/2 is Hermitian (the Cholesky transform is triangular); its 1/sqrt(1e-9) column is conditioned to ~1e-7.
-    np.testing.assert_allclose(x, np.conj(np.swapaxes(x, 1, 2)), rtol=1e-6, atol=1e-6)
-    np.testing.assert_allclose(x, (v * inv_sqrt[:, None, :]) @ np.conj(np.swapaxes(v, 1, 2)), rtol=1e-6, atol=1e-6)
+    w = np.linalg.eigvalsh(np.asarray(s))
+    assert np.all(w[:, 0] <= eig_mod.OVERLAP_DROP_RELATIVE * w[:, -1])
+    col = np.linalg.norm(x, axis=1)  # norms of the columns, (n_k, m)
+    assert np.all(col[:, 0] == 0.0) and np.all(col[:, 1:] > 0.5)
+    xsx = np.conj(np.swapaxes(x, 1, 2)) @ np.asarray(s) @ x
+    np.testing.assert_allclose(xsx, np.broadcast_to(np.diag([0.0] + [1.0] * 11), (2, 12, 12)), atol=1e-12)
 
 
 @pytest.mark.parametrize("k_grid", [(1, 1, 1), (2, 2, 2)])
@@ -124,3 +126,167 @@ def test_gather_assembly_equals_scatter_assembly() -> None:
     scattered = jax.jit(lambda s_, d_: eig_mod._bloch_assemble(vals, s_, d_, shifts, kpts, n))(src, dst)
     assert eig_mod._assembly_plan(src, dst, n) is not None
     np.testing.assert_allclose(np.asarray(planned), np.asarray(scattered), atol=1e-13, rtol=0)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Rank-deficient overlap: canonical orthogonalisation, discarded directions never occupied, diagnostics
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+def _singular_pencil(m: int, tiny: tuple[float, ...], seed: int, cplx: bool) -> tuple[np.ndarray, np.ndarray]:
+    """Hermitian ``H`` with a spectrum around zero and ``S`` with eigenvalues ``tiny`` and the rest in [0.4, 2]."""
+    rng = np.random.default_rng(seed)
+    a = rng.standard_normal((m, m)) + (1j * rng.standard_normal((m, m)) if cplx else 0.0)
+    q, _ = np.linalg.qr(a)
+    s_eigs = np.concatenate([np.asarray(tiny), np.linspace(0.4, 2.0, m - len(tiny))])
+    s = (q * s_eigs) @ np.conj(q.T)
+    s = 0.5 * (s + np.conj(s.T))
+    b = rng.standard_normal((m, m)) + (1j * rng.standard_normal((m, m)) if cplx else 0.0)
+    h = 0.5 * (b + np.conj(b.T)) - 1.5 * s
+    return h, s
+
+
+def _projected_reference(h: np.ndarray, s: np.ndarray) -> np.ndarray:
+    """Eigenvalues of the pencil restricted to the range of ``S`` (null space projected out explicitly, SciPy)."""
+    import scipy.linalg as sla
+
+    w, v = sla.eigh(s)
+    keep = w > eig_mod.OVERLAP_DROP_RELATIVE * w.max()
+    p = v[:, keep] / np.sqrt(w[keep])
+    return np.asarray(sla.eigh(np.conj(p.T) @ h @ p, eigvals_only=True))
+
+
+def _dense_gamma_problem(m: int) -> tuple[Any, Any]:
+    """A one-cell pattern holding every ``(i, j)`` pair, and the Gamma point: solve() on dense test matrices."""
+    from jax_siesta.core.types import SparsePattern
+
+    src = np.repeat(np.arange(m), m)
+    dst = np.tile(np.arange(m), m)
+    pattern = SparsePattern(
+        n_orb=m,
+        n_super_cells=1,
+        nsc=(1, 1, 1),
+        cell_shifts=jnp.zeros((1, 3), dtype=jnp.int32),
+        src_orb=jnp.asarray(src, dtype=jnp.int32),
+        dst_unit_orb=jnp.asarray(dst, dtype=jnp.int32),
+        edge_cell_idx=jnp.zeros(m * m, dtype=jnp.int32),
+        edge_vectors=jnp.zeros((m * m, 3)),
+        row_ptr=jnp.asarray(np.arange(0, m * m + 1, m), dtype=jnp.int32),
+        transpose_edge_idx=jnp.asarray(dst * m + src, dtype=jnp.int32),
+    )
+    return pattern, build_monkhorst_pack_mesh((1, 1, 1))
+
+
+@pytest.mark.parametrize("tiny", [(1e-12,), (1e-13, 1e-12)])
+@pytest.mark.parametrize("cplx", [False, True])
+def test_rank_deficient_overlap_has_no_spurious_states(tiny: tuple[float, ...], cplx: bool) -> None:
+    m, n_null = 10, len(tiny)
+    pencils = [_singular_pencil(m, tiny, seed, cplx) for seed in (5, 6)]
+    h = jnp.asarray(np.stack([p[0] for p in pencils]))
+    s = jnp.asarray(np.stack([p[1] for p in pencils]))
+    evals, evecs = (np.asarray(v) for v in batched_generalized_eigh(h, s))
+    for k, (hk, sk) in enumerate(pencils):
+        ref = _projected_reference(hk, sk)
+        assert ref.shape == (m - n_null,)
+        np.testing.assert_allclose(evals[k, : m - n_null], ref, atol=1e-10, rtol=0)
+        # the discarded directions sort last, far above the physical spectrum, with zero coefficient vectors
+        assert np.all(evals[k, m - n_null :] > ref.max() + 0.99 * eig_mod.DISCARDED_STATE_SHIFT_HA)
+        assert np.max(np.abs(evecs[k][:, m - n_null :])) == 0.0
+        c = evecs[k][:, : m - n_null]
+        np.testing.assert_allclose(np.conj(c.T) @ sk @ c, np.eye(m - n_null), atol=1e-10)
+        # Galerkin condition in the retained space: the residual H C - S C eps is orthogonal to the range of S
+        w, v = np.linalg.eigh(sk)
+        v_kept = v[:, w > eig_mod.OVERLAP_DROP_RELATIVE * w.max()]
+        resid = hk @ c - sk @ c * evals[k, : m - n_null]
+        np.testing.assert_allclose(np.conj(v_kept.T) @ resid, 0.0, atol=1e-9)
+
+
+@pytest.mark.parametrize("n_el", [6.0, 16.0])
+def test_rank_deficient_overlap_full_solve_conserves_the_electron_count(n_el: float) -> None:
+    """Through ``solve``: Tr[D S] = N exactly and the Fermi level is that of the physical states (the former Löwdin
+    transform put a state at 0 Ha with no density; with 16 electrons it was occupied and two electrons were lost)."""
+    m = 10
+    h, s = _singular_pencil(m, (1e-12,), seed=7, cplx=False)
+    pattern, kmesh = _dense_gamma_problem(m)
+    solver = GeneralizedEigenSolver()
+    temp = 1e-3
+    dm, edm, mu, e_band, _ = solver.solve(jnp.asarray(h.reshape(1, -1)), jnp.asarray(s.reshape(-1)), pattern, kmesh,
+                                          n_el, temp, 1)  # fmt: skip
+    assert abs(float(jnp.sum(dm[0] * s.reshape(-1))) - n_el) < 1e-10
+    ref = _projected_reference(h, s)
+    n_occ = int(n_el // 2)
+    assert ref[n_occ - 1] < float(mu) < ref[n_occ]
+    np.testing.assert_allclose(float(e_band), 2.0 * np.sum(ref[:n_occ]), atol=1e-9)
+    np.testing.assert_allclose(float(jnp.sum(edm[0] * s.reshape(-1))), float(e_band), atol=1e-9)
+
+
+def test_well_conditioned_overlap_is_unchanged_bitwise() -> None:
+    """Cholesky branch: the transform is inv(L)^H and the spectrum that of eigh(X^H H X), bit for bit."""
+    h, s = _random_pencil(3, 16, seed=8)
+
+    def _old(hk: jax.Array, sk: jax.Array) -> tuple[jax.Array, jax.Array]:
+        s_sym = 0.5 * (sk + sk.conj().T)
+        x = jnp.linalg.inv(jnp.linalg.cholesky(s_sym)).conj().T
+        h_sym = 0.5 * (hk + hk.conj().T)
+        h_o = x.conj().T @ h_sym @ x
+        e, u = jnp.linalg.eigh(0.5 * (h_o + h_o.conj().T))
+        return e, x @ u
+
+    e_old, c_old = jax.vmap(_old)(h, s)
+    e_new, c_new = batched_generalized_eigh(h, s)
+    assert np.array_equal(np.asarray(e_old), np.asarray(e_new)) and np.array_equal(np.asarray(c_old), np.asarray(c_new))
+
+
+def test_overlap_conditioning_diagnostics_and_warnings() -> None:
+    import warnings
+
+    from jax_siesta.scf.driver import _overlap_transform_and_conditioning
+
+    m = 10
+    pattern, kmesh = _dense_gamma_problem(m)
+    _, s_bad = _singular_pencil(m, (1e-13, 1e-12), seed=9, cplx=False)
+    _, s_near = _singular_pencil(m, (3e-7,), seed=9, cplx=False)
+    _, s_good = _singular_pencil(m, (0.2,), seed=9, cplx=False)
+    for s_mat, n_drop, s_min in ((s_bad, 2, 1e-13), (s_near, 0, 3e-7), (s_good, 0, 0.2)):
+        cond = eig_mod.overlap_conditioning(jnp.asarray(s_mat.reshape(-1)), pattern, kmesh)
+        assert cond.n_discarded == (n_drop,) and cond.total_discarded == n_drop
+        assert abs(cond.min_eigenvalue - s_min) < 1e-14 + 1e-10 * s_min
+        assert abs(cond.max_eigenvalue - 2.0) < 1e-12 and cond.k_index_min == 0
+        assert "overlap: smallest eigenvalue" in cond.summary()
+        for nspin in (1, 4):
+            with warnings.catch_warnings(record=True) as rec:
+                warnings.simplefilter("always")
+                x, cond_scf = _overlap_transform_and_conditioning(
+                    jnp.asarray(s_mat.reshape(-1)), pattern, kmesh, None, nspin, nspin == 1
+                )
+            m_sp = 2 * m if nspin == 4 else m
+            assert x.shape == (1, m_sp, m_sp)
+            assert cond_scf.n_discarded == cond.n_discarded
+            assert abs(cond_scf.min_eigenvalue - cond.min_eigenvalue) < 1e-14 + 1e-10 * s_min
+            msgs = [str(w.message) for w in rec]
+            if n_drop:
+                assert len(msgs) == 1 and "2 eigen-direction(s)" in msgs[0] and "discarded" in msgs[0]
+            elif s_min < 1e-6:
+                assert len(msgs) == 1 and "close to linear dependence" in msgs[0]
+            else:
+                assert msgs == []
+
+
+def test_electron_count_check() -> None:
+    import warnings
+
+    from jax_siesta.scf.driver import _check_electron_count
+
+    overlap = jnp.asarray([1.0, 0.5, 0.5, 1.0])
+    dm = jnp.asarray([[1.0, 0.0, 0.0, 1.0]])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert _check_electron_count(dm, overlap, 2.0, 1) == 0.0
+    with pytest.warns(RuntimeWarning, match="Tr"):
+        _check_electron_count(dm, overlap, 2.0 + 1e-5, 1)
+    with pytest.raises(RuntimeError, match="electron count"):
+        _check_electron_count(dm, overlap, 2.01, 1)
+    # nspin 2 sums the channels; nspin 4 the real parts of uu and dd
+    assert _check_electron_count(jnp.stack([dm[0], dm[0]]), overlap, 4.0, 2) == 0.0
+    dm4 = jnp.stack([dm[0], dm[0], 0.3 * dm[0], 0.1 * dm[0]]).astype(jnp.complex128)
+    assert _check_electron_count(dm4, overlap, 4.0, 4) == 0.0

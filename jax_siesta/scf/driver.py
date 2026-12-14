@@ -6,7 +6,8 @@ Theory:
 
     1. Assemble :math:`H(\mathbf{R}) = H_0 + H_{\text{grid}}[D_{\text{in}}]`
     2. Solve :math:`H(\mathbf{k})C = S(\mathbf{k})C\varepsilon` across k-points
-    3. Build output density matrix :math:`D_{\text{out}}` and energy-density matrix :math:`E_{\text{out}}`
+    3. Build the output density matrix :math:`D_{\text{out}}` (the energy-density matrix :math:`E_{\text{out}}`
+       only once, from the states of the last iteration: nothing inside the loop uses it)
     4. Optional native symmetry projection :math:`D_{\text{out}} \leftarrow \mathcal{P}_{\text{sym}}(D_{\text{out}})`
     5. Evaluate residuals, adaptive trust-region / smearing controller, and mix
     6. Scatter :math:`\rho(\mathbf{r}) = \text{rhoofd}(D)` and optional grid symmetrization
@@ -27,6 +28,7 @@ SIESTA Mapping:
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
@@ -61,8 +63,20 @@ from jax_siesta.grid.mesh import (
 from jax_siesta.io.siesta_files import normalize_dm
 from jax_siesta.scf.controller import update_adaptive_state
 from jax_siesta.scf.descriptors import recommend_scf_defaults
-from jax_siesta.scf.eigensolver import AssemblyPlan, GeneralizedEigenSolver, bloch_assembly_plan
+from jax_siesta.scf.eigensolver import (
+    DROPPED_OCCUPATION_TOL,
+    AssemblyPlan,
+    CellPlan,
+    GeneralizedEigenSolver,
+    KSStates,
+    OverlapConditioning,
+    bloch_assembly_plan,
+    choose_k_batch_size,
+    conditioning_from_eigenvalues,
+    default_n_keep,
+)
 from jax_siesta.scf.mixer import TikhonovPulayMixer
+from jax_siesta.scf.occupations import COUNT_TOLERANCE_RELATIVE, occupation_kind, occupation_label, signed_occupations
 from jax_siesta.xc.dispersion import RVV10Dispersion
 from jax_siesta.xc.functional import LibxcFFIEvaluator, exact_exchange_spec
 
@@ -70,28 +84,46 @@ from jax_siesta.xc.functional import LibxcFFIEvaluator, exact_exchange_spec
 def build_monkhorst_pack_mesh(
     grid_shape: tuple[int, int, int],
     shifts: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    time_reversal: bool = False,
 ) -> KPointMesh:
-    r"""Construct an unreduced uniform Monkhorst-Pack Brillouin-zone mesh.
+    r"""Construct a uniform Monkhorst-Pack Brillouin-zone mesh, optionally with time-reversal pairs folded.
 
     Theory:
         Generates fractional wavevectors :math:`k_\alpha = (i_\alpha + s_\alpha)/N_\alpha`
         folded into :math:`(-1/2, 1/2]` with uniform weights :math:`w_q = 1 / (N_1 N_2 N_3)`.
+        Without spin-orbit coupling or non-collinear spin (``nspin`` 1 and 2) the sparse Hamiltonian is real, so
+        :math:`H(-\mathbf{k}) = H(\mathbf{k})^*`: the eigenvalues at :math:`\pm\mathbf{k}` coincide and the
+        eigenvectors are complex conjugate, so both contribute the same
+        :math:`\mathrm{Re}\, e^{-2\pi i\mathbf{k}\cdot\mathbf{T}} D_{\mathbf{k}}` to the real-space density
+        and energy-density matrices. One point of each pair with twice the weight gives the same results.
+        For ``nspin`` 4 and 8 time reversal also flips the spin and the pairs are not equivalent.
 
     Algorithm:
-        Cartesian product of 1D uniform fractional grids.
+        Cartesian product of 1D uniform fractional grids. With ``time_reversal``, the partner of grid point
+        :math:`i` is :math:`j \equiv -i - 2s \pmod N` per axis; it is on the grid only when every
+        :math:`2 s_\alpha` is an integer (unshifted or half-shifted grids), otherwise nothing is folded. Of each
+        pair the point with the lower index is kept with weight :math:`2/N_k`; a point that is its own partner
+        (every :math:`2k_\alpha` integer) keeps :math:`1/N_k`. The order of the kept points is that of the full
+        mesh.
 
     Parameters:
         grid_shape: Tuple ``(nk1, nk2, nk3)`` of positive integers.
-        shifts: Fractional grid offsets in ``[0, 1)``.
+        shifts: Fractional grid offsets in ``[0, 1)``, in units of the grid spacing.
+        time_reversal: Fold :math:`\mathbf{k}` and :math:`-\mathbf{k}`. Valid only for SCF runs with ``nspin``
+            1 or 2 that need nothing but k-point sums (density, energies, forces, stress). Consumers that need
+            the states on the full mesh (down-folding, band output per k-point) must use the default ``False``.
 
     Returns:
-        ``KPointMesh`` with ``is_ibz=False``.
+        ``KPointMesh`` with ``is_ibz=False``; ``used_time_reversal`` says whether pairs were folded.
 
     Invariants:
-        ``sum(weights) == 1.0``.
+        - ``sum(weights) == 1.0``.
+        - With ``time_reversal``, k-point sums of real-space quantities (``nspin`` 1, 2) equal those of the full
+          mesh up to rounding (about 1e-13 relative, measured on Si).
 
     SIESTA Mapping:
-        Replaces unreduced Monkhorst-Pack setup in ``kpoint_grid.F90``.
+        Replaces the Monkhorst-Pack setup in ``kpoint_grid.F90``, which by default also reduces the grid by
+        time reversal when spin-orbit coupling is off.
     """
     axes = []
     for n, sh in zip(grid_shape, shifts, strict=True):
@@ -102,13 +134,24 @@ def build_monkhorst_pack_mesh(
     kpts = np.stack([g0.ravel(), g1.ravel(), g2.ravel()], axis=-1)
     n_k = kpts.shape[0]
     weights = np.full((n_k,), 1.0 / float(n_k), dtype=np.float64)
+    folded = False
+    if time_reversal and all(abs(2.0 * float(s) - round(2.0 * float(s))) < 1e-9 for s in shifts):
+        dims = [int(n) for n in grid_shape]
+        idx = np.indices(dims).reshape(3, -1)  # grid indices in the order of kpts (C order, "ij" meshgrid)
+        partner = [(-idx[a] - int(round(2.0 * float(shifts[a])))) % dims[a] for a in range(3)]
+        p_flat = np.ravel_multi_index(tuple(partner), tuple(dims))
+        own = np.arange(n_k)
+        keep = p_flat >= own
+        weights = np.where(p_flat == own, 1.0, 2.0)[keep] / float(n_k)
+        kpts = kpts[keep]
+        folded = bool(np.any(~keep))
     return KPointMesh(
         kpoints_frac=jnp.asarray(kpts, dtype=jnp.float64),
         weights=jnp.asarray(weights, dtype=jnp.float64),
         grid_shape=grid_shape,
         shifts=shifts,
         is_ibz=False,
-        used_time_reversal=False,
+        used_time_reversal=folded,
     )
 
 
@@ -125,6 +168,114 @@ def _trace_dm_h(dm: jax.Array, h: jax.Array, nspin: int) -> jax.Array:
     if nspin == 2:
         return jnp.sum(jnp.real(dm) * jnp.real(h))
     return jnp.sum(jnp.real(dm[0]) * jnp.real(h[0]))
+
+
+#: After the SCF a warning is given when the electron count of the density matrix, Tr[D S], differs from the target
+#: by more than this fraction of it. The Fermi-level bisection fixes the count to about 1e-12 N and the symmetry
+#: projection preserves it, so a larger difference is structural (for example a correction matrix that adds charge).
+CHARGE_RESIDUAL_WARN_RELATIVE = 1.0e-6
+#: A difference above this many electrons raises: the density matrix, and with it the energy, forces and stress, is
+#: wrong (a charged cell by 1e-3 electrons moves the Hartree energy of a small cell by meV).
+CHARGE_RESIDUAL_ERROR_ELECTRONS = 1.0e-3
+
+
+def electron_count_residual(dm: jax.Array, overlap: jax.Array, n_electrons: float, nspin: int) -> float:
+    r"""Electron count of a sparse density matrix minus the target, :math:`\mathrm{Tr}[D S] - N`.
+
+    Theory:
+        :math:`\mathrm{Tr}[D S] = \sum_{\mu\nu\mathbf{T}} D_{\mu\nu}(\mathbf{T}) S_{\mu\nu}(\mathbf{T})` is the
+        number of electrons the density matrix holds (Mulliken total), exact for any basis; unlike the integral
+        of the density on the mesh it has no discretisation error.
+
+    Algorithm:
+        Sum over the edges of ``D * S`` for the charge channels (``uu + dd``, real parts for ``nspin`` 4 and 8).
+
+    Parameters:
+        dm: Density matrix ``(n_spin_mat, n_edges)`` (e.g. ``SCFState.dm_out``).
+        overlap: Overlap ``(n_edges,)`` on the same pattern.
+        n_electrons: Target electron count.
+        nspin: Spin mode ``1, 2, 4, 8``.
+
+    Returns:
+        :math:`\mathrm{Tr}[D S] - N` in electrons.
+
+    Invariants:
+        Zero to about 1e-12 N for the output of ``GeneralizedEigenSolver.solve``.
+
+    SIESTA Mapping:
+        The ``Qtot`` of SIESTA's Mulliken analysis minus the number of valence electrons.
+    """
+    d = jnp.real(dm[0]) if nspin == 1 else jnp.real(dm[0]) + jnp.real(dm[1])
+    return float(jnp.sum(d * jnp.real(overlap))) - float(n_electrons)
+
+
+def _check_electron_count(dm: jax.Array, overlap: jax.Array, n_electrons: float, nspin: int) -> float:
+    """``electron_count_residual``, with a warning above ``CHARGE_RESIDUAL_WARN_RELATIVE * N`` and an error above
+    ``CHARGE_RESIDUAL_ERROR_ELECTRONS``."""
+    res = electron_count_residual(dm, overlap, n_electrons, nspin)
+    if abs(res) > CHARGE_RESIDUAL_ERROR_ELECTRONS:
+        raise RuntimeError(
+            f"The density matrix holds Tr[D S] = {n_electrons + res:.8f} electrons instead of {n_electrons:.8f} "
+            f"(difference {res:+.3e}): the electron count is wrong, and so are the energy, forces and stress."
+        )
+    if abs(res) > CHARGE_RESIDUAL_WARN_RELATIVE * abs(n_electrons):
+        warnings.warn(
+            f"Tr[D S] - N = {res:+.3e} electrons after the SCF (more than {CHARGE_RESIDUAL_WARN_RELATIVE:g} N).",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+    return res
+
+
+def _check_occupation_count(states: KSStates | None, n_electrons: float, occupation: tuple[str, int]) -> None:
+    """Warn when the Fermi-level search did not meet the electron count to ``COUNT_TOLERANCE_RELATIVE * N``."""
+    if states is None or states.count_error is None:
+        return
+    err = float(states.count_error)
+    if not abs(err) <= COUNT_TOLERANCE_RELATIVE * max(abs(n_electrons), 1.0):
+        warnings.warn(
+            f"The Fermi level found for {occupation_label(*occupation)} occupations gives an electron count off by "
+            f"{err:+.3e} (more than {COUNT_TOLERANCE_RELATIVE:g} N). The occupations do not sum to the electron "
+            "count; check the smearing width and the spectrum.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+
+
+def _check_spin_moment(dm: jax.Array, overlap: jax.Array, spin_moment: float | None, corrected: bool) -> None:
+    """Warn when the moment of the density matrix, Tr[(D_up - D_down) S], differs from a fixed moment by > 1e-6."""
+    if spin_moment is None or corrected:
+        return
+    moment = float(jnp.sum((jnp.real(dm[0]) - jnp.real(dm[1])) * jnp.real(overlap)))
+    if abs(moment - spin_moment) > 1e-6:
+        warnings.warn(
+            f"Fixed spin moment {spin_moment:g} Bohr magnetons, but the density matrix has Tr[(D_up - D_down) S] = "
+            f"{moment:.8f}.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+
+
+def _check_fixed_spin_moment(
+    spin_moment: float, n_electrons: float, n_orb: int, nspin: int, sym_proj: SymmetryProjector | None
+) -> None:
+    """``ValueError`` for a fixed spin moment that cannot be honoured (spin mode, electron count, spin-flip symmetry)."""
+    if nspin != 2:
+        raise ValueError(f"A fixed spin moment needs nspin = 2 (collinear spin); this run has nspin = {nspin}.")
+    n_up, n_dn = 0.5 * (n_electrons + spin_moment), 0.5 * (n_electrons - spin_moment)
+    slack = 1e-9 * max(n_electrons, 1.0)
+    if min(n_up, n_dn) < -slack or max(n_up, n_dn) > n_orb + slack:
+        raise ValueError(
+            f"Fixed spin moment {spin_moment:g} with {n_electrons:g} electrons gives {n_up:g} up and {n_dn:g} down "
+            f"electrons; each channel must hold between 0 and {n_orb} (the number of orbitals)."
+        )
+    time_rev = getattr(getattr(sym_proj, "sg", None), "time_reversals", None)
+    if spin_moment != 0.0 and time_rev is not None and bool(np.any(np.asarray(time_rev))):
+        raise ValueError(
+            "The magnetic group of the starting moments has operations combined with time reversal (they exchange "
+            "the up and down channels and make the total moment zero), which contradicts a fixed spin moment of "
+            f"{spin_moment:g}. Give starting moments of one sign (ferromagnetic), or run without symmetry."
+        )
 
 
 def _pack_spinor6(m: jax.Array) -> jax.Array:
@@ -267,6 +418,17 @@ def _zeeman_seed(
     return out
 
 
+def _bands_to_keep(band_max_occ: jax.Array, n_keep: int) -> int:
+    """``n_keep``, or all bands when a band left out has ``|f|`` above ``DROPPED_OCCUPATION_TOL`` somewhere.
+
+    ``band_max_occ`` holds the largest ``|f|`` of each band, so negative (Methfessel-Paxton) occupations count.
+    """
+    occ = np.asarray(band_max_occ)
+    if n_keep < occ.shape[0] and float(np.max(occ[n_keep:])) > DROPPED_OCCUPATION_TOL:
+        return int(occ.shape[0])
+    return int(n_keep)
+
+
 class _StaticByIdentity:
     """Hashable-by-identity wrapper so an unhashable object (the symmetry engine) can be a static ``jit`` argument."""
 
@@ -288,45 +450,91 @@ class _StaticByIdentity:
 # large arrays are passed as the argument ``sym_arrays`` so that they are not baked into every compiled function.
 
 
-@partial(jax.jit, static_argnames=("nspin", "real_k"))
+@partial(jax.jit, static_argnames=("nspin", "real_k", "k_batch"))
 def _overlap_transform_compiled(
     s_sparse: jax.Array,
     pattern: SparsePattern,
     kmesh: KPointMesh,
-    plan: AssemblyPlan | None,
+    plan: AssemblyPlan | CellPlan | None,
     nspin: int,
     real_k: bool,
-) -> jax.Array:
-    return GeneralizedEigenSolver().overlap_transform(
-        s_sparse, pattern, kmesh, nspin, assembly_plan=plan, real_k=real_k
+    k_batch: int | None = None,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    return GeneralizedEigenSolver().overlap_transform_and_conditioning(
+        s_sparse, pattern, kmesh, nspin, k_batch_size=k_batch, assembly_plan=plan, real_k=real_k
     )
 
 
-@partial(jax.jit, static_argnames=("nspin", "real_k"))
-def _solve_compiled(
-    h_mat: jax.Array,
-    temp_val: jax.Array,
-    s_transform: jax.Array,
+def _overlap_transform_and_conditioning(
     s_sparse: jax.Array,
     pattern: SparsePattern,
     kmesh: KPointMesh,
-    plan: AssemblyPlan | None,
+    plan: AssemblyPlan | CellPlan | None,
+    nspin: int,
+    real_k: bool,
+    k_batch: int | None = None,
+) -> tuple[jax.Array, OverlapConditioning]:
+    """Orthogonalising transform of the run and the conditioning of S(k); warns once when S is near-singular."""
+    x, min_s, max_s, n_drop = _overlap_transform_compiled(
+        s_sparse, pattern, kmesh, plan, nspin=nspin, real_k=real_k, k_batch=k_batch
+    )
+    cond = conditioning_from_eigenvalues(min_s, max_s, n_drop, kmesh.kpoints_frac, spinor=nspin in (4, 8))
+    message = cond.warning()
+    if message is not None:
+        warnings.warn(message, RuntimeWarning, stacklevel=3)
+    return x, cond
+
+
+@partial(jax.jit, static_argnames=("nspin", "real_k", "k_batch", "occupation"))
+def _states_compiled(
+    h_mat: jax.Array,
+    temp_val: jax.Array,
+    s_transform: jax.Array,
+    pattern: SparsePattern,
+    kmesh: KPointMesh,
+    plan: AssemblyPlan | CellPlan | None,
     n_electrons: jax.Array,
     nspin: int,
     real_k: bool,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    return GeneralizedEigenSolver().solve(
-        h_mat,
-        s_sparse,
-        pattern,
-        kmesh,
-        n_electrons,
-        temp_val,
-        nspin,
-        s_transform=s_transform,
-        assembly_plan=plan,
-        real_k=real_k,
-    )
+    k_batch: int,
+    occupation: tuple[str, int] = ("fd", 0),
+    spin_moment: jax.Array | None = None,
+) -> KSStates:
+    """First pass of the solve (eigenstates, Fermi level(s), band energy, entropy); see ``eigen_states``.
+
+    ``occupation`` is static (``(kind, order)``); ``spin_moment`` is traced, so every fixed moment reuses one
+    compilation (``None``: no constraint).
+    """
+    return GeneralizedEigenSolver().eigen_states(
+        h_mat, None, pattern, kmesh, n_electrons, temp_val, nspin,
+        k_batch_size=k_batch, s_transform=s_transform, assembly_plan=plan, real_k=real_k, occupation=occupation,
+        spin_moment=spin_moment,
+    )  # fmt: skip
+
+
+@partial(jax.jit, static_argnames=("nspin", "real_k", "n_keep", "with_edm", "signed"))
+def _density_from_states_compiled(
+    states: KSStates,
+    pattern: SparsePattern,
+    kmesh: KPointMesh,
+    plan: AssemblyPlan | CellPlan | None,
+    nspin: int,
+    real_k: bool,
+    n_keep: int | None,
+    with_edm: bool,
+    signed: bool = False,
+) -> jax.Array:
+    """Second pass of the solve from the first ``n_keep`` bands of ``states``: D, or E with ``with_edm``.
+
+    ``signed`` selects the weighted product for occupations that can be negative (Methfessel-Paxton, order >= 1).
+    """
+    dm, edm = GeneralizedEigenSolver().density_from_states(
+        states, pattern, kmesh, nspin, n_keep=n_keep, with_edm=with_edm, real_k=real_k, with_dm=not with_edm,
+        assembly_plan=plan, signed=signed,
+    )  # fmt: skip
+    out = edm if with_edm else dm
+    assert out is not None
+    return out
 
 
 @partial(jax.jit, static_argnames=("mesh_shape", "nspin", "xc_functional", "use_rvv10", "n_edges", "sym"))
@@ -469,6 +677,24 @@ def run_scf(
         ``solve -> symmetrize -> grid_potential -> residual -> controller -> mix``,
         and returns the final ``SCFState`` holding unmixed ``dm_out`` and ``edm_out``.
 
+        A mesh with time-reversal pairs folded (``build_monkhorst_pack_mesh(..., time_reversal=True)``) is
+        refused for ``nspin`` 4 and 8.
+
+        Occupations follow ``config.occupation_function`` / ``config.mp_order`` (``jax_siesta.scf.occupations``)
+        with width ``electronic_temp_ha``; every energy of the loop (in-flight Kohn-Sham, Harris) carries the
+        generalised entropy term of that function. With ``config.fixed_spin_moment`` (``nspin`` 2) each channel
+        has its own Fermi level (``SCFState.fermi_levels_spin_ha``; ``fermi_level_ha`` is their mean); the
+        constraint is checked against the electron count and the orbitals, and refused when the symmetry engine
+        has operations with time reversal (they would symmetrise the moment to zero). After the SCF the count of the
+        occupations (``KSStates.count_error``) and the moment of the density matrix are checked (warnings).
+
+        The solve has two compiled passes (``GeneralizedEigenSolver.eigen_states`` and ``density_from_states``)
+        over chunks of k-points (``choose_k_batch_size``, ``JSIESTA_K_BATCH``). The density matrix uses the lowest
+        ``default_n_keep`` bands and falls back to all bands, for the rest of the run, as soon as the first band
+        left out has an occupation above ``DROPPED_OCCUPATION_TOL`` at some k-point. The energy-density matrix is
+        only consumed after the SCF (forces, stress, restart files), so it is built once, from the states of the
+        last iteration (and symmetry-projected), at every exit of the loop.
+
         Warm start. ``initial_dm`` (e.g. from ``jax_siesta.io.read_dm``) replaces the cold-start density matrix;
         it is rescaled to the electron count and symmetry-projected, and the first Hamiltonian is ``H[D]`` as in
         a SIESTA restart. ``initial_h`` (e.g. from ``jax_siesta.io.read_nc_restart``) is used as the first input
@@ -513,6 +739,18 @@ def run_scf(
     n_electrons = basis.total_valence_electrons - config.net_charge
     if n_electrons <= 0.0 or structure.n_atoms == 0:
         raise ValueError("Invalid electron count or empty structure.")
+    occupation = occupation_kind(config.occupation_function, config.mp_order)
+    signed = signed_occupations(*occupation)
+    spin_moment = config.fixed_spin_moment
+    if spin_moment is not None:
+        _check_fixed_spin_moment(spin_moment, n_electrons, basis.n_orb, config.nspin, sym_proj)
+    if config.nspin in (4, 8) and not kmesh.is_ibz and kmesh.used_time_reversal and kmesh.n_k < int(
+        np.prod(kmesh.grid_shape)
+    ):
+        raise ValueError(
+            "This k-mesh has k / -k pairs folded (build_monkhorst_pack_mesh(..., time_reversal=True)); that is only "
+            f"valid for nspin 1 and 2: with nspin={config.nspin} time reversal also flips the spin. Use the full mesh."
+        )
     if exact_exchange is None and exact_exchange_spec(config.xc_functional).is_hybrid:
         from jax_siesta.hfx import build_exact_exchange
 
@@ -534,23 +772,54 @@ def run_scf(
     # assembly tables and the real-arithmetic flag come from the concrete pattern, once (see bloch_assembly_plan).
     assembly_plan, real_k = bloch_assembly_plan(pattern, kmesh, config.nspin)
     n_electrons_arr = jnp.asarray(n_electrons, dtype=jnp.float64)
-    s_transform = _overlap_transform_compiled(
-        two_center.overlap, pattern, kmesh, assembly_plan, nspin=config.nspin, real_k=real_k
+    # The k-points are solved in chunks whose size follows from the shapes and a memory budget (static, so one
+    # compilation serves every geometry with the same shapes); see choose_k_batch_size and JSIESTA_K_BATCH.
+    n_basis = pattern.n_orb * (2 if config.nspin in (4, 8) else 1)
+    k_batch = choose_k_batch_size(kmesh.n_k, pattern.n_edges, n_basis, 2 if config.nspin == 2 else 1)
+    # Directions of a (near-)singular S are discarded there, with a warning (see OverlapConditioning).
+    s_transform, _ = _overlap_transform_and_conditioning(
+        two_center.overlap, pattern, kmesh, assembly_plan, config.nspin, real_k, k_batch=k_batch
     )
+    # D is built from the lowest n_keep bands (occupied + margin); when the first band left out is occupied above
+    # DROPPED_OCCUPATION_TOL at some k-point (high temperature, many states near the Fermi level) all bands are
+    # used from then on.
+    band_limit = [default_n_keep(n_electrons, config.nspin, n_basis)]
 
-    def solve_jit(h_mat: jax.Array, temp_val: float, s_x: jax.Array):  # type: ignore[no-untyped-def]
-        return _solve_compiled(
+    spin_moment_arr = None if spin_moment is None else jnp.asarray(spin_moment, dtype=jnp.float64)
+
+    def states_jit(h_mat: jax.Array, temp_val: float, s_x: jax.Array) -> KSStates:
+        return _states_compiled(
             h_mat,
             jnp.asarray(temp_val, dtype=jnp.float64),
             s_x,
-            two_center.overlap,
             pattern,
             kmesh,
             assembly_plan,
             n_electrons_arr,
             nspin=config.nspin,
             real_k=real_k,
+            k_batch=k_batch,
+            occupation=occupation,
+            spin_moment=spin_moment_arr,
         )
+
+    def density_jit(states: KSStates, with_edm: bool) -> jax.Array:
+        band_limit[0] = _bands_to_keep(states.band_max_occ, band_limit[0])
+        n_keep = band_limit[0] if band_limit[0] < n_basis else None
+        return _density_from_states_compiled(
+            states, pattern, kmesh, assembly_plan,
+            nspin=config.nspin, real_k=real_k, n_keep=n_keep, with_edm=with_edm, signed=signed,
+        )  # fmt: skip
+
+    def solve_dm(h_mat: jax.Array, temp_val: float) -> jax.Array:
+        return density_jit(states_jit(h_mat, temp_val, s_transform), False)
+
+    def final_edm(states: KSStates | None, like: jax.Array) -> jax.Array:
+        # E is only consumed after the SCF (forces, stress, restart files): built once, from the last states.
+        if states is None:
+            return jnp.zeros_like(like)
+        edm = density_jit(states, True)
+        return sym_proj.project_matrix(edm, config.nspin) if sym_proj is not None else edm
 
     h0 = build_h0_sparse(two_center, config.nspin)
     if exact_exchange is not None and config.nspin in (4, 8):
@@ -588,7 +857,7 @@ def run_scf(
         )
     elif initial_h is not None:
         # Warm start from a stored Hamiltonian alone: the starting density matrix is the one it produces.
-        dm_init = solve_jit(initial_h.astype(h0.dtype), config.electronic_temp_ha, s_transform)[0]
+        dm_init = solve_dm(initial_h.astype(h0.dtype), config.electronic_temp_ha)
     else:
         # Cold start: diagonalise the seed (+ an on-site Zeeman term for magnetic runs).
         zeeman = _zeeman_seed(structure, basis, pattern, two_center.overlap, config.nspin)
@@ -598,7 +867,7 @@ def run_scf(
             if config.nspin in (4, 8):
                 h_init = h_init.at[2].add(jnp.asarray(zeeman[1]))
                 h_init = h_init.at[3].add(jnp.asarray(-zeeman[2]))
-        dm_init = solve_jit(h_init, config.electronic_temp_ha, s_transform)[0]
+        dm_init = solve_dm(h_init, config.electronic_temp_ha)
     if sym_proj is not None:
         dm_init = sym_proj.project_matrix(dm_init, config.nspin)
 
@@ -688,13 +957,20 @@ def run_scf(
     prev_free_e = 0.0
     dm_in = dm_init
     h_cur = h_in
+    # electrons the output density matrix must hold (a correction matrix may carry charge of its own)
+    n_target_dm = n_electrons + (
+        electron_count_residual(dm_correction, two_center.overlap, 0.0, config.nspin) if dm_correction is not None else 0.0
+    )
 
+    states: KSStates | None = None
     for _ in range(config.max_scf_iterations):
         temp_cur = float(state.active_temp_ha)
-        dm_out, edm_out, mu_f, e_band, entropy = solve_jit(h_cur, temp_cur, s_transform)
+        states = None  # release the previous iteration's eigenvectors before the next solve
+        states = states_jit(h_cur, temp_cur, s_transform)
+        dm_out = density_jit(states, False)
+        mu_f, e_band, entropy = states.fermi_ha, states.e_band_ha, states.entropy_ha
         if sym_proj is not None:
             dm_out = sym_proj.project_matrix(dm_out, config.nspin)
-            edm_out = sym_proj.project_matrix(edm_out, config.nspin)
         if dm_correction is not None:
             # Occupation change of a correlated subspace: it joins the output density, and its one-body energy
             # Tr[dD H_in] joins the band energy so that the in-flight energies keep their meaning.
@@ -733,12 +1009,12 @@ def run_scf(
             h_sparse=h_cur,
             dm_in=dm_in,
             dm_out=dm_out,
-            edm_out=edm_out,
             fermi_level_ha=mu_f,
             entropy_ha=entropy,
             last_scf_free_e_ha=free_e_scf,
             harris_energy_ha=harris_e,
             harris_provenance=harris_provenance,
+            fermi_levels_spin_ha=states.fermi_spin_ha if spin_moment is not None else None,
         )
         if callback is not None:
             callback(
@@ -753,9 +1029,12 @@ def run_scf(
                 }
             )
         if outcome == "numerical_breakdown":
-            return state, mesh_shape
+            return replace(state, edm_out=final_edm(states, state.dm_out)), mesh_shape
         if converged:
-            return state, mesh_shape
+            _check_electron_count(state.dm_out, two_center.overlap, n_target_dm, config.nspin)
+            _check_occupation_count(states, n_electrons, occupation)
+            _check_spin_moment(state.dm_out, two_center.overlap, spin_moment, dm_correction is not None)
+            return replace(state, edm_out=final_edm(states, state.dm_out)), mesh_shape
 
         if config.mix_target == "Hamiltonian" and mix_h_imag:
             adiis_aux = (_pack_spinor6(dm_out), free_e_scf) if config.mixer_variant == "adiis" else None
@@ -797,4 +1076,8 @@ def run_scf(
             if sym_proj is not None:
                 h_cur = sym_proj.project_matrix(h_cur, config.nspin)
 
-    return replace(state, converged=False, outcome="iteration_cap_exhausted"), mesh_shape
+    _check_electron_count(state.dm_out, two_center.overlap, n_target_dm, config.nspin)
+    _check_occupation_count(states, n_electrons, occupation)
+    _check_spin_moment(state.dm_out, two_center.overlap, spin_moment, dm_correction is not None)
+    edm_final = final_edm(states, state.dm_out)
+    return replace(state, edm_out=edm_final, converged=False, outcome="iteration_cap_exhausted"), mesh_shape

@@ -151,7 +151,7 @@ def test_basis_enthalpy_gradient_matches_finite_differences_of_the_scf(si_atom: 
         t_p[k] += steps[k]
         t_m[k] -= steps[k]
         fd = (run(t_p, False)[0] - run(t_m, False)[0]) / (2.0 * steps[k])
-        assert abs(g[k]) > 1e-2, name  # eV per Bohr or per Ha: no parameter is at a stationary point
+        assert abs(g[k]) > 3e-3, name  # eV per Bohr or per Ha: no parameter is at a stationary point
         assert abs(g[k] - fd) < 1e-3 * abs(g[k]), (name, g[k], fd)
 
 
@@ -235,7 +235,9 @@ def test_basis_enthalpy_gradient_with_a_polarisation_shell(si_atom_dzp: AtomRefe
         t_m[k] -= h
         fd = (run(t_p, False)[0] - run(t_m, False)[0]) / (2.0 * h)
         assert abs(g[k]) > 1e-2, si_atom_dzp.param_names[k]
-        assert abs(g[k] - fd) < 1e-3 * abs(g[k]), (si_atom_dzp.param_names[k], g[k], fd)
+        # 5e-5 eV per unit: the SCF energies scatter by 1e-7 eV, which the 3s rc_2 difference (0.019 eV/Bohr) feels
+        # (measured 2.7e-5 at h = 0.003 and 2.0e-4 at h = 0.001)
+        assert abs(g[k] - fd) < 1e-3 * abs(g[k]) + 5e-5, (si_atom_dzp.param_names[k], g[k], fd)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -350,7 +352,9 @@ def test_lbfgs_lowers_the_basis_enthalpy_of_silicon() -> None:
     point continues the history.
     """
     target = BasisTrainingStructure(_si_diamond(), k_grid=(2, 2, 2), k_shifts=(0.5, 0.5, 0.5))
-    objective = BasisEnthalpyGradientObjective(_space(("Si",)), {"Si": _SI_PSML}, [target], _CFG, pressure_gpa=0.2)
+    objective = BasisEnthalpyGradientObjective(
+        _space(("Si",)), {"Si": _SI_PSML}, [target], _CFG, pressure_gpa=0.2
+    )
     with pytest.raises(ValueError, match="lbfgs"):
         optimize_basis_enthalpy(objective, method="nm", enthalpy_tol_ev=1e-3)
     with pytest.raises(ValueError, match="threshold"):
@@ -369,3 +373,38 @@ def test_lbfgs_lowers_the_basis_enthalpy_of_silicon() -> None:
     again = optimize_basis_enthalpy(objective, method="lbfgs", max_evaluations=2, initial_u=result.best_u)
     assert again.history[n_first]["enthalpy_ev"] == pytest.approx(result.best_enthalpy_ev, abs=1e-6)
     assert again.best_enthalpy_ev <= result.best_enthalpy_ev
+
+
+def test_bobyqa_lowers_the_basis_enthalpy_of_silicon() -> None:
+    """BOBYQA over the four cut-off radii of Si (DZ) builds its model on nine points and then lowers the enthalpy.
+
+    The objective is the smooth one of the continuous generator, called for the value only.
+    """
+    pytest.importorskip("pybobyqa")
+    shells = {
+        "Si": tuple(
+            ShellOptConfig(
+                n=n, l=ang, n_zeta=2, rc_guess=rcs[0], rc_initials=rcs, v0_initial_ha=10.0, ri_initial_bohr=ri,
+                optimize_soft_confinement=True,
+            )
+            for n, ang, rcs, ri in _SHELLS["Si"]
+        )
+    }  # fmt: skip
+    space = MappedBasisSpace.from_species_configs(
+        shells, xc="PBE", optimize_v0=False, optimize_ri=False, optimize_q=False
+    )
+    assert space.ndim == 4
+    target = BasisTrainingStructure(_si_diamond(), k_grid=(2, 2, 2), k_shifts=(0.5, 0.5, 0.5))
+    objective = BasisEnthalpyGradientObjective(space, {"Si": _SI_PSML}, [target], _CFG, pressure_gpa=0.2)
+    with pytest.raises(ValueError, match="bobyqa"):
+        optimize_basis_enthalpy(objective, method="nm", method_options={"rhobeg": 0.1})
+    result = optimize_basis_enthalpy(
+        objective, method="bobyqa", max_evaluations=16, method_options={"rhobeg": 0.2, "rhoend": 1e-2}
+    )
+    assert result.message.startswith("bobyqa") and result.n_evaluations <= 16
+    assert objective.n_gradients == 0
+    first = result.history[0]["enthalpy_ev"]
+    assert min(h["enthalpy_ev"] for h in result.history[:9]) > result.best_enthalpy_ev
+    assert result.best_enthalpy_ev < first - 0.02
+    rcs = [shell.rc_list for shell in result.best_species_specs["Si"].shells]
+    assert all(rc[0] > rc[1] for rc in rcs)

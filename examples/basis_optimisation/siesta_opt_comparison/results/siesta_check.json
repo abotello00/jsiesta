@@ -1,0 +1,26 @@
+{
+ "start": {
+  "energy_ev": -229.727862,
+  "enthalpy_ev": -229.386452
+ },
+ "default_dzp": {
+  "energy_ev": -230.011861,
+  "enthalpy_ev": -229.633622
+ },
+ "siesta_opt": {
+  "energy_ev": -230.02534,
+  "enthalpy_ev": -229.706261
+ },
+ "jsiesta_matched": {
+  "energy_ev": -230.088561,
+  "enthalpy_ev": -229.821181
+ },
+ "jsiesta_smooth": {
+  "energy_ev": -230.101272,
+  "enthalpy_ev": -229.79925
+ },
+ "jsiesta_lbfgs": {
+  "energy_ev": -230.095433,
+  "enthalpy_ev": -229.797175
+ }
+}

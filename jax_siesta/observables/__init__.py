@@ -13,6 +13,9 @@ Algorithm:
     accumulates analytical two-center, reciprocal Hartree, XC, dispersion, and
     custom-VJP grid force/stress terms.
 
+    ``populations`` (Mulliken and Hirshfeld charges), ``dos`` (DOS, PDOS, frontier levels) and ``volumetric``
+    (densities and potentials on the mesh) are analyses of the converged state.
+
 Invariants:
     - ``dm_out_recomputed == True`` for converged runs; no silent fallback to
       in-flight ``last_scf_free_e``.
@@ -23,6 +26,38 @@ SIESTA Mapping:
 """
 
 from jax_siesta.observables.bands import band_energies, band_states
+from jax_siesta.observables.dos import (
+    DensityOfStates,
+    FrontierLevels,
+    ProjectedDensityOfStates,
+    density_of_states,
+    frontier_levels,
+)
 from jax_siesta.observables.forces import StaticObservableEvaluator
+from jax_siesta.observables.populations import (
+    HirshfeldPopulations,
+    MullikenPopulations,
+    hirshfeld_populations,
+    mulliken_populations,
+    overlap_populations,
+)
+from jax_siesta.observables.volumetric import GRID_FUNCTIONS, GridFunction, grid_functions
 
-__all__ = ["StaticObservableEvaluator", "band_energies", "band_states"]
+__all__ = [
+    "GRID_FUNCTIONS",
+    "DensityOfStates",
+    "FrontierLevels",
+    "GridFunction",
+    "HirshfeldPopulations",
+    "MullikenPopulations",
+    "ProjectedDensityOfStates",
+    "StaticObservableEvaluator",
+    "band_energies",
+    "band_states",
+    "density_of_states",
+    "frontier_levels",
+    "grid_functions",
+    "hirshfeld_populations",
+    "mulliken_populations",
+    "overlap_populations",
+]

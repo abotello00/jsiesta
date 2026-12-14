@@ -20,6 +20,10 @@ They can come from a SIESTA input file or from Python objects; both routes build
      - Input keywords that are understood, their defaults, and what happens with the rest
    * - :doc:`python_interface`
      - ``Calculation``, ``Results``, band structures, loops over structures and settings
+   * - :doc:`analysis`
+     - Mulliken and Hirshfeld charges, DOS and PDOS, densities and potentials as cube files, band gaps
+   * - :doc:`ase`
+     - The ASE calculator: relaxations, cell filters, equations of state, ASE file formats
    * - :doc:`pseudos_and_basis`
      - Pseudopotential files, basis sizes, ``PAO.Basis``, using SIESTA's basis, optimisation
    * - :doc:`restart_files`
@@ -40,6 +44,8 @@ Angstrom; the internal objects of the :doc:`../api/index` use Hartree atomic uni
    running
    fdf_reference
    python_interface
+   analysis
+   ase
    pseudos_and_basis
    restart_files
    performance

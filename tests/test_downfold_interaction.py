@@ -68,7 +68,7 @@ def test_hydrogen_orbital_against_radial_slater_integral() -> None:
     """One H orbital in a box: the bare ``(00|00)`` equals the radial integral ``F0`` of the orbital density."""
     box = 6.5
     structure = make_structure(np.eye(3) * box, ["H"], np.array([[0.2, 0.1, 0.3]]))
-    calc = Calculation.from_structure(structure, pseudo_dir=PSEUDOS, basis="SZ")
+    calc = Calculation.from_structure(structure, pseudo_dir=PSEUDOS, basis="SZ", xc_functional="PBE", mesh_cutoff_ry=150.0)
     basis = PSMLBasisLoader().build_basis(structure, calc.species)
     pattern = build_sparse_pattern(structure, basis)
     overlap = np.asarray(TwoCenterEvaluator().evaluate(structure, basis, pattern, calc.config).overlap)

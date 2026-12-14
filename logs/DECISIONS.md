@@ -2136,3 +2136,214 @@
 - **Tests:** `tests/test_basis_assessment.py` (fit on constructed data; alignment, window and refusals of
   `compare_bands`; Si DZP, pressure of the fitted curve against the stress tensor within 0.5 GPa),
   `test_lbfgs_lowers_the_basis_enthalpy_of_silicon` (stopping rule, unlimited budget, restart).
+
+## D-079: BOBYQA in the basis optimiser; timing against siesta-opt with SIESTA (2026-12-04)
+
+- **Why:** In the SIESTA-driven optimiser (`siesta-opt`, gitlab.com/abotello/Siesta_basis_opt) BOBYQA is the
+  preferred refinement method. The question was whether it fits jsiesta and what an optimisation costs by each route.
+- **Decision:** (a) `optimize_basis_enthalpy(method="bobyqa")` calls `pybobyqa.solve` (Py-BOBYQA, optional, imported
+  on use; extra `bobyqa` in `pyproject.toml`) with bounds of 5 pi on every unconstrained coordinate, as siesta-opt.
+  It takes either objective and the value only. `method_options` passes `rhobeg`, `rhoend`, `npt`;
+  `max_evaluations=None` is allowed (the run ends at `rhoend`). No enthalpy stopping rule for it. (b) The comparison
+  is a recorded run in `examples/basis_optimisation/siesta_opt_comparison`, with the parameter space of siesta-opt
+  read from a file so that both routes have the same bounds and starting vector.
+- **Effect:** Si DZP, 0.05 GPa, 6x6x6 k, 200 Ry, laptop (i7-10510U, 4 cores), BOBYQA `rhobeg` 0.15, `rhoend` 1e-3,
+  single runs. siesta-opt with SIESTA 5.4.2 on 4 MPI ranks: 97 evaluations, 292 s, 3.0 s each. jsiesta, same 12
+  parameters, symmetry on: 85 evaluations, 275 s, 3.2 s each. jsiesta on the 8-parameter space of the gradient
+  objective without symmetry: BOBYQA 132 evaluations, 692 s (5.2 s each), -229.9150 eV; L-BFGS 28 evaluations,
+  611 s (21.8 s each, SCF to 1e-7), -229.9167 eV. Test `test_bobyqa_lowers_the_basis_enthalpy_of_silicon` (18 s).
+- **Found:** (1) For the same `PAO.Basis` block jsiesta with its own generator is lower in energy than SIESTA: 59 meV
+  per cell for the default DZP, 102 meV at the soft-confined starting block (`log_grid_step` 0.022; 32 meV at
+  0.004), 124 to 152 meV at the final bases of the jsiesta routes. The offset is not constant (D-040 had 28 meV
+  for one DZ block). The basis of the jsiesta run in the siesta-opt space is, in SIESTA, 76 meV above the one
+  siesta-opt found (-229.6300 against -229.7063 eV; default DZP -229.6336). (2) The bases of the 8-parameter runs
+  are the lowest in SIESTA as well (-229.7881 and -229.7932 eV). (3) With the input on standard input, as siesta-opt
+  passes it, `mpirun` did not start SIESTA in the shell of these runs; a wrapper gives the input as an argument.
+  (4) siesta-opt names its extra `pybobyqa`, which PyPI does not have (the package is `Py-BOBYQA`).
+- **Not checked:** which part of the generator causes the offset; other machines, core counts, systems or repeated
+  timings; reuse of the density matrix between jsiesta evaluations; BOBYQA with a failed SCF (the value 1e10 enters
+  its model); the full test suite, `make check` and `make kg`.
+
+## D-080: Orbital generator aligned with SIESTA 5 (2026-12-07)
+
+- **Why:** For the same `PAO.Basis` block jsiesta with its own generator was 99 to 148 meV per cell below SIESTA
+  5.4.2 (D-079), and a basis optimised in jsiesta was not optimal in SIESTA. Bases must transfer to SIESTA.
+- **Decision:** `generate_species_from_psml` follows `atom.F` of SIESTA 5.4.2, read from its source.
+  (1) Radial grid `r_i = b (e^{a i} - 1)` with a = 0.001, b = 0.01 Bohr (`NewAParameter`, `NewBParameter`; fields
+  `log_grid_step`, `log_grid_b` of `SpeciesBasisSpec`); it was a = 0.022. (2) An explicit radius moves to the
+  nearest grid point and then to the next odd-numbered one (`Restricted.Radial.Grid`); a radius from the split
+  norm does not. (3) PSML tables are resampled with cubic splines, not linearly. (4) Second-zeta radius of a
+  preset size from sqrt(tail norm) = split norm (`PAO.SplitTailNorm`; `split_tail_norm=False` gives the SIESTA 4
+  rule). (5) A shell without soft confinement gets SIESTA 5's default, 40 Ry from 0.9 of the cut-off radius
+  (`PAO.SoftDefault`), in the preset sizes and in a block without `E`; a negative `ri_bohr` is a fraction of
+  the radius; the radius from the energy shift is that of the hard-wall orbital. `format_pao_basis_block` always
+  writes `E`. (6) Screening by the valence density of the file scaled to the ionic charge, as SIESTA; the
+  self-consistent atom is kept for a file without that density. (7) `PAO.EnergyShift` defaults to 0.01 Ry in the
+  fdf route and in `Calculation` (was 0.02). (8) With projectors in the radial equation the dense
+  diagonalisation is replaced by shift-invert Lanczos with banded solves and the Woodbury formula (equal to the
+  dense result to 1e-11; the Si fixture took 320 s per call on the new grid, now 0.7 s).
+- **Effect:** Si, 6x6x6 k, 200 Ry, laptop. Radii equal to SIESTA's to the six digits it prints; orbitals of a
+  block with ionic charge overlap SIESTA's to 3e-8 or better. Energy against SIESTA: start block of D-079 -4.0 meV
+  (was -99), earlier final basis -5.7 (was -148), default DZP -5.3 (was -146); with SIESTA's `.ion.xml` tables
+  jsiesta is -5.2, the same at 400 Ry. The continuous generator of `basis_grad` is 0.46 meV from the NumPy one at
+  the same radii. `examples/basis_optimisation/siesta_opt_comparison` rerun: final bases in jsiesta and in SIESTA
+  -229.8273 / -229.8212 (12 parameters, BOBYQA), -229.8057 / -229.7993 (8, BOBYQA), -229.8027 / -229.7972 eV
+  (8, L-BFGS), differences 6.1, 6.4, 5.5 meV; the 12-parameter basis is in SIESTA 115 meV below the result of
+  siesta-opt from the same start and 188 meV below the default DZP (single runs).
+- **Contributions before the change** (start block, against SIESTA's tables): grid 73 meV (with radii moved by up
+  to 0.07 Bohr), linear interpolation 21 (local potential in `V_NA` -28, projectors +12, core -3), self-consistent
+  ion 4.7 at q = 0.065; for the default DZP also the missing soft confinement and the split rule.
+- **Changed defaults:** every energy from a generated basis changes. The numbers of D-073 to D-078, of tutorials
+  12 and 13 and of `examples/basis_optimisation` (other than `siesta_opt_comparison`) were measured with the old
+  generator and are not redone. Tests adjusted: guards against a vanishing derivative in two finite-difference
+  tests (the reference point moved), a noise floor of 5e-5 eV per unit in one, the fdf default.
+- **Not checked:** the constant 5.2 meV (in Ena - Eions + DEna; not a mesh effect); elements other than Si,
+  semicore shells, `PAO.SplitNormH`, TZ sizes and a second polarisation orbital against SIESTA; PSML files without
+  semilocal potentials against SIESTA (SIESTA needs them); the Tier A fallback of `load_species`, which still
+  interpolates linearly.
+
+## D-081: Review round, Phase 0: inputs that cannot be honoured are errors; no silent numerical fallbacks; Features page (2026-12-14)
+
+- **Why:** A review of the code as a user would meet it (examples and about 40 deliberate input mistakes run on
+  the laptop; physics and efficiency by reading) found inputs that gave a different calculation with exit status 0:
+  `LatticeConstant 5.47 A` read as Bohr, a missing lattice run in a 1 Bohr cube, `DFTU.Proj`, `kgrid.Cutoff`,
+  `MeshCutof` reduced to one warning line, `SolutionMethod OMM` and `SaveRho` dropped without a message, an
+  unsupported functional that passed `--check` and then ended in a traceback. In the numerics: a radius of 6.0
+  Bohr when the energy-shift search found no root, a rank-deficient overlap transform that left spurious states
+  in the spectrum, and Libxc functionals that need the Laplacian evaluated with a Laplacian of zero. Three
+  hand-written feature lists (README, landing page, `MEMORY.md`) disagreed.
+- **Decision (input and interface; `io/fdf.py`, `app/`):** (1) Every number is read by one set of helpers
+  (Fortran `d` exponents everywhere); an unknown unit is an error that lists the accepted ones; a lattice is
+  required (`LatticeConstant` alone is not a cell; both lattice blocks are an error); block errors name the
+  block, the line and the expected fields; `NumberOfAtoms` and `NumberOfSpecies` are checked; the list form of
+  `kgrid.MonkhorstPack` is read. (2) Labels are classified: supported; accepted without effect (print control);
+  SIESTA options that change the calculation and are not implemented, and labels close to a supported one
+  (similarity 0.8 or more): `UnsupportedFeatureError`, exit status 2, all labels listed at once; requested
+  outputs that are not produced: one line; other unknown labels: a warning with a suggestion. The override is
+  `--ignore-unsupported` / `from_fdf(ignore_unsupported=True)`. Warnings go to the header, a final block,
+  standard error, `<label>.json`, `calc.info["warnings"]` and `warnings.warn(JSiestaWarning)`. (3) The functional
+  is resolved in `from_fdf`, `from_structure` and `with_config`; exceptions `JSiestaError`, `InputError`,
+  `UnsupportedFeatureError`, `InstallationError`, `SCFConvergenceError`, `NumericalBreakdownError`
+  (`app/errors.py`, subclasses of the built-in ones used before); exit status 2 input or installation, 1 not
+  converged, 3 numerical or internal, no traceback without `--traceback`. (4) `run(must_converge=None)` raises
+  `SCFConvergenceError` with `.results` unless `SCF.MustConverge F` or `must_converge=False`; the command writes
+  `.FA.unconverged`, `.EIG.unconverged`, `.bands.unconverged` for a run that did not converge. (5) One run
+  directory (`--out-dir`, else the current directory; `run_dir=` in Python) for reading and writing restart
+  files; `%include` and pseudopotentials stay relative to the input file. (6) One table of user defaults
+  (`app/defaults.py`: DZP, 0.01 Ry, LDA, 300 Ry, 300 K, 1 Bohr magneton per atom for `nspin` >= 2) for both
+  routes; the fields of `SCFConfig` keep their values (150 Ry, PBE) for the lower-level code and tests. Setting
+  names are validated; `electronic_temperature_k`; "options in effect" in the header and `"settings"` in the
+  json. (7) `--check` and `Calculation.check()` load the library, resolve the functional, build the pattern, the
+  k-points and the mesh, and print sizes, the closest pair of atoms (error below 0.2 Ang) and a memory estimate
+  with its formula. `core/ffi.py`: a `JSIESTA_FFI_LIB` that is not a file is an error.
+- **Decision (numerics):** (8) `pao_generator`: the energy-shift radius is searched in 2 to 12 Bohr first (same
+  radii as before, bit for bit), then down to 0.5 Bohr or out to the end of the grid minus 4 Bohr; an unbound
+  free state or no root raises `ValueError` naming the shell; the old split rule raises where it returned 0.72
+  of the radius. (9) `scf/eigensolver.py`: Cholesky when the smallest eigenvalue of S(k) exceeds 1e-8 of the
+  largest, else canonical orthogonalisation with the discarded directions as zero columns, whose states are
+  placed 1e3 Ha above the largest row sum of the reduced Hamiltonian (never occupied, zero coefficients).
+  `overlap_conditioning` and a line in the report; the driver warns below a ratio of 1e-6 and when directions are
+  discarded. `electron_count_residual` (Tr[D S] - N) is checked after the SCF: warning above 1e-6 N, error above
+  1e-3 electrons. (10) `xc/functional.py`: a Libxc meta-GGA flagged as needing the Laplacian is rejected at
+  resolution (flag read from Libxc through the loaded library, with a frozen list of the 48 ids of Libxc 6.2.2
+  as a second check). No C++ change.
+- **Decision (documentation and packaging):** `docs/features.toml` (68 entries: 23 validated, 18 self-consistent,
+  4 experimental, 13 planned, 10 not planned) is the one source of the Features page (second tab), of the summary
+  on the landing page and of the table in `README.md` (`docs/_features.py`, `make features`; the build fails on a
+  cited test, document, fdf label or Python name that does not exist). `mcp` moved to the extra `kg`; the vendored
+  modules and `kg` are no longer installed. No licence yet (owner's decision pending).
+- **Effect:** Si example: total energy -229.758466 eV before and after. With the old code a 6x6 overlap with one
+  eigenvalue 1e-12 and 8 electrons gave Tr[D S] = 6 and a Fermi level outside the gap; now 8 and inside. Results
+  for a well-conditioned overlap are bitwise equal (random pencils; Si fixture at three k-grids). Radii of the six
+  example pseudopotentials at 0.01 and 0.02 Ry are bitwise equal; none used the 6.0 Bohr radius. The synthetic
+  fixtures of `tests/fixtures/psml` did, for every p and d shell (unbound states): they now need explicit radii
+  (`test_hybrid_with_spin_orbit_coupling_for_an_atom`, `test_basis_enthalpy` smoke check). Full suite on the
+  laptop, 6 GB cap: 322 passed, 48 skipped (26 external references, 22 CUDA), 2 failed; of the two, the Co test
+  above passes after its change, and the strict Sphinx test failed on a package under construction at that moment
+  (the same build passed before and is to be rerun).
+- **Changed behaviour for existing inputs:** an input without a lattice, with an unknown unit, or with an
+  unimplemented option stops; options that were ignored without a message (`SCF.Mix.First`, `SCF.Mixer.Variant`,
+  `SCF.Mixers`, `SolutionMethod` other than `diagon`) are errors; `from_structure` without a functional or cutoff
+  now uses LDA and 300 Ry (tests and tutorials that relied on PBE and 150 Ry state them); `nspin` >= 2 without
+  moments starts from 1 Bohr magneton per atom; a run that does not converge raises in Python; overlap directions
+  with eigenvalues between 1e-10 and 1e-8 (absolute) were kept and are now discarded by the relative rule.
+- **Not checked:** the SIESTA parity tests (no SIESTA on this machine) and the GPU tests; the claim that SIESTA's
+  `atom.F` also stops for an unbound state (from memory, source not read); the Laplacian flag bit with Libxc 5 and
+  7; `--check` counts k-points before symmetry reduction; only tutorial 1 was executed again (3 and 9 changed by
+  one explicit keyword each); the quickstart sample output in the documentation is older than D-080.
+
+## D-082: Review round, Phase 1: ASE calculator, faster k-point solve, analysis output, occupation functions, fixed spin moment (2026-12-14)
+
+- **Why:** After D-081 the code refused wrong inputs but still lacked what makes single points usable: a driver for
+  relaxation, sensible cost with k-points, the output a SIESTA user asks for, and occupations for metals.
+- **Decision (ASE; `jax_siesta/interop/ase.py`):** `JSiesta(Calculator)` with energy, free energy, forces, stress
+  (jsiesta's stress is ASE's, (1/V) dF/d(strain); only the Voigt order is applied), moments; `Calculation.from_ase`,
+  `Results.to_ase`. The package stays "static single points": relaxation, equations of state and the rest are
+  ASE's. Species and basis are built once; each SCF starts from the previous density matrix mapped onto the new
+  sparse pattern by (row orbital, column orbital, lattice shift). `energy` is the energy extrapolated to zero
+  width (ASE's documented meaning), `free_energy` the one the forces derive from. A request for the energy alone
+  runs without forces; a later request for the same atoms adds them without an SCF. A cell with three independent
+  vectors is required; `pbc=False` only withholds the stress.
+- **Decision (solve; `scf/eigensolver.py`, `scf/driver.py`, `observables/bands.py`):** (1) Bloch sums as one matrix
+  product per lattice vector when n_cells N^2 <= 4 n_edges (`_cell_plan`), per edge otherwise. (2)
+  `build_monkhorst_pack_mesh(time_reversal=True)` folds k and -k for `nspin` 1 and 2 (used by `Calculation` when
+  symmetry is off; refused by `run_scf` for `nspin` 4 and 8). (3) Two-pass solve in k chunks from a memory budget
+  (64 MiB, `JSIESTA_K_BATCH`). (4) The energy-density matrix is built once after the loop; the density matrix from
+  the occupied bands plus a margin, with a fallback when a dropped band has an occupation above 1e-14 in magnitude; real phases at real k;
+  assembly tables on the device as int32. (5) Band energies without eigenvectors (host `eigvalsh`), one overlap
+  transform for the spin channels. Triangular solves in place of the explicit inverse were slower on the CPU and
+  are not used.
+- **Decision (analysis; `observables/populations.py`, `dos.py`, `volumetric.py`, `io/cube.py`):** Mulliken
+  populations in every report (`WriteMullikenPop` 1 per orbital, 2 atom-pair overlap populations), Hirshfeld
+  charges with the free-atom densities of the pseudopotential files (SIESTA uses the basis orbitals: numbers
+  differ), `Results.dos` / `pdos` and `%block ProjectedDensityOfStates` (`.DOS`, `.PDOS`, `.pdos.json`), mesh
+  functions (`rho`, `delta_rho`, `v_hartree`, `v_electrostatic`, `v_total`) as cube or XSF files for `SaveRho` and
+  related keywords, a line with HOMO, LUMO and gap. `run(compute_forces_stress=False)` /
+  `JSiesta.ForcesAndStress F`, and `Results.with_forces_and_stress()` to add them later.
+- **Decision (occupations; `scf/occupations.py`):** Fermi-Dirac, Gaussian, Methfessel-Paxton (order up to 10) and
+  cold smearing with x = (e - mu) / (k_B T) as in SIESTA; generalised entropy so that F = E - sigma S is
+  stationary; energy extrapolated to zero width E0 = (E + (p - 1) F) / p with p = 2 (Fermi-Dirac, Gaussian),
+  2N + 2 (Methfessel-Paxton of order N), 3 (cold). For functions whose count is not monotonic in the Fermi level
+  the search starts from the Gaussian root and scans +-8 sigma. Negative occupations use the weighted form of the
+  density matrix. Fixed spin moment (`Spin.Fix`, `Spin.Total`; `nspin` 2) with one Fermi level per channel;
+  `fermi_level_ev` is their mean.
+- **Decision (installation and provenance):** scikit-build-core builds `cpp/` on `pip install .` and puts the
+  library in `jax_siesta/_lib` (lookup: `JSIESTA_FFI_LIB`, the package, `cpp/build`); an editable install does not
+  run CMake, so `make venv` and `make ffi` work as before. Libxc is required by the build unless
+  `JSIESTA_USE_LIBXC=OFF` (it was a CMake warning); found through `LIBXC_ROOT`, a CMake package, `pkg-config`,
+  system directories. The build pins the header of `jaxlib` 0.4.x (a library built with the 0.4.38 header runs
+  under jaxlib 0.10.2; the reverse is refused at registration). The installed library carries the path of the
+  Libxc it was built with: a wheel is for the machine that built it. Release is the default build type. Every run
+  prints a provenance block (version, commit, libraries, compiled library, devices, threads, input and
+  pseudopotential checksums; `JSIESTA_PROVENANCE=minimal`) and stores it in `<label>.json` with
+  `schema_version` 1; `jsiesta --info`, `--quiet`, `--threads`, `--no-cache`; the compilation cache is on for the
+  command (`~/.cache/jsiesta`), opt-in from Python. Measured: wheel build 14 to 17 s; Si example from an installed
+  wheel -229.758466 eV; second run of the command with the cache 3.8 s against 5.9 s (Si), 3.7 against 5.8 s (H2O).
+- **Effect (laptop CPU, 8 cores, other jobs running, +-20 %):** solve per SCF iteration Si2 DZP 6x6x6 0.42 ->
+  0.04 s (0.028 s folded, 216 -> 112 k-points), the same with `nspin` 2 0.87 -> 0.06 s, Si8 2x2x2 0.137 ->
+  0.030 s, Si64 at Gamma 0.25 -> 0.18 s (the mesh part, about 2 s, is unchanged); D, E and forces within 1e-13 of
+  the earlier code; peak memory of the first case 750 -> 430 MiB; bands on the full mesh 3 to 5 times faster.
+  Without forces and stress: Si example 6.5 -> 5.1 s, H2O 2.7 -> 2.4 s (later runs of a process). ASE: stress
+  against ASE's numerical stress 1.7e-5 eV/Ang^3, forces 8e-6 eV/Ang; H2O relaxes in 3 BFGS steps, 35 SCF
+  iterations with the warm start against 42 (Si SZ, 3 steps: 22 against 16, worse); Si DZP at 100 Ry a0 5.490 Ang,
+  B0 90.4 GPa. Simple-cubic H, widths 0.05 to 0.3 eV: Fermi-Dirac F moves by 56 meV, E0 by 0.99 meV
+  (Fermi-Dirac), 0.13 meV (Methfessel-Paxton 1), 0.30 meV (cold). Fermi-Dirac results are bitwise as before.
+  dF/dm against (mu_up - mu_down) / 2: 3.7e-5 eV. Against SIESTA 5.4.2 with its basis (`User.Basis`), by hand
+  with `JSIESTA_SIESTA_BIN`: total energy 1.8e-5 eV and Fermi level 1.5e-5 eV for the three functions and for a
+  fixed moment. Full suite, 6 GB cap: 473 passed, 52 skipped (external references, CUDA), 0 failed; Sphinx -W clean.
+- **Changed behaviour:** `Results.kmesh`, `.EIG` and the report list the folded k-points for `nspin` 1 and 2 (as
+  SIESTA); the ASE `energy` of a default run is (E + F) / 2; `OccupationMPOrder` without `MP` and `Spin.Total`
+  without `Spin.Fix` are errors (SIESTA ignores them); `Results.downfold` refuses a run that is not Fermi-Dirac or
+  has a fixed moment.
+- **Upstream issue found:** SIESTA 5.4.2 prints, for cold smearing, a free energy with the entropy term of the
+  opposite sign (FreeEng - Total +3.16e-4 eV against -3.16e-4 eV here for simple-cubic H): its cold free energy
+  is not the energy its forces derive from.
+- **Confirmed, not fixed:** with symmetry every geometry recompiles six functions (2.6 of 5.5 s per geometry for
+  Si2): `_StaticByIdentity` hashes by identity, and the compiled code reads `_trev_sign_jax` and `_axial_rot_jax`
+  from the engine. Fix: pass those arrays through `jit_arrays()` / `bound()` and key the static argument on shapes.
+- **Not checked:** `nspin` 4 and 8, MD, NEB and vibrations through ASE; `.DOS` and `.PDOS` against files written
+  by SIESTA (layout from `pdos.F90`); GPU; the gated SIESTA tests in an unattended run (`siesta_bin` is not set in
+  `tests/external_refs.local.toml`); the memory model of the k chunks with the cell plan (conservative); tutorials
+  not executed again (tutorial 4 now calls `Results.dos`); the CUDA build through pip, macOS, the CI job and Libxc 5.2.3
+  (Ubuntu 24.04) were not run.
+

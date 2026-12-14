@@ -58,7 +58,22 @@ __version__ = "0.1.0"
 enable_compilation_cache()  # no-op unless JSIESTA_COMPILATION_CACHE names a directory
 
 # High-level interface (imported last: it uses the stage modules above).
-from jax_siesta.app.calculation import BandStructure, Calculation, Results, make_structure  # noqa: E402
+from jax_siesta.app.calculation import (  # noqa: E402
+    BandStructure,
+    Calculation,
+    ForcesNotComputedError,
+    Results,
+    make_structure,
+)
+from jax_siesta.app.errors import (  # noqa: E402
+    InputError,
+    InstallationError,
+    JSiestaError,
+    JSiestaWarning,
+    NumericalBreakdownError,
+    SCFConvergenceError,
+    UnsupportedFeatureError,
+)
 
 __all__ = [
     "BOHR_TO_ANGSTROM",
@@ -66,6 +81,14 @@ __all__ = [
     "Calculation",
     "Results",
     "make_structure",
+    "ForcesNotComputedError",
+    "InputError",
+    "InstallationError",
+    "JSiestaError",
+    "JSiestaWarning",
+    "NumericalBreakdownError",
+    "SCFConvergenceError",
+    "UnsupportedFeatureError",
     "HARTREE_TO_EV",
     "HARTREE_TO_RY",
     "BasisAndPseudos",

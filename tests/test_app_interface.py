@@ -17,7 +17,7 @@ import pytest
 import scipy.linalg
 
 import jax_siesta as js
-from jax_siesta.app import build_species, parse_pao_basis_block, write_outputs
+from jax_siesta.app import build_species, parse_pao_basis_block, report, write_outputs
 from jax_siesta.app.cli import main as jsiesta_main
 from jax_siesta.core.types import ANGSTROM_TO_BOHR, HARTREE_TO_EV, KB_HARTREE_PER_KELVIN
 from jax_siesta.io import parse_fdf, read_xv, tokenize_fdf
@@ -76,7 +76,10 @@ def test_fdf_front_end_keywords_units_includes_and_unused_labels(tmp_path: Path)
     assert names["chemicalspecieslabel"] == "Chemical_Species_Label" and len(blocks["atomiccoordinatesandatomicspecies"]) == 2
     assert scalars["meshcutoff"] == ["0.2", "mHa"]  # first definition wins, as in SIESTA
 
-    p = parse_fdf(fdf)
+    with pytest.raises(js.UnsupportedFeatureError) as err:  # a relaxation and DFT+U: not single points
+        parse_fdf(fdf)
+    assert set(err.value.labels) == {"MD.TypeOfRun", "LDAU.Proj"}
+    p = parse_fdf(fdf, ignore_unsupported=True)
     st, cfg = p["structure"], p["config"]
     cell = np.asarray(st.cell)  # columns
     a = 4.0 * ANGSTROM_TO_BOHR
@@ -93,22 +96,23 @@ def test_fdf_front_end_keywords_units_includes_and_unused_labels(tmp_path: Path)
     assert p["basis"]["size"] == "TZP" and p["basis"]["energy_shift_ha"] == pytest.approx(0.05 / HARTREE_TO_EV)
     assert p["basis"]["split_norm"] == 0.15 and p["basis"]["split_norm_h"] == 0.5
     assert p["io"]["system_label"] == "demo" and p["io"]["must_converge"] is False
-    assert p["unused"] == ["LDAU.Proj"]  # WriteForces is known and harmless; LDAU is not implemented
-    assert len(p["warnings"]) == 1 and "single points only" in p["warnings"][0]
+    assert p["unused"] == ["LDAU.Proj", "MD.TypeOfRun"]  # WriteForces is known and harmless
+    assert len(p["warnings"]) == 2 and any("single points only" in w for w in p["warnings"])
 
-    # SIESTA's defaults where the keyword is absent: LDA (CA), 300 Ry, 300 K, DZP, 0.02 Ry, Gamma point.
+    # SIESTA's defaults where the keyword is absent: LDA (CA), 300 Ry, 300 K, DZP, 0.01 Ry, Gamma point.
     bare = tmp_path / "bare.fdf"
     bare.write_text(
         "%block ChemicalSpeciesLabel\n 1 1 H\n%endblock ChemicalSpeciesLabel\nSpinPolarized T\n"
+        "%block LatticeVectors\n 8 0 0\n 0 8 0\n 0 0 8\n%endblock LatticeVectors\n"
         "%block AtomicCoordinatesAndAtomicSpecies\n 0 0 0 1\n%endblock AtomicCoordinatesAndAtomicSpecies\n"
     )
     q = parse_fdf(bare)
     assert q["config"].xc_functional == "LDA_PZ" and q["config"].mesh_cutoff_ry == 300.0 and q["config"].nspin == 2
     assert q["config"].electronic_temp_ha == pytest.approx(300.0 * KB_HARTREE_PER_KELVIN)
-    assert q["basis"]["size"] == "DZP" and q["basis"]["energy_shift_ha"] == pytest.approx(0.01)
+    assert q["basis"]["size"] == "DZP" and q["basis"]["energy_shift_ha"] == pytest.approx(0.005)  # 0.01 Ry, SIESTA 5
     assert q["k_grid"] == (1, 1, 1) and float(np.asarray(q["structure"].initial_moments)[0, 2]) == 1.0
 
-    for bad in ("Spin sideways\n", "OccupationFunction MP\n", "%block kgrid.MonkhorstPack\n 2 1 0\n 0 2 0\n 0 0 2\n%endblock\n"):
+    for bad in ("Spin sideways\n", "OccupationFunction Gauss\n", "Spin.Fix T\n", "%block kgrid.MonkhorstPack\n 2 1 0\n 0 2 0\n 0 0 2\n%endblock\n"):
         wrong = tmp_path / "wrong.fdf"
         wrong.write_text(bare.read_text().replace("SpinPolarized T\n", "") + bad)
         with pytest.raises(ValueError):
@@ -160,8 +164,9 @@ def test_pao_basis_block_reader_inverts_the_writer_and_sizes_expand() -> None:
     }
     # PAO.SplitNormH acts on hydrogen only: a larger split norm gives a more compact second zeta.
     water = js.make_structure(np.eye(3) * 8.0, ["O", "H"], [[4.0, 4.0, 4.0], [4.96, 4.0, 4.0]])
-    plain = js.Calculation.from_structure(water, PSEUDOS, basis="DZ")
-    split_h = js.Calculation.from_structure(water, PSEUDOS, basis="DZ", split_norm_h=0.5)
+    old_defaults = {"xc_functional": "PBE", "mesh_cutoff_ry": 150.0}  # the Python defaults before USER_DEFAULTS
+    plain = js.Calculation.from_structure(water, PSEUDOS, basis="DZ", **old_defaults)
+    split_h = js.Calculation.from_structure(water, PSEUDOS, basis="DZ", split_norm_h=0.5, **old_defaults)
     assert split_h.species["O"].pao_rcut == plain.species["O"].pao_rcut
     assert split_h.species["H"].pao_rcut[0] == plain.species["H"].pao_rcut[0]
     assert split_h.species["H"].pao_rcut[1] < plain.species["H"].pao_rcut[1] - 0.5
@@ -254,6 +259,47 @@ def test_results_units_and_output_files_round_trip(si_run) -> None:
     assert calc.with_config(mesh_cutoff_ry=80.0).config.mesh_cutoff_ry == 80.0 and calc.config.mesh_cutoff_ry == 60.0
 
 
+def test_run_without_forces_and_stress_and_adding_them_later(si_run, tmp_path: Path) -> None:
+    """compute_forces_stress=False: same energy, forces raise, no .FA, json says so; with_forces_and_stress
+    adds them without an SCF and equals the full run."""
+    from jax_siesta.app.calculation import ForcesNotComputedError
+
+    calc, full, _ = si_run
+    lean = calc.run(compute_forces_stress=False)
+    assert not lean.forces_computed and full.forces_computed
+    assert lean.energy_ev == pytest.approx(full.energy_ev, abs=1e-8)
+    assert "final_energy" in lean.timings and "forces_and_stress" not in lean.timings
+    for name in ("forces_ev_ang", "stress_ev_ang3", "pressure_gpa"):
+        with pytest.raises(ForcesNotComputedError, match="with_forces_and_stress"):
+            getattr(lean, name)
+    with pytest.raises(js.JSiestaError):
+        _ = lean.forces_ev_ang
+    lines = report.final_lines(lean)
+    assert any("Forces and stress were not computed" in line for line in lines)
+    assert any("Frontier levels" in line for line in lines) and any("Mulliken populations" in line for line in lines)
+    written = write_outputs(lean, tmp_path)
+    assert "FA" not in written and not (tmp_path / "si_test.FA").exists()
+    rec = json.loads((tmp_path / "si_test.json").read_text())
+    assert rec["forces_computed"] is False and rec["forces"] is None and rec["stress"] is None
+    assert rec["pressure"] is None and rec["mulliken"]["atom_charges"][0] == pytest.approx(0.0, abs=1e-4)
+    later = lean.with_forces_and_stress()
+    assert later.forces_computed and later.n_iterations == lean.n_iterations
+    np.testing.assert_allclose(later.forces_ev_ang, full.forces_ev_ang, atol=1e-6)
+    np.testing.assert_allclose(later.stress_ev_ang3, full.stress_ev_ang3, atol=1e-7)
+    assert later.with_forces_and_stress() is later
+    # the stress tensor is also printed in kBar
+    assert "jsiesta: Stress tensor (static) (kBar):" in report.final_lines(full)
+    # JSiesta.ForcesAndStress F in the input file is the default of run()
+    from_file = js.Calculation.from_fdf(_write_si(tmp_path, "JSiesta.ForcesAndStress F\n"), pseudo_dir=PSEUDOS)
+    assert from_file.info["io"]["forces_and_stress"] is False
+
+
+def _write_si(tmp_path: Path, extra: str) -> Path:
+    path = tmp_path / "si_extra.fdf"
+    path.write_text(_SI_FDF + extra)
+    return path
+
+
 def test_forces_of_generated_basis_run_are_derivatives_of_its_energy(record_residuals) -> None:
     """High-level API on H2 with a basis generated from the PSML file: force = -dE/dx by central differences."""
     def h2(d_ang: float) -> js.Structure:
@@ -288,11 +334,14 @@ def test_jsiesta_command_runs_restarts_and_reports_errors(tmp_path: Path, capsys
     )
     fdf.write_text(base)
     assert jsiesta_main([str(fdf), "--pseudo-dir", str(PSEUDOS), "--check"]) == 0
-    assert "no calculation was run" in capsys.readouterr().out and not (tmp_path / "h2.XV").exists()
+    assert "no SCF was run" in capsys.readouterr().out and not (tmp_path / "h2.XV").exists()
 
     assert jsiesta_main([str(fdf), "--pseudo-dir", str(PSEUDOS)]) == 0
-    out = capsys.readouterr().out
-    assert "input labels not used by jsiesta" in out and "DM.UseNewKeyword" in out and "SolutionMethod" not in out
+    captured = capsys.readouterr()
+    out = captured.out
+    assert "DM.UseNewKeyword is not used by jsiesta" in out and "SolutionMethod" not in out  # diagon: supported
+    assert "DM.UseNewKeyword" in captured.err  # warnings are repeated on standard error
+    assert out.count("WARNING: input label DM.UseNewKeyword") == 2  # in the header and in the final block
     assert "SCF cycle converged" in out and "Job completed" in out
     n_first = len(re.findall(r"^   scf:", out, flags=re.M))
     e_first = float(re.search(r"Total =\s+([-0-9.]+)", out).group(1))
@@ -303,13 +352,17 @@ def test_jsiesta_command_runs_restarts_and_reports_errors(tmp_path: Path, capsys
     fdf.write_text(base + "DM.UseSaveDM T\n")
     assert jsiesta_main([str(fdf), "--pseudo-dir", str(PSEUDOS)]) == 0
     out = capsys.readouterr().out
-    assert "density matrix read from h2.DM" in out
+    assert f"density matrix read from {tmp_path / 'h2.DM'}" in out
     assert len(re.findall(r"^   scf:", out, flags=re.M)) < n_first
     assert float(re.search(r"Total =\s+([-0-9.]+)", out).group(1)) == pytest.approx(e_first, abs=1e-4)
 
     fdf.write_text(base + "MaxSCFIterations 2\n")
     assert jsiesta_main([str(fdf), "--pseudo-dir", str(PSEUDOS)]) == 1
     assert "did NOT converge" in capsys.readouterr().out
+    # no normal-looking forces from a run that is not self-consistent; restart files and the JSON are written
+    assert (tmp_path / "h2.FA.unconverged").is_file() and not (tmp_path / "h2.FA").exists()
+    assert (tmp_path / "h2.EIG.unconverged").is_file() and (tmp_path / "h2.DM").is_file()
+    assert json.loads((tmp_path / "h2.json").read_text())["converged"] is False
     fdf.write_text(base + "MaxSCFIterations 2\nSCF.MustConverge F\n")
     assert jsiesta_main([str(fdf), "--pseudo-dir", str(PSEUDOS)]) == 0
     capsys.readouterr()

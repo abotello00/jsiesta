@@ -27,6 +27,10 @@ Invariants:
     - ``dm_out_recomputed == True`` for every evaluated ``Observables``.
     - Forces satisfy the acoustic sum rule :math:`\sum_I \mathbf{F}_I = \mathbf{0}` and
       match central finite differences of ``final_post_scf_free_e_ha``.
+    - That holds for every occupation function of ``jax_siesta.scf.occupations`` and at a fixed spin moment: the
+      occupations are stationary points of the free energy :math:`F = E - \sigma S` (with the generalised entropy),
+      so :math:`E = \sum f\varepsilon cc^\dagger` gives the Pulay term and no derivative of the occupations is
+      needed. ``energy_extrapolated_ha`` is not a variational energy; nothing is a derivative of it.
 
 SIESTA Mapping:
     Implements ``ObservableEvaluator`` replacing ``post_scf_work.F``,
@@ -65,6 +69,7 @@ from jax_siesta.grid.mesh import (
     tauofd_differentiable,
 )
 from jax_siesta.integrals.two_center import _iter_kb_shell_pairs, _kb_soc_shell_spin_matrix, kb_three_center_native
+from jax_siesta.scf.occupations import extrapolated_energy, occupation_kind
 from jax_siesta.xc.dispersion import DFTD3Dispersion, RVV10Dispersion
 from jax_siesta.xc.functional import LibxcFFIEvaluator, exact_exchange_spec, resolve_xc_id, xc_energy_from_grid
 
@@ -549,9 +554,15 @@ class StaticObservableEvaluator:
         if exact_exchange is not None:
             e_exx = float(exact_exchange.matrix_and_energy(np.asarray(dm_out), config.nspin)[1])
             t_mark = _stage(timings_out, "exact_exchange", t_mark)
+        # -sigma S with the generalised entropy of the occupation function (scf/occupations.py); F is the energy the
+        # forces and stress derive from for every occupation function (the occupations are stationary in F).
         e_entropy = scf_state.entropy_ha
         total_energy = e_kinetic + e_kb + e_na + e_hartree + e_xc + e_disp + e_exx
         final_post_scf_free_e = total_energy + e_entropy
+        occ_kind = occupation_kind(config.occupation_function, config.mp_order)
+        energy_extrapolated = jnp.asarray(
+            extrapolated_energy(total_energy, final_post_scf_free_e, *occ_kind), dtype=jnp.float64
+        )
 
         # Harris-Foulkes free energy of the last SCF iteration (scf/driver.py, D-023). NaN (never an alias of the KS
         # energy, review M3) when the state does not carry one.
@@ -717,4 +728,6 @@ class StaticObservableEvaluator:
             xc_backend=xc_eval.backend_name,
             e_exact_exchange_ha=e_exx,
             forces_available=bool(compute_forces_stress),
+            energy_extrapolated_ha=energy_extrapolated,
+            fermi_levels_spin_ha=scf_state.fermi_levels_spin_ha,
         )

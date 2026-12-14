@@ -1,6 +1,6 @@
-# Continuous integration: lint and type checks, documentation build, and publication of the documentation on
-# GitHub Pages (main only). The physics tests need the C++/CUDA library, Libxc and external SIESTA references, so
-# they run locally with `make check` (see README.md).
+# Continuous integration: lint and type checks, documentation build, `pip install .` with a CPU test subset, and
+# publication of the documentation on GitHub Pages (main only). The full physics suite needs external SIESTA
+# references and a GPU for parts of it, so it runs locally with `make check` (see README.md).
 #
 # One-time repository setting: Settings -> Pages -> Build and deployment -> Source: "GitHub Actions".
 name: CI
@@ -36,6 +36,8 @@ jobs:
           python -m pip install -r "$RUNNER_TEMP/requirements-ci.txt"
       - run: python -m ruff check .
       - run: python -m mypy
+      - name: README feature table generated from docs/features.toml
+        run: python docs/_features.py --check
 
   docs:
     name: Doxygen + Sphinx
@@ -67,6 +69,48 @@ jobs:
         uses: actions/upload-pages-artifact@v3
         with:
           path: docs/_build/html
+
+  pip-install:
+    # Builds libjsiesta_ffi through `pip install .` (scikit-build-core) against Ubuntu's Libxc (libxc-dev 5.2.3 on
+    # ubuntu-24.04, inside the supported 5.1 to 7.x), then runs tests that need no external references.
+    name: pip install . and CPU tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: System packages (C++ compiler, CMake, pkg-config, Libxc)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++ cmake pkg-config libxc-dev
+      - name: pip install . (builds the library into the package; Libxc is required)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -v -c requirements-dev.txt ".[ase]" pytest
+      - name: Installation report, from outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          jsiesta --info
+          python -I -c "import jax_siesta.core.ffi as f; p = f.find_ffi_library(); print(p); assert '/_lib/' in str(p)"
+      - name: examples/si_bulk with the installed package
+        working-directory: ${{ runner.temp }}
+        run: |
+          cp -r "$GITHUB_WORKSPACE/examples/si_bulk" "$GITHUB_WORKSPACE/examples/pseudos" .
+          jsiesta si_bulk/si.fdf --pseudo-dir pseudos --out-dir out --no-cache
+          python -c "import json; e = json.load(open('out/si.json'))['energies']['total']; print(e); assert abs(e + 229.758466) < 1e-4"
+      - name: CPU tests (sources of the checkout, compiled library of the installed package)
+        # pytest puts the checkout on sys.path (pyproject: pythonpath), so the Python code is imported from the
+        # checkout; JSIESTA_FFI_LIB points it at the library that `pip install .` built from the same sources.
+        env:
+          JSIESTA_COMPILATION_CACHE: "off"
+        run: |
+          export JSIESTA_FFI_LIB="$(cd "$RUNNER_TEMP" && python -I -c 'import jax_siesta.core.ffi as f; print(f.find_ffi_library())')"
+          python -m pytest -q -rfEs tests/test_packaging.py tests/test_provenance.py tests/test_input_validation.py \
+            tests/test_occupations.py tests/test_eigensolver.py tests/test_features_page.py tests/test_phase1_grid_xc.py
 
   deploy:
     name: Publish to GitHub Pages

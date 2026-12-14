@@ -1,0 +1,37 @@
+# Si DZP at a basis pressure of 0.05 GPa with BOBYQA: the SIESTA route of the timing comparison.
+# Run with run_siesta_opt.sh, which sets SIESTA_OPT_CMD (the SIESTA command line).
+[structure]
+file = "POSCAR"
+pseudopotentials = { Si = "../../../pseudos/Si.psml" }
+dry_run_output = "dry_run.out"
+
+[siesta]
+executable = "$SIESTA_OPT_CMD"
+n_workers = 1
+n_mpi_per_siesta = 1
+basis_pressure_gpa = 0.05
+scf_max_iter = 100
+mesh_cutoff_ry = 200
+kgrid = [6, 6, 6]
+
+# same keys as the defaults of siesta-opt, so that each appears once in the input
+[siesta.extra_fdf]
+"dm-tolerance" = "1.e-5"
+"SCF.H.Tolerance" = "1.e-4 eV"
+"Diag.ParallelOverK" = "true"
+
+[optimizer]
+algorithm = "bobyqa"
+bobyqa_tol = 1e-3
+max_evaluations = 300
+seed = 42
+
+[bobyqa]
+rho_begin = 0.15
+
+[basis_sizes]
+sequence = ["DZP"]
+warm_start = false
+
+[developer]
+timing_log = "timing.jsonl"

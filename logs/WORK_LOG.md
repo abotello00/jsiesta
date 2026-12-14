@@ -680,3 +680,93 @@
   run copy `~/wdir/jsiesta_basis`; the earlier `/scratch-shared/abotello/venvs/jsiesta_cuda` no longer imports JAX.
 - Open: stress or energy differences in the objective; the cause of the Gamma-point defect; the offset of the
   default bases from ABINIT; SIESTA runs of the optimised blocks.
+
+## 2026-12-04: BOBYQA and timing against siesta-opt (D-079)
+
+- Added `method="bobyqa"` (Py-BOBYQA) and `method_options` to `optimize_basis_enthalpy`; test in
+  `tests/test_basis_grad.py`; user guide section on the methods.
+- Recorded run `examples/basis_optimisation/siesta_opt_comparison`: Si DZP at 0.05 GPa on the laptop. siesta-opt
+  with SIESTA 5.4.2 (4 ranks) 97 evaluations in 292 s; jsiesta with the same space and BOBYQA settings 85 in 275 s;
+  on the gradient objective BOBYQA 132 in 692 s and L-BFGS 28 in 611 s, 1.7 meV apart.
+- Found: jsiesta with its own orbital generator is 59 to 152 meV per cell below SIESTA for the same block, and the
+  offset grows along the optimisation; the basis optimised in jsiesta over the siesta-opt space is no better than the
+  default DZP when run in SIESTA. The bases from the gradient space are 82 to 87 meV below the siesta-opt result in
+  SIESTA.
+- Open: the source of the generator offset against SIESTA; density-matrix reuse between evaluations.
+
+## 2026-12-04: Generator against SIESTA, source of the energy offset (follows D-079)
+
+- Method: SIESTA 5.4.2 runs of the start block and of the default DZP of `examples/basis_optimisation/
+  siesta_opt_comparison` with the `Si.ion.xml` kept; jsiesta with those tables, with the tables of
+  `generate_species_from_psml`, and with one table at a time exchanged (Si, 6x6x6, 200 Ry, laptop). Scripts in the
+  session scratch directory, not in the repository; the generator was patched in a copy, the package is unchanged.
+- With SIESTA's tables jsiesta is 5.2 meV per cell below SIESTA for both bases (kinetic, non-local, XC and
+  DUscf agree to 0.2 meV; the difference is in Ena - Eions + DEna). Not traced.
+- Generator against SIESTA's tables, start block, step 0.022: -94 meV. One table exchanged: neutral-atom
+  potential with orbitals and atomic density -124, projectors +51, core charge -11, local potential -11.
+- Cause 1, radial grid. SIESTA uses 8518 points up to 50 Bohr for this PSML; the generator uses a step of 0.022
+  (0.12 Bohr at 5.4 Bohr) and moves each radius to a grid point (5.342 for 5.392 Bohr). Step 0.008, 0.004, 0.002,
+  0.001: -28, -27, -22, -21 meV. Finer output tables (401, 201 points) change less than 0.3 meV.
+- Cause 2, linear interpolation of the PSML tables (290 points, spacing up to 0.07 Bohr) onto the generator's
+  grid. At a fine step: projectors +12, local potential inside `V_NA` -28, core -3, local potential -2 meV. With
+  cubic splines and step 0.002 the generator is 0.4 meV from SIESTA's tables (0.001: 0.1 meV).
+- Cause 3, preset sizes only. SIESTA 5 chooses the second-zeta radius from sqrt(tail norm) = split norm
+  (`PAO.SplitTailNorm`, default since V5; tail norm of SIESTA's 3s and 3p: 0.0223 and 0.0225); the generator uses
+  the earlier rule. Si: 4.47 and 5.16 against 3.85 and 4.95 Bohr, 20 to 30 meV.
+- Against SIESTA, as it is at 0.022 / splines at 0.022 / as it is at 0.002 / splines at 0.002: start block
+  -99 / -76 / -27 / -5.6 meV; final basis of the matched route -148 / -125 / -22 / -0.4; default DZP at SIESTA's
+  radii -110 / -86 / -17 / +4.7; default DZP at its own radii -146 / -123 / -47 / -26.
+- A first reading, that the PSML local potential carries a 1/r tail beyond 4 Bohr, was wrong: the tail came from
+  linear interpolation in the check itself.
+- Open: the fix in the package (splines, default step, tail-norm rule) and its effect on the recorded numbers of
+  D-073 to D-079 and on the continuous generator of `basis_grad`; the constant 5.2 meV; the 5 to 10 meV left
+  for the perturbative polarisation orbital and for a charged atom; other elements.
+
+## 2026-12-07: Generator aligned with SIESTA 5 (D-080)
+
+- Implemented the causes found on 2026-12-04 and three more found while checking: SIESTA's rule for moving a radius
+  to an odd-numbered grid point, its default soft confinement, and its screening of a charged atom by the scaled
+  density of the file. Details and numbers in D-080.
+- Rerun of `examples/basis_optimisation/siesta_opt_comparison` (jsiesta routes) and of the SIESTA checks; README
+  rewritten. jsiesta and SIESTA agree on the final bases to 5.5 to 6.4 meV, a constant between the codes.
+- Tests run: `test_basis_grad.py`, `test_basis_enthalpy.py`, `test_basis_assessment.py`, `test_app_interface.py`,
+  `test_phase0.py` (see the report of the session for the last run).
+- Open: the constant 5.2 meV; tutorials 12 and 13 and the production example of D-078 with the new generator;
+  other elements.
+
+## 2026-12-14: Review and Phase 0 (D-081)
+
+- Review in four parts (physics and accuracy, efficiency, use, documentation). Use was tested by running the Si and
+  H2O examples and about 40 input mistakes; physics and efficiency were read, not run. The plan has four phases:
+  0 wrong answers, 1 usability and metals (ASE calculator, smearing, analysis output, k-point folding, packaging),
+  2 accuracy and reach (tabulation grids, electrostatics, grid-cell sampling, validation in CI, set-up scaling),
+  3 eigensolver beyond 10^4 orbitals and exact exchange beyond tens of atoms.
+- Phase 0 done as in D-081: input errors, keyword classes with `--ignore-unsupported`, exceptions and exit
+  statuses, `must_converge`, one run directory, one table of defaults, `--check` with the full set-up; energy-shift
+  radius without a default, canonical orthogonalisation with diagnostics, electron-count check, rejection of
+  Laplacian functionals; Features page from `docs/features.toml`; `mcp` an extra.
+- Tests added: `test_input_validation.py` (23), `test_pao_radius.py` (9), `test_xc_laplacian.py` (15),
+  `test_features_page.py` (16), `test_eigensolver.py` extended (15). Full suite: 322 passed, 48 skipped, 2 failed
+  (see D-081); ruff and mypy clean; Sphinx -W clean before the ASE work started.
+- Found on the way: the review's statement that the generator interpolates the PSML tables linearly was out of
+  date (splines since D-080); the linear step that remains is the final tabulation on the 401-point uniform grids.
+  The existing `charge_residual` of the observables is the mesh integral of the density minus N, not Tr[D S] - N.
+- Open: licence; tutorials 3 and 9 and the quickstart output to be executed again together with the D-080
+  refresh; knowledge graph not rebuilt; Phase 1 started with the ASE calculator.
+
+## 2026-12-14: Phase 1 of the review plan (D-082)
+
+- ASE calculator, k-point solve, analysis output and occupation functions as in D-082, each with its tests:
+  `test_ase_interface.py` (12), `test_scf_performance_paths.py` (26), `test_populations.py` (5), `test_dos.py` (8),
+  `test_cube.py` (7), `test_occupations.py` (61 + 3 gated), `test_fixed_spin.py` (29 + 1 gated). Benchmark
+  `python -m jax_siesta.testing.bench_scf --case a|b|c`. Full suite 473 passed, 52 skipped.
+- A SIESTA 5.4.2 binary is on the laptop (`~/Work/codes/siesta-5.4.2/_build/Src/siesta`, reads PSML); the gated
+  comparisons were run by hand with `JSIESTA_SIESTA_BIN`. `siesta_bin` is still empty in the local reference file,
+  so the parity tests skip in a normal run.
+- Found: the sign of SIESTA's cold-smearing entropy; the unconstrained SCF of simple-cubic H at 2.85 Ang from the
+  default seed ends at m = 0, a maximum of F(m) (-12.849 against -12.934 eV at m = 0.96); a PBE H atom with
+  `nspin` 2 has its empty minority level near +730 eV (GGA potential where the minority density vanishes).
+- `pip install .` with scikit-build-core, provenance block, `--info`, compilation cache for the command (D-082).
+- Open: recompilation per geometry with
+  symmetry; tutorials and quickstart output to be executed again; knowledge graph; licence.
+
