@@ -72,12 +72,15 @@ Properties and conventions
    * - ``magmom``, ``magmoms``
      - Total and Mulliken atomic spin moments (Bohr magnetons) of spin-polarised runs only: numbers (along z) for
        ``nspin=2``, three-vectors for ``nspin`` 4 and 8. Absent for ``nspin=1``.
+   * - ``dipole``
+     - Electric dipole of the cell in e Ang (``Results.dipole_e_ang``), for cells with vacuum along at least one
+       lattice vector; NaN along the periodic directions. Absent for a bulk cell (see **Dipole** below).
 
 The stress convention is not assumed: the tests compare the stress with ASE's own
 ``ase.calculators.fd.calculate_numerical_stress`` for a strained Si cell (agreement 1.7e-5 eV/Ang^3 for stresses
 of 0.1 eV/Ang^3; a sign error would give 0.2), and the forces with ASE's numerical forces (8e-6 eV/Ang at a step of
-0.5 mAng, the difference being the truncation of the central difference). jsiesta has no dipole moment or atomic
-charges output, so ``dipole`` and ``charges`` are not available.
+0.5 mAng, the difference being the truncation of the central difference). jsiesta has no atomic charges output in
+ASE's sense, so ``charges`` is not available (Mulliken and Hirshfeld charges are in ``calc.jsiesta_results``).
 
 Keywords
 --------
@@ -125,10 +128,19 @@ Structures
 
 **Cells and periodicity.** jsiesta's real-space mesh and Poisson solver are periodic along all three lattice
 vectors. Every ``Atoms`` object therefore needs three non-zero cell vectors; a molecule without a cell (ASE's
-default) raises ``InputError`` with the hint ``atoms.center(vacuum=...)``. ``pbc=False`` along a direction does not
-remove the periodic images: the molecule is computed in its periodic box, as in SIESTA, and the vacuum must be large
-enough that the orbitals of neighbouring images do not overlap (the report, ``log=print``, lists the cut-off
-radius of every orbital). The only effect of ``pbc=False`` is that the stress is not given.
+default) raises ``InputError`` with the hint ``atoms.center(vacuum=...)``. ``atoms.pbc`` is passed to the
+structure: ``pbc=False`` along a direction declares it a vacuum direction. The mesh stays periodic, so the
+molecule or slab is computed in its periodic box, as in SIESTA, and the run is refused (``InputError`` naming the
+closest pair) when orbitals, projectors or neutral-atom potentials of neighbouring images overlap across that
+boundary: the vacuum must be at least about the largest orbital radius (the report, ``log=print``, lists the
+cut-off radius of every orbital; for H with the default basis 2.8 Ang). ``atoms.center(vacuum=3.5)`` is enough for
+water. Set ``pbc=True`` to compute a small periodic box on purpose. With ``pbc=False`` in any direction the stress
+is not given.
+
+**Dipole.** ``atoms.get_dipole_moment()`` (ASE's ``dipole`` property, e Ang) is given when the cell has vacuum
+along at least one lattice vector; components along periodic directions are NaN, and a bulk cell has no dipole
+(``PropertyNotImplementedError``). The slab dipole correction is applied only when asked for
+(``slab_dipole_correction=True``), whatever ``atoms.pbc`` says (:doc:`slabs_molecules_charged`).
 
 **Species.** One species label per element (``Fe`` uses ``Fe.psml``). For two species of one element, give the
 labels to :func:`~jax_siesta.interop.ase.structure_from_ase` (``labels=["Fe_up", "Fe_dn", ...]``) or set the
@@ -178,6 +190,8 @@ moderate cutoffs (the water tutorial finds a sum of forces of 0.08 eV/Ang at 250
 pseudopotential). An ``fmax`` well below the size of the ripple at the cutoff in use makes the optimiser chase the
 mesh; 0.01 to 0.02 eV/Ang is sensible at 200 to 300 Ry, and below that raise ``mesh_cutoff_ry`` first. The
 residual sum of the forces, ``abs(atoms.get_forces().sum(axis=0)).max()``, is a direct measure of the ripple.
+``JSiesta(..., grid_cell_sampling=((0.5, 0.5, 0.5),))`` averages it away inside the SCF, so the forces stay
+derivatives of the energy the optimiser sees (:ref:`egg-box`).
 
 Relaxing a cell
 ---------------
@@ -328,10 +342,12 @@ Not supported
 
 * ``kpts`` as a dictionary, a density or a list of k-points.
 * Per-atom initial charges (``atoms.set_initial_charges``); use ``charge`` for the total charge.
-* ``dipole``, ``charges`` and per-atom energies or stresses.
+* ``charges`` and per-atom energies or stresses.
 * Restart files of the calculator (``JSiesta(restart=...)``); within a session the density matrix is reused, and
   ``write_files=True`` writes the ``.DM`` file that ``DM.UseSaveDM`` reads.
-* Non-periodic boundary conditions in the electrostatics: a non-periodic direction is a periodic box with vacuum.
+* Non-periodic boundary conditions in the electrostatics: a non-periodic direction is a periodic box with vacuum
+  (``pbc=False`` is checked for overlapping images; the slab dipole correction and the Madelung correction of
+  ions are the corrections of :doc:`slabs_molecules_charged`).
 * The warm start with ``use_symmetry=True``.
 * MD, NEB and vibrations are ASE's drivers and were not run for this page; they only need energies and forces, which
   are tested.

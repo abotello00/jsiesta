@@ -34,6 +34,7 @@ from jax_siesta.io import (
     read_nc_restart,
     read_siesta_nc,
     read_xv,
+    siesta_edge_signs,
     siesta_supercell_offsets,
     structure_from_nc,
     structure_from_xv,
@@ -325,36 +326,41 @@ def test_xv_round_trip_and_template(tmp_path: Path, si) -> None:
 
 @pytest.mark.parametrize("nspin", [1, 2, 4, 8])
 def test_dm_file_round_trip(tmp_path: Path, si, nspin: int) -> None:
-    _, _, pattern, _, _, _, _ = si
+    _, basis, pattern, _, _, _, _ = si
     dm = _random_matrix(pattern, nspin, "dm", 5)
     if nspin == 4:
         dm = np.stack([np.real(dm[0]), np.real(dm[1]), dm[2], dm[3]])
     path = tmp_path / "x.DM"
-    write_dm(path, pattern, dm, nspin)
+    write_dm(path, pattern, dm, nspin, basis=basis)
     sparsity, values = read_dm_file(path)
     assert (sparsity.no_u, values.shape) == (pattern.n_orb, (nspin, pattern.n_edges))
     # Record structure: header, n_col, one record per row for the columns and per row and spin for the values.
     n_rec = 2 + pattern.n_orb * (1 + nspin)
     assert path.stat().st_size == 8 * n_rec + 4 * 5 + 4 * pattern.n_orb + 4 * pattern.n_edges + 8 * nspin * pattern.n_edges
-    back, info = read_dm(path, pattern, nspin, return_info=True)
+    # The file holds SIESTA's spin components in SIESTA's orbital phases, s_mu s_nu D_mu_nu.
+    _, order = pattern_to_siesta(pattern)
+    signs = siesta_edge_signs(pattern, basis)
+    assert np.array_equal(values, (dm_to_siesta(dm, pattern, nspin) * signs)[:, order])
+    assert np.count_nonzero(signs < 0) > 0
+    back, info = read_dm(path, pattern, nspin, return_info=True, basis=basis)
     assert info.n_edges_matched == pattern.n_edges
     assert np.allclose(np.asarray(back), dm, atol=1e-15)
     # Another spin mode on reading.
-    other = np.asarray(read_dm(path, pattern, 1))
+    other = np.asarray(read_dm(path, pattern, 1, basis=basis))
     total = np.real(dm[0]) if nspin == 1 else np.real(dm[0] + dm[1])
     assert np.allclose(other[0], total, atol=1e-14)
 
 
 def test_dm_file_errors(tmp_path: Path, si) -> None:
-    _, _, pattern, _, _, _, _ = si
-    write_dm(tmp_path / "x.DM", pattern, np.ones((1, pattern.n_edges)), 1)
+    _, basis, pattern, _, _, _, _ = si
+    write_dm(tmp_path / "x.DM", pattern, np.ones((1, pattern.n_edges)), 1, basis=basis)
     raw = (tmp_path / "x.DM").read_bytes()
     (tmp_path / "cut.DM").write_bytes(raw[: len(raw) // 2])
     with pytest.raises(ValueError):
         read_dm_file(tmp_path / "cut.DM")
-    h2o = _setup("h2o_gamma")[2]
+    _, h2o_basis, h2o, *_ = _setup("h2o_gamma")
     with pytest.raises(ValueError, match="different basis sets"):
-        read_dm(tmp_path / "x.DM", h2o, 1)
+        read_dm(tmp_path / "x.DM", h2o, 1, basis=h2o_basis)
 
 
 @needs_netcdf
@@ -394,8 +400,16 @@ def test_nc_round_trip_and_layout(tmp_path: Path, si, nspin: int) -> None:
         assert int(ds.groups["BASIS"].groups["Si"].Number_of_orbitals) == pattern.n_orb // structure.n_atoms
     data = read_siesta_nc(path)
     assert np.allclose(data.cell, np.asarray(structure.cell)) and np.allclose(data.positions, np.asarray(structure.positions))
-    assert np.allclose(map_siesta_to_edges(data.sparsity, pattern, data.overlap)[0][0], np.asarray(tc.overlap))
-    dm_back, h_back, ef = read_nc_restart(path, pattern, nspin)
+    # The file holds S in SIESTA's orbital phases: s_mu s_nu S_mu_nu.
+    s_file = map_siesta_to_edges(data.sparsity, pattern, data.overlap)[0][0]
+    assert np.allclose(s_file * siesta_edge_signs(pattern, basis), np.asarray(tc.overlap))
+    assert np.max(np.abs(s_file - np.asarray(tc.overlap))) > 0.1  # Si has p orbitals: the sign matters
+    sign = siesta_edge_signs(pattern, basis)
+    dm_file = map_siesta_to_edges(data.sparsity, pattern, data.dm)[0]
+    h_file = map_siesta_to_edges(data.sparsity, pattern, data.h)[0]
+    assert np.allclose(dm_file, dm_to_siesta(dm, pattern, nspin) * sign, atol=1e-15)
+    assert np.allclose(h_file, h_to_siesta(h, pattern, nspin) * sign, atol=1e-15)
+    dm_back, h_back, ef = read_nc_restart(path, pattern, nspin, basis=basis)
     assert np.allclose(np.asarray(dm_back), dm, atol=1e-15) and np.allclose(np.asarray(h_back), h, atol=1e-15)
     assert np.isclose(ef, -0.15)
     moved = structure_from_nc(path, replace(structure, positions=structure.positions + 1.0))
@@ -445,7 +459,7 @@ def _energy(setup, config, state) -> float:
 def test_warm_start_from_dm_file(si, converged_si, record_residuals) -> None:
     structure, basis, pattern, tc, kmesh, _, mesh = si
     config, cold, files = converged_si
-    dm0 = read_dm(files["DM"], pattern, config.nspin)
+    dm0 = read_dm(files["DM"], pattern, config.nspin, basis=basis)
     assert np.allclose(np.asarray(dm0), np.asarray(cold.dm_out), atol=1e-14)
     warm, _ = run_scf(structure, basis, pattern, tc, kmesh, config, mesh_shape=mesh, initial_dm=dm0)
     de = abs(_energy(si, config, warm) - _energy(si, config, cold))
@@ -462,7 +476,7 @@ def test_warm_start_from_nc_file(si, converged_si, use: str, mix_target: str) ->
     structure, basis, pattern, tc, kmesh, _, mesh = si
     config, cold, files = converged_si
     config = replace(config, mix_target=mix_target)
-    dm0, h0, ef = read_nc_restart(files["nc"], pattern, config.nspin)
+    dm0, h0, ef = read_nc_restart(files["nc"], pattern, config.nspin, basis=basis)
     assert np.allclose(np.asarray(h0), np.asarray(cold.h_sparse), atol=1e-14)
     assert np.isclose(ef, float(cold.fermi_level_ha))
     warm, _ = run_scf(
@@ -589,8 +603,12 @@ def test_siesta_reads_jsiesta_files_and_jsiesta_reads_siesta_files(tmp_path: Pat
     tc = TwoCenterEvaluator().evaluate(structure, basis, pattern, config)
     kmesh = build_monkhorst_pack_mesh(case["k_grid"])
     js_cold, mesh = run_scf(structure, basis, pattern, tc, kmesh, config)
-    dm_siesta, info = read_dm(cold_dir / f"{label}.DM", pattern, config.nspin, return_info=True)
-    d_dm = float(jnp.max(jnp.abs(dm_siesta - js_cold.dm_out)))
+    dm_siesta, info = read_dm(cold_dir / f"{label}.DM", pattern, config.nspin, return_info=True, basis=basis)
+    # Compare where SIESTA's file has elements: jsiesta's pattern is larger (si_bulk: 49686 edges, the file 32102;
+    # D up to 0.05 on the others, which SIESTA does not store).
+    sp_file, _ = read_dm_file(cold_dir / f"{label}.DM")
+    in_file = map_siesta_to_edges(sp_file, pattern, np.ones((1, sp_file.nnzs)))[0][0] > 0
+    d_dm = float(jnp.max(jnp.abs(dm_siesta - js_cold.dm_out)[:, in_file]))
     js_warm, _ = run_scf(structure, basis, pattern, tc, kmesh, config, mesh_shape=mesh, initial_dm=dm_siesta)
     resid = {"max_dDM_siesta_vs_jsiesta": d_dm, "jsiesta_iterations_cold": js_cold.iteration,
              "jsiesta_iterations_from_siesta_dm": js_warm.iteration}
@@ -598,7 +616,7 @@ def test_siesta_reads_jsiesta_files_and_jsiesta_reads_siesta_files(tmp_path: Pat
     assert d_dm < 5e-3, d_dm  # same orbitals, order and sign conventions
     assert js_warm.converged and js_warm.iteration < js_cold.iteration
     if HAVE_NETCDF and (cold_dir / f"{label}.nc").is_file():
-        dm_nc, h_nc, _ = read_nc_restart(cold_dir / f"{label}.nc", pattern, config.nspin)
+        dm_nc, h_nc, _ = read_nc_restart(cold_dir / f"{label}.nc", pattern, config.nspin, basis=basis)
         assert dm_nc is not None and float(jnp.max(jnp.abs(dm_nc - dm_siesta))) < 1e-10
         if h_nc is not None:
             resid["max_dH_ha_siesta_vs_jsiesta"] = float(jnp.max(jnp.abs(h_nc - js_cold.h_sparse)))

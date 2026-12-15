@@ -62,7 +62,12 @@ IMPLEMENTED = ("validated", "self-consistent", "experimental")
 SPIN_MODES = (1, 2, 4, 8)
 
 _COMMON = {"id", "name", "category", "summary", "status", "docs", "limitations", "since"}
-_IMPLEMENTED_FIELDS = {"reference", "tolerance", "tests", "fdf", "python", "spin", "forces_stress", "gpu", "glance"}
+_IMPLEMENTED_FIELDS = {
+    "reference", "tolerance", "tests", "fdf", "python", "spin", "forces_stress", "gpu", "glance", "frozen_reference",
+}
+#: Marker of a test whose external reference runs are stored in the repository (tests/fixtures/references) and replayed
+#: without the reference program, so the comparison runs everywhere, CI included.
+FROZEN_MARKER = "frozen_reference("
 ALLOWED_FIELDS = _COMMON | _IMPLEMENTED_FIELDS | {"phase", "workaround"}
 REQUIRED_FIELDS: dict[str, set[str]] = {
     "validated": {"id", "name", "category", "summary", "status", "since", "reference", "tolerance", "tests"},
@@ -106,6 +111,7 @@ class Feature:
     forces_stress: bool | str | None = None
     gpu: bool | str | None = None
     glance: bool = False
+    frozen_reference: bool | str | None = None
     docs: tuple[str, ...] = ()
     limitations: tuple[str, ...] = ()
     since: str = ""
@@ -287,14 +293,22 @@ def load_features(path: Path = DATA_FILE, *, check_repository: bool = True) -> F
                 errors.append(f"feature {fid!r}: spin must be a non-empty list of values in {SPIN_MODES}")
             else:
                 values["spin"] = tuple(sorted(spin))
-        for key in ("forces_stress", "gpu"):
+        for key in ("forces_stress", "gpu", "frozen_reference"):
             if key in values and not isinstance(values[key], (bool, str)):
                 errors.append(f"feature {fid!r}: {key} must be true, false or a short text")
+        if values.get("frozen_reference") and status != "validated":
+            errors.append(f"feature {fid!r}: 'frozen_reference' is for validated features")
         if check_repository:
             for ref in values.get("tests", ()):
                 problem = _check_test(ref)
                 if problem:
                     errors.append(f"feature {fid!r}: {problem}")
+            if values.get("frozen_reference") and not any(
+                (REPO_ROOT / ref.split("::")[0]).is_file()
+                and FROZEN_MARKER in (REPO_ROOT / ref.split("::")[0]).read_text(encoding="utf-8")
+                for ref in values.get("tests", ())
+            ):
+                errors.append(f"feature {fid!r}: 'frozen_reference' needs a cited test marked {FROZEN_MARKER}...)")
             for doc in values.get("docs", ()):
                 problem = _check_doc(doc)
                 if problem:
@@ -359,6 +373,11 @@ def _compared_with(f: Feature) -> list[str]:
     if f.tolerance:
         lines.extend([""] if lines else [])
         lines.append(f.tolerance)
+    if f.frozen_reference:
+        lines.extend([""] if lines else [])
+        detail = f" ({f.frozen_reference})" if isinstance(f.frozen_reference, str) else ""
+        lines.append(f"*Frozen reference{detail}:* the reference runs are stored in the repository "
+                     "(``tests/fixtures/references``) and the comparison runs without the reference program, in CI included.")
     return lines or ["Not compared with an external code."]
 
 
@@ -408,6 +427,16 @@ def render_page(data: FeatureData) -> str:
     for status, (meaning, _) in STATUSES.items():
         out.extend(_row([[_badge(status)], [meaning]]))
     out.append("")
+    out.extend(
+        [
+            "A *validated* entry marked *Frozen reference* has its reference runs stored in the repository",
+            "(``tests/fixtures/references``, with the exact input, the SHA-256 of the pseudopotentials and the program version):",
+            "its comparison runs on every machine and in continuous integration, and where the reference program is",
+            "installed the test also checks that the program still reproduces the stored run. Other validated entries",
+            "need the reference program or data on the machine and are skipped without them.",
+            "",
+        ]
+    )
 
     out.extend(_heading("At a glance", "-"))
     out.extend(

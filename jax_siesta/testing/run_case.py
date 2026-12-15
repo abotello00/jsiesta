@@ -129,9 +129,9 @@ def run_single_point(
     initial_dm = None
     initial_h = None
     if read_nc_path is not None:
-        initial_dm, initial_h, _ = read_nc_restart(read_nc_path, pattern, config.nspin)
+        initial_dm, initial_h, _ = read_nc_restart(read_nc_path, pattern, config.nspin, basis=basis)
     if read_dm_path is not None:
-        initial_dm = read_dm(read_dm_path, pattern, config.nspin)
+        initial_dm = read_dm(read_dm_path, pattern, config.nspin, basis=basis)
 
     scf_state, mesh_shape = run_scf(
         structure,

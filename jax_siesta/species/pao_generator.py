@@ -100,6 +100,13 @@ _HA_PER_UNIT = {
 SOFT_DEFAULT_V0_HA = 20.0
 SOFT_DEFAULT_RI = -0.9
 
+#: Largest spacing (Bohr) of the uniform output tables of the orbitals and of the neutral-atom tables (``V_NA``,
+#: ``rho_NA``, ``V_loc``, core charge); the Kleinman-Bylander tables keep 201 points (D-083). Bcc V, SZP, 200 Ry,
+#: errors of the total energy against tables four times finer: orbitals at 0.018 Bohr 0.7 meV per atom, at 0.009
+#: 0.2; neutral-atom tables at 0.02 Bohr 0.3 meV per atom, at 0.01 0.07. Si, H2O: below 0.01 meV per atom.
+PAO_TABLE_SPACING_BOHR = 0.005
+NA_TABLE_SPACING_BOHR = 0.01
+
 
 @dataclass(frozen=True)
 class ShellBasisSpec:
@@ -350,6 +357,24 @@ def _resample_psml(
     if beyond is not None:
         out = np.where(np.asarray(r_new) > r_src[-1], beyond, out)
     return out
+
+
+def _uniform_table_grid(r_end: float, spacing: float, min_points: int) -> np.ndarray:
+    """Uniform grid on ``[0, r_end]`` with at most ``spacing`` between points and at least ``min_points`` points."""
+    n_pts = max(int(min_points), int(np.ceil(r_end / spacing - 1e-9)) + 1)
+    return np.linspace(0.0, r_end, n_pts, dtype=np.float64)
+
+
+def _spline_on_support(r: np.ndarray, f: np.ndarray, x: np.ndarray, rc: float | None = None) -> np.ndarray:
+    """Cubic spline of a log-grid function evaluated at ``x``; with ``rc`` the spline spans ``[0, rc]`` only and is zero beyond.
+
+    Linear interpolation from the logarithmic grid is biased by ``h^2 f'' / 8`` with one sign over whole ranges (the
+    local potential, the projectors); it cost 0.23 meV per cell for Si and 5 meV for V (D-083).
+    """
+    end = len(r) if rc is None else min(len(r), int(np.searchsorted(r, rc + 1e-12)) + 1)
+    vals = CubicSpline(r[:end], f[:end])(np.clip(x, r[0], r[end - 1]))
+    inside = x <= (r[end - 1] if rc is None else rc)
+    return np.asarray(np.where(inside, vals, 0.0), dtype=np.float64)
 
 
 def _radial_hartree_log(r: np.ndarray, drdi: np.ndarray, rho: np.ndarray) -> np.ndarray:
@@ -1074,6 +1099,8 @@ def generate_species_from_psml(
     n_pao_grid: int = 401,
     energy_shift_ha: float = 0.01 * RY_TO_HARTREE,
     split_norm: float = 0.15,
+    pao_table_spacing_bohr: float = PAO_TABLE_SPACING_BOHR,
+    na_table_spacing_bohr: float = NA_TABLE_SPACING_BOHR,
 ) -> tuple[SpeciesData, dict[str, Any]]:
     r"""Generate complete confined NAO ``SpeciesData`` directly from a ``.psml`` file.
 
@@ -1090,10 +1117,13 @@ def generate_species_from_psml(
         Resamples the PSML tables with cubic splines onto SIESTA's logarithmic grid
         (:math:`r_i = b (e^{a i} - 1)`, a = 0.001, b = 0.01 Bohr), moves every explicit radius to the grid point
         SIESTA takes (nearest, then the next odd-numbered one), solves the tridiagonal radial eigenproblem per
-        shell (with projectors, by shift-invert with a low-rank correction), and resamples onto uniform tables of
-        length ``n_pao_grid``. Returns ``(species_data, diagnostics)``. Si, 6x6x6 k-points, 200 Ry, four bases:
-        the energy is 4.0 to 6.4 meV per cell below SIESTA 5.4.2, of which 5.2 meV is also there with SIESTA's own
-        tables (D-080).
+        shell (with projectors, by shift-invert with a low-rank correction). The neutral-atom density and
+        :math:`V^{\text{NA}} = V_{\text{loc}} + V_H[\rho^{\text{NA}}]` are built on the logarithmic grid, as in
+        SIESTA. Every output table is a cubic spline of its log-grid function on its own support, on uniform grids
+        with at most ``pao_table_spacing_bohr`` (orbitals) and ``na_table_spacing_bohr`` (neutral-atom, local and
+        core tables) between points (D-083). Returns ``(species_data, diagnostics)``. Si default DZP, 6x6x6
+        k-points, 200 Ry: the energy is 5.0 meV per cell below SIESTA 5.4.2; with SIESTA's own tables 5.2 meV,
+        from SIESTA's neutral-atom terms (its local charge and its ``V_NA`` table are not consistent, D-083).
 
         The radius of an energy shift is the root of :math:`\varepsilon(r_c) - \varepsilon_{\text{free}} = \delta E`
         for the hard-wall orbital, :math:`\varepsilon_{\text{free}}` being that of a wall at the end of the grid.
@@ -1109,9 +1139,12 @@ def generate_species_from_psml(
         basis_spec: Either a full :class:`SpeciesBasisSpec` (explicit ``rc``, ``V0``, ``ri``, ``q``)
             or a preset size accepted by :func:`default_basis_spec` (``"SZ"``, ``"DZP"``, ``"TZ2P"``...).
         xc: Reference XC functional (used when ``basis_spec`` is a preset string).
-        n_pao_grid: Uniform radial grid size for ``SpeciesData.pao_r`` spline tables.
+        n_pao_grid: Smallest number of points of the orbital table ``SpeciesData.pao_r``.
         energy_shift_ha: ``PAO.EnergyShift`` of a preset size, in Hartree (default 0.01 Ry).
         split_norm: ``PAO.SplitNorm`` of a preset size.
+        pao_table_spacing_bohr: Largest spacing of the orbital table (default ``PAO_TABLE_SPACING_BOHR``).
+        na_table_spacing_bohr: Largest spacing of the table of ``V_NA``, ``rho_NA``, ``V_loc`` and the core
+            charge (default ``NA_TABLE_SPACING_BOHR``).
 
     Returns:
         Tuple ``(species_data, diagnostics)`` with orbital eigenvalues and cutoff metadata.
@@ -1126,6 +1159,9 @@ def generate_species_from_psml(
         SIESTA finds the radius of an energy shift on its radial grid (``rc_vs_e``) and stops when the state is
         not bound in the free atom, asking for an explicit radius; the error raised here is that behaviour.
         A perturbative polarisation shell takes the radius of its parent, as SIESTA's ``P`` flag.
+        SIESTA (``atom.F``, ``comBasis``) tabulates each function on 500 points up to its own radius by polynomial
+        interpolation and does not renormalise; here one table per species is shared by its orbitals, hence the
+        fixed largest spacing.
     """
     parsed = _parse_psml_for_atom(psml_path)
     z_val = float(parsed["z_val"])
@@ -1455,18 +1491,19 @@ def generate_species_from_psml(
                 }
             )
 
-    # Resample PAOs, V_NA, rho_NA, V_loc, KB projectors onto clean uniform grid tables
+    # Uniform tables for the kernels (D-083). Every table is a cubic spline of its log-grid function on its own
+    # support (linear interpolation was biased); the orbitals get at most PAO_TABLE_SPACING_BOHR between points (one
+    # grid per species, so its spacing used to follow the most diffuse orbital, 0.018 Bohr for V with its 3s and 3p
+    # semicore orbitals of 2.7 and 3.0 Bohr).
     max_rc = max(rec[3] for rec in orb_records)
-    pao_r = np.linspace(0.0, max_rc, n_pao_grid, dtype=np.float64)
+    pao_r = _uniform_table_grid(max_rc, pao_table_spacing_bohr, n_pao_grid)
     pao_vals_list: list[np.ndarray] = []
     pao_l_list: list[int] = []
     pao_n_list: list[int] = []
     pao_zeta_list: list[int] = []
     pao_rcut_list: list[float] = []
     for n_o, l_o, z_o, rc_o, rad_o in orb_records:
-        vals_u = np.where(pao_r <= rc_o, np.interp(pao_r, r, rad_o, right=0.0), 0.0)
-        vals_u[-1 if abs(rc_o - max_rc) < 1e-8 else np.argmin(np.abs(pao_r - rc_o))] = 0.0
-        pao_vals_list.append(vals_u)
+        pao_vals_list.append(_spline_on_support(r, rad_o, pao_r, rc_o))
         pao_l_list.append(l_o)
         pao_n_list.append(n_o)
         pao_zeta_list.append(z_o)
@@ -1479,46 +1516,41 @@ def generate_species_from_psml(
         pao_iz_list.append(cnt)
         iz_counter[l_val] = cnt + 1
 
-    # Recompute neutral-atom rho_NA and V_NA on uniform grid from 1zeta PAOs (matching SIESTA atom.F)
+    # Neutral-atom density of the first zetas with the occupations of the neutral atom, and V_NA = V_loc + V_H[rho_NA],
+    # built on the logarithmic grid as SIESTA's atom.F (vna, vhrtre) does and then resampled. Built on the uniform
+    # table with the trapezoid rule, V_H carried an error of order h^2 that cost 21 meV for H2O and 190 meV per cell
+    # for bcc V (D-083).
     rcut_na = max(max_rc, max(kb_rcut, default=4.0))
-    n_unif = 401
-    r_unif = np.linspace(0.0, max(rcut_na + 0.5, 8.0), n_unif, dtype=np.float64)
-    rho_atm = np.zeros_like(r_unif)
+    r_unif = _uniform_table_grid(max(rcut_na + 0.5, 8.0), na_table_spacing_bohr, 401)
+    occ_of = {(int(s[0]), int(s[1])): float(s[2]) for s in shells_occ}
+    rho_log = np.zeros_like(r)
+    rc_rho = 0.0
     for n_o, l_o, z_o, rc_o, rad_o in orb_records:
-        if z_o == 1:
-            occ = float(dict(((s[0], s[1]), s[2]) for s in shells_occ).get((n_o, l_o), 0.0))
-            if occ > 0.0:
-                rad_u = np.where(r_unif <= rc_o, np.interp(r_unif, r, rad_o, right=0.0), 0.0)
-                rho_atm += (occ / (4.0 * np.pi)) * (rad_u**2)
-    q_atm = float(np.trapezoid(4.0 * np.pi * (r_unif**2) * rho_atm, r_unif))
+        occ = occ_of.get((n_o, l_o), 0.0)
+        if z_o == 1 and occ > 0.0:
+            rho_log += (occ / (4.0 * np.pi)) * (rad_o**2)
+            rc_rho = max(rc_rho, rc_o)
+    if rc_rho == 0.0:  # no occupied shell in the basis: the valence density of the file
+        rho_log = rho_psml.copy()
+        rc_rho = float(r[-1])
+    q_log = float(np.sum(4.0 * np.pi * (r[1:] ** 2) * rho_log[1:] * drdi[1:]))
+    if q_log > 1e-12:
+        rho_log = rho_log * (z_val / q_log)
+    v_na_log = v_loc_r + _radial_hartree_log(r, drdi, rho_log)
+    rho_na = np.maximum(_spline_on_support(r, rho_log, r_unif, rc_rho), 0.0)
+    # charge Z exactly under the trapezoid rule of the table (the transforms of the two-centre kernels use it)
+    q_atm = float(np.trapezoid(4.0 * np.pi * (r_unif**2) * rho_na, r_unif))
     if q_atm > 1e-12:
-        rho_na = rho_atm * (z_val / q_atm)
-    else:
-        rho_na = np.maximum(np.interp(r_unif, r, rho_psml, right=0.0), 0.0)
-        q_fb = float(np.trapezoid(4.0 * np.pi * (r_unif**2) * rho_na, r_unif))
-        if q_fb > 1e-12:
-            rho_na *= z_val / q_fb
-
-    v_loc_u = np.where(r_unif <= r[-1], np.interp(r_unif, r, v_loc_r), -z_val / np.maximum(r_unif, 1e-12))
-    # Radial Hartree on uniform grid
-    dr_u = np.diff(r_unif)
-    f_in = 4.0 * np.pi * (r_unif**2) * rho_na
-    f_out = 4.0 * np.pi * r_unif * rho_na
-    q_in_u = np.zeros_like(r_unif)
-    q_in_u[1:] = np.cumsum(0.5 * (f_in[:-1] + f_in[1:]) * dr_u)
-    t_out_u = np.zeros_like(r_unif)
-    t_out_u[:-1] = np.cumsum((0.5 * (f_out[:-1] + f_out[1:]) * dr_u)[::-1])[::-1]
-    vh_u = np.empty_like(r_unif)
-    vh_u[1:] = q_in_u[1:] / r_unif[1:] + t_out_u[1:]
-    vh_u[0] = t_out_u[0]
-    v_na_u = np.where(r_unif < max_rc, v_loc_u + vh_u, 0.0)
-    rho_core_u = np.maximum(np.interp(r_unif, r, rho_core, right=0.0), 0.0)
+        rho_na = rho_na * (z_val / q_atm)
+    v_loc_u = np.where(r_unif <= r[-1], _spline_on_support(r, v_loc_r, r_unif), -z_val / np.maximum(r_unif, 1e-12))
+    # V_NA ends at the largest cut-off radius (the kernels cut it there too); beyond it it is V_loc + Z / r
+    v_na_u = np.where(r_unif < max_rc, _spline_on_support(r, v_na_log, r_unif), 0.0)
+    rho_core_u = np.maximum(_spline_on_support(r, rho_core, r_unif), 0.0)
 
     max_kb_rc = max(kb_rcut, default=4.0)
     kb_r_u = np.linspace(0.0, max_kb_rc, 201, dtype=np.float64)
     kb_projs_u = [
-        np.where(kb_r_u <= rc_k, np.interp(kb_r_u, r, chi_k, right=0.0), 0.0)
-        for chi_k, rc_k in zip(kb_projs_r, kb_rcut, strict=True)
+        _spline_on_support(r, chi_k, kb_r_u, rc_k) for chi_k, rc_k in zip(kb_projs_r, kb_rcut, strict=True)
     ]
     if not kb_projs_u:
         kb_r_u = np.linspace(0.0, 4.0, 161, dtype=np.float64)

@@ -58,6 +58,7 @@ RECORDED_ENV = (
     "OPENBLAS_NUM_THREADS",
     "JSIESTA_FFT_THREADS",
     "JSIESTA_K_BATCH",
+    "JSIESTA_GRID_DENSE_BLOCK_LIMIT",
     "JSIESTA_COMPILATION_CACHE",
     "JSIESTA_FFI_LIB",
     "JSIESTA_PROVENANCE",
@@ -81,6 +82,8 @@ ENVIRONMENT_VARIABLES: tuple[tuple[str, str, str], ...] = (
     ("JSIESTA_PROVENANCE", "provenance", "minimal: no host name and no directories in the report and <label>.json"),
     ("SIESTA_PS_PATH", "pseudopotentials", "directories searched for <Label>.psml after --pseudo-dir and the input's"),
     ("JSIESTA_GRID_PLAN_VERBOSE", "C++ kernels", "print the size of the mesh plan when it is built (diagnostics)"),
+    ("JSIESTA_GRID_DENSE_BLOCK_LIMIT", "C++ kernels", "entries of the atom-pair table above which the mesh plan uses "
+     "a hash (default 64e6)"),
     ("JSIESTA_CUDA_*", "GPU build", "tuning of the CUDA mesh plan (PLAN_STREAM, PLAN_PIN, PLAN_OVERLAP, "
      "PLAN_CHUNK_MB, PLAN_CHUNK_VALS, PLAN_VERBOSE, GRID_LEGACY, XC_LIBXC), for A/B runs"),
     ("CUDA_VISIBLE_DEVICES, XLA_FLAGS, JAX_*", "JAX", "JAX's own settings (devices, XLA options); recorded in the provenance"),

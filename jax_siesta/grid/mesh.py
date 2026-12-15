@@ -228,8 +228,140 @@ def choose_mesh_dimensions(
     )
 
 
+def grid_cell_sampling_list(divisions: tuple[int, int, int]) -> tuple[tuple[float, float, float], ...]:
+    r"""Displacements of SIESTA's list form ``Grid.CellSampling [n1 n2 n3]``, in units of the mesh cell vectors.
+
+    Theory:
+        A regular ``n1 x n2 x n3`` sampling of the mesh cell, like a Monkhorst-Pack grid of the cell: the points
+        :math:`(i/n_1, j/n_2, k/n_3)`, :math:`0 \le i < n_1` etc., without the origin, which is always part of the
+        average. ``[1 1 1]`` (or all zeros) would give no point; SIESTA then samples the centre of the mesh cell.
+
+    Algorithm:
+        Divisions below 1 count as 1; the loop order (x fastest) is that of SIESTA.
+
+    Parameters:
+        divisions: The three integers of the list.
+
+    Returns:
+        Tuple of ``(f1, f2, f3)`` fractions of the mesh cell vectors, without ``(0, 0, 0)``.
+
+    Invariants:
+        ``len(result) == max(n1 n2 n3 - 1, 1)``.
+
+    SIESTA Mapping:
+        The ``fdf_islist('Grid.CellSampling')`` branch of ``grdsam`` (``Src/grdsam.F``).
+    """
+    n = [max(1, int(d)) for d in divisions]
+    pts = tuple(
+        (ix / n[0], iy / n[1], iz / n[2])
+        for iz in range(n[2])
+        for iy in range(n[1])
+        for ix in range(n[0])
+        if ix + iy + iz > 0
+    )
+    return pts if pts else ((0.5, 0.5, 0.5),)
+
+
+def grid_cell_displacements(
+    cell: jax.Array | np.ndarray,
+    mesh_shape: tuple[int, int, int],
+    points: tuple[tuple[float, float, float], ...],
+) -> np.ndarray:
+    r"""Rigid displacements (Bohr) of the atoms for grid-cell sampling: the origin first, then one per point.
+
+    Theory:
+        Integrals on the mesh are not invariant under a rigid translation of the atoms by a fraction of a mesh
+        cell (the egg-box effect). Grid-cell sampling averages the mesh terms over the translations
+        :math:`\mathbf s = \sum_i f_i \mathbf a_i / N_i`, where :math:`\mathbf a_i / N_i` are the vectors of the
+        mesh cell and :math:`f_i` the given fractions. Moving the atoms by :math:`\mathbf s` is the same as moving
+        the mesh origin by :math:`-\mathbf s`.
+
+    Algorithm:
+        :math:`\mathbf s = \mathbf A\,(\mathbf f / \mathbf N)` with the lattice vectors as columns of
+        :math:`\mathbf A`.
+
+    Parameters:
+        cell: Lattice matrix ``(3, 3)``, columns in Bohr.
+        mesh_shape: Mesh divisions ``(N1, N2, N3)``.
+        points: Fractions of the mesh cell vectors, without the origin (``SCFConfig.grid_cell_sampling``).
+
+    Returns:
+        Array ``(1 + len(points), 3)`` in Bohr; row 0 is zero.
+
+    Invariants:
+        The point ``(1, 1, 1)`` gives one mesh cell diagonal, a translation that maps the mesh onto itself.
+
+    SIESTA Mapping:
+        ``dx = cell * pt / ntm`` in ``grdsam`` (``Src/grdsam.F``).
+    """
+    a = np.asarray(cell, dtype=np.float64)
+    n = np.asarray(mesh_shape, dtype=np.float64)
+    out = np.zeros((1 + len(points), 3), dtype=np.float64)
+    for i, f in enumerate(points):
+        out[i + 1] = a @ (np.asarray(f, dtype=np.float64) / n)
+    return out
+
+
+def check_grid_cell_sampling(xc_functional: str, has_exact_exchange: bool = False) -> None:
+    r"""Refuse grid-cell sampling with the functionals it has not been implemented or tested for.
+
+    Theory:
+        The sampled quantities are the mesh terms at fixed density matrix. Exact exchange is not a mesh term, and
+        the meta-GGA kinetic-energy density adds mesh terms that no test of the sampling covers, so both are
+        refused rather than averaged without a check. The other restrictions depend on the configuration alone
+        and are checked by ``SCFConfig``.
+
+    Algorithm:
+        ``exact_exchange_spec(name).is_hybrid`` and ``LibxcFFIEvaluator(name).is_mgga``.
+
+    Parameters:
+        xc_functional: Functional name of ``SCFConfig.xc_functional``.
+        has_exact_exchange: An exact-exchange stage was given explicitly.
+
+    Raises:
+        ValueError: For a hybrid or a meta-GGA functional.
+
+    Invariants:
+        Called only when ``SCFConfig.grid_cell_sampling`` is not empty.
+
+    SIESTA Mapping:
+        None (SIESTA samples whatever its ``dhscf`` computes).
+    """
+    from jax_siesta.xc.functional import LibxcFFIEvaluator, exact_exchange_spec
+
+    what = "Grid-cell sampling (grid_cell_sampling, %block Grid.CellSampling)"
+    if has_exact_exchange or exact_exchange_spec(xc_functional).is_hybrid:
+        raise ValueError(f"{what} is not available with hybrid functionals ({xc_functional!r}; not tested).")
+    if LibxcFFIEvaluator(xc_functional).is_mgga:
+        raise ValueError(f"{what} is not available with meta-GGA functionals ({xc_functional!r}; not tested).")
+
+
+def _continuous_cut_radius(values: np.ndarray, r_max: float, rcut: float) -> float:
+    """Grid cut radius of one PAO table: the first table node at or beyond ``rcut`` from which the table is zero.
+
+    The grid kernels spline the table (nodes ``0 .. r_max``, uniform) and set the orbital to zero at and beyond the
+    cut radius. When ``rcut`` falls between two nodes, the spline there is between the last non-zero node and the
+    first zero node, so cutting at ``rcut`` makes the orbital jump on the sphere ``|r - R| = rcut``: the energy on the
+    mesh then jumps whenever a mesh point crosses that sphere, and no derivative accounts for it (the V force
+    inconsistency left open in D-083: 9.5e-4 eV/Ang for bcc V SZ at 200 Ry). At the zero
+    node the spline is zero, so the cut is continuous. Returns ``rcut`` when the table has no such node.
+    """
+    n = int(values.shape[0])
+    if n < 2 or r_max <= 0.0:
+        return rcut
+    dr = r_max / float(n - 1)
+    k = int(math.ceil(rcut / dr - 1.0e-9))
+    if k > n - 1 or np.any(values[k:] != 0.0):
+        return rcut
+    return max(rcut, k * dr)
+
+
 def _pack_basis_grid_buffers(basis: BasisData, pattern: SparsePattern) -> dict[str, jax.Array]:
-    """Pack immutable PAO and CSR arrays into contiguous C++-FFI-ready JAX arrays."""
+    """Pack immutable PAO and CSR arrays into contiguous C++-FFI-ready JAX arrays.
+
+    The cut radius of each shell (``pao_rcut``, and ``orb_rcut`` of its orbitals) is moved out to the first zero node
+    of its table (``_continuous_cut_radius``, at most one table spacing), so that orbitals are continuous at the cut.
+    """
     pao_tables: list[np.ndarray] = []
     pao_r_max: list[float] = []
     pao_rcut: list[float] = []
@@ -245,7 +377,7 @@ def _pack_basis_grid_buffers(basis: BasisData, pattern: SparsePattern) -> dict[s
         for sh_i in range(vals.shape[0]):
             pao_tables.append(vals[sh_i])
             pao_r_max.append(r_max)
-            pao_rcut.append(float(sp.pao_rcut[sh_i]))
+            pao_rcut.append(_continuous_cut_radius(vals[sh_i], r_max, float(sp.pao_rcut[sh_i])))
             pao_l.append(int(sp.pao_l[sh_i]))
         sp_shell_offsets.append(len(pao_tables))
 
@@ -253,6 +385,7 @@ def _pack_basis_grid_buffers(basis: BasisData, pattern: SparsePattern) -> dict[s
         [sp_shell_offsets[basis.orb_species[mu]] + basis.orb_shell[mu] for mu in range(basis.n_orb)],
         dtype=np.int32,
     )
+    orb_rcut = np.maximum(np.asarray(basis.orb_rcut, dtype=np.float64), np.asarray(pao_rcut)[orb_g_shell])
     return {
         "pao_r_max": jnp.asarray(pao_r_max, dtype=jnp.float64),
         "pao_rcut": jnp.asarray(pao_rcut, dtype=jnp.float64),
@@ -261,7 +394,7 @@ def _pack_basis_grid_buffers(basis: BasisData, pattern: SparsePattern) -> dict[s
         "orb_atom": jnp.asarray(basis.orb_atom, dtype=jnp.int32),
         "orb_g_shell": jnp.asarray(orb_g_shell, dtype=jnp.int32),
         "orb_m": jnp.asarray(basis.orb_m, dtype=jnp.int32),
-        "orb_rcut": jnp.asarray(basis.orb_rcut, dtype=jnp.float64),
+        "orb_rcut": jnp.asarray(orb_rcut, dtype=jnp.float64),
         "row_ptr": jnp.asarray(pattern.row_ptr, dtype=jnp.int32),
         "dst_unit_orb": jnp.asarray(pattern.dst_unit_orb, dtype=jnp.int32),
         "edge_cell_idx": jnp.asarray(pattern.edge_cell_idx, dtype=jnp.int32),

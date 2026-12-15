@@ -88,7 +88,21 @@ Structure
        closer than 0.5 Ang a warning
    * - ``NetCharge``
      - 0
-     - In units of \|e\|; positive removes electrons
+     - In units of \|e\|; positive removes electrons. The periodic Hartree term then implies a uniform
+       compensating background (stated in the output). An isolated ion (vacuum along the three lattice vectors)
+       gets the Madelung correction q^2 alpha/(2L) in its total energy (SIESTA's ``Emadel``, for any cell); a charged
+       solid or slab gets a warning and no correction. See :doc:`slabs_molecules_charged`
+   * - ``Slab.DipoleCorrection``
+     - ``F``; ``T`` when ``ExternalElectricField`` is given
+     - SIESTA 5's values: ``T`` / ``charge`` (the dipole from the density), ``F`` / ``none``. ``vacuum`` is not
+       implemented. The old logical ``SlabDipoleCorrection`` is the same option. Needs a slab: vacuum along one
+       lattice vector, normal to the other two, a neutral cell (an error otherwise; SIESTA switches the correction
+       off silently when the system is not a slab). See :doc:`slabs_molecules_charged`
+   * - ``%block ExternalElectricField``
+     - none
+     - One line ``Ex Ey Ez unit`` (``V/Ang``, ``V/nm``, ``V/m``, ``V/cm``, ``V/um``, ``V/Bohr``, ``Ry/Bohr/e``,
+       ``Ha/Bohr/e``). Only for slabs and only along the normal of the slab (an error otherwise; SIESTA drops the
+       in-plane part with a warning); not with ``JSiesta.UseSymmetry T``
 
 Basis set
 ---------
@@ -170,6 +184,21 @@ Hamiltonian
    * - ``Mesh.Sizes``
      -
      - Explicit mesh ``n1 n2 n3``
+   * - ``%block Grid.CellSampling``
+     - none
+     - Grid-cell sampling against the egg-box effect: one point ``f1 f2 f3`` per line, a rigid displacement of
+       all atoms by ``f1 a1/N1 + f2 a2/N2 + f3 a3/N3`` (fractions of the mesh cell). The mesh terms are averaged
+       over the undisplaced and the displaced positions. ``Grid.CellSampling [n1 n2 n3]`` gives SIESTA's
+       regular set (``[1 1 1]`` or an empty list: the cell centre ``0.5 0.5 0.5``; ``[2 2 2]``: 7 points).
+       ``GridCellSampling`` is the same label. Each point costs one more mesh pass per SCF iteration. Not with
+       ``JSiesta.UseSymmetry``, non-collinear spin, hybrid or meta-GGA functionals, rVV10, a slab dipole
+       correction or an external field (input error). See :ref:`egg-box`.
+   * - ``JSiesta.Grid.CellSampling.SCF``
+     - ``T``
+     - jsiesta only. ``T``: average in every SCF iteration, so that forces and stress are derivatives of the
+       reported energy. ``F``: SIESTA's way, the average after the SCF at its density matrix; the forces and
+       stress are then not derivatives of the energy (the output says so). ``T`` cannot be combined with
+       ``JSiesta.Mix.Kerker.q0sq``.
    * - ``DFTD3``
      - ``F``
      - DFT-D3(BJ) dispersion (needs the ``dftd3`` package)
@@ -257,6 +286,18 @@ Self-consistency
    * - ``SCF.Mixer.History`` (``DM.NumberPulay``)
      - automatic
      -
+   * - ``JSiesta.Mix.Kerker.q0sq``
+     - 0 Ry (off)
+     - jsiesta only. With a positive value (an energy, :math:`\hbar^2 q_0^2/2m`; Ry by default) and
+       ``SCF.Mix Hamiltonian`` the effective potential on the mesh is mixed and the long-wavelength part of its
+       residual is damped by :math:`(q^2 + p\,q_0^2)/(q^2 + q_0^2)` (Kerker), for metals and slabs in long cells
+       (:doc:`troubleshooting`, where 0.3 Ry is recommended). The weight then defaults to 0.7. Spin none and
+       polarized, LDA and GGA functionals without exact exchange; not with ``SCF.Mix density``. SIESTA's ``SCF.Kerker.q0sq`` acts only
+       on its charge mixing (``SCF.Mix charge``), which jsiesta does not have
+   * - ``JSiesta.Mix.Kerker.Floor``
+     - 0
+     - The factor :math:`p` in ``[0, 1)`` kept at the longest wavelengths; a small value (0.1) keeps some of the
+       longest-wavelength step for insulating regions; it was not better than 0 on the benchmark
    * - ``SCF.MustConverge``
      - ``T``
      - Exit status 1 without convergence; in Python the default of ``run(must_converge=...)``
@@ -422,12 +463,14 @@ are listed at once. "When" says which values are offending; a block with the lab
    * - ``DFTU.*``, ``LDAU.*`` (labels and blocks)
      - present
      - DFT+U is not implemented
-   * - ``ExternalElectricField``
+   * - ``Slab.DipoleCorrection``
+     - ``vacuum``
+     - the dipole field from the potential in a vacuum region is not implemented; ``T`` (``charge``) computes it
+       from the density. With ``--ignore-unsupported`` ``vacuum`` is taken as ``charge``
+   * - ``Slab.DipoleCorrection.Origin``, ``Slab.DipoleCorrection.Vacuum``
      - present
-     - external electric fields are not implemented
-   * - ``Slab.DipoleCorrection``, ``SlabDipoleCorrection``
-     - true
-     - dipole corrections are not implemented
+     - the origin is not read (jsiesta places the cut of the correction in the vacuum itself; for a neutral slab
+       the dipole does not depend on the origin); the vacuum block belongs to the ``vacuum`` mode
    * - ``Geometry.Hartree``, ``Geometry.Charge``
      - present
      - charge confinement / added potentials and charges are not implemented

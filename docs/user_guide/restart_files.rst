@@ -51,8 +51,8 @@ From Python
    from jax_siesta.io import read_dm, read_nc_restart, structure_from_xv, write_restart_files
 
    structure = structure_from_xv("si.XV", template=structure)       # cell and positions from SIESTA
-   dm0 = read_dm("si.DM", pattern, config.nspin)                    # any nsc, any sparsity pattern, any spin mode
-   dm0, h0, ef = read_nc_restart("si.nc", pattern, config.nspin)    # DM and H (Hartree) from a CDF.Save file
+   dm0 = read_dm("si.DM", pattern, config.nspin, basis=basis)       # any nsc, any sparsity pattern, any spin mode
+   dm0, h0, ef = read_nc_restart("si.nc", pattern, config.nspin, basis=basis)  # DM and H (Hartree) from CDF.Save
    results = calc.run(initial_dm=dm0, initial_h=h0)
 
 ``pattern`` is the sparsity pattern of the calculation (``Results.pattern`` of an earlier run of the same
@@ -66,6 +66,7 @@ Conditions for exchanging files with SIESTA
 * The species index in the ``.XV`` file is the position of the species in ``ChemicalSpeciesLabel``; list the
   species in the same order in both inputs.
 * The sparsity patterns need not match: matrix elements are mapped by orbital pair and lattice vector.
+* SIESTA's real spherical harmonics carry a factor :math:`(-1)^m` relative to jsiesta's (its p orbitals are :math:`-y, z, -x`); the readers and writers convert every matrix element (:math:`s_\mu s_\nu M_{\mu\nu}`), which is why ``read_dm``, ``write_dm`` and ``read_nc_restart`` take the calculation's ``basis=``.
 * The ``.nc`` file needs the optional ``netCDF4`` package (``pip install netCDF4``).
 
 Status: the formats are verified byte for byte against SIESTA-written ``.DM`` and ``.XV`` files; the full

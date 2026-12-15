@@ -128,8 +128,9 @@ def test_kgrid_list_form_is_read_not_ignored(tmp_path: Path) -> None:
 
 def test_unsupported_options_are_errors_listed_at_once_unless_ignored(tmp_path: Path) -> None:
     extra = (
-        "SolutionMethod OrderN\n%block DFTU.proj\n O 1\n%endblock DFTU.proj\n%block ExternalElectricField\n 0 0 1 V/Ang\n"
-        "%endblock ExternalElectricField\nSlab.DipoleCorrection T\nSpin.OrbitStrength 2\nDM.InitSpinAF T\nMD.TypeOfRun CG\n"
+        "SolutionMethod OrderN\n%block DFTU.proj\n O 1\n%endblock DFTU.proj\n%block Slab.DipoleCorrection.Origin\n 0 0 1 Ang\n"
+        "%endblock Slab.DipoleCorrection.Origin\nSlab.DipoleCorrection vacuum\nSpin.OrbitStrength 2\nDM.InitSpinAF T\n"
+        "MD.TypeOfRun CG\n"
         "MD.Steps 10\nAtomicCoordinatesOrigin 0 0 1\nUseStructFile T\n%block BandPoints\n 0 0 0\n%endblock BandPoints\n"
         "PDOS.kgrid.Cutoff 10 Ang\nTS.Voltage 1 eV\n"
         "SCF.Mix.First F\nSCF.Mixer.Kick 5\nMD.VariableCell T\nkgrid.File k.dat\n%block Zmatrix\n%endblock Zmatrix\n"
@@ -137,7 +138,7 @@ def test_unsupported_options_are_errors_listed_at_once_unless_ignored(tmp_path: 
     with pytest.raises(js.UnsupportedFeatureError) as err:
         parse_fdf(_write(tmp_path, _H2 + extra))
     expected = {
-        "SolutionMethod", "DFTU.proj", "ExternalElectricField", "Slab.DipoleCorrection", "Spin.OrbitStrength",
+        "SolutionMethod", "DFTU.proj", "Slab.DipoleCorrection.Origin", "Slab.DipoleCorrection", "Spin.OrbitStrength",
         "DM.InitSpinAF", "MD.TypeOfRun", "AtomicCoordinatesOrigin", "UseStructFile", "BandPoints", "PDOS.kgrid.Cutoff",
         "TS.Voltage", "SCF.Mix.First", "SCF.Mixer.Kick", "MD.VariableCell", "kgrid.File", "Zmatrix",
     }

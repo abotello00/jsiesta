@@ -40,9 +40,38 @@
 - **Installation (D-082):** `pip install .` builds the library with scikit-build-core into `jax_siesta/_lib`; Libxc
   is required unless `JSIESTA_USE_LIBXC=OFF`; the next `make ffi` reconfigures `cpp/build` to Release. `jsiesta
   --info` lists the environment variables. Tests run with `JSIESTA_COMPILATION_CACHE=off` (`tests/conftest.py`).
-- **Review plan, left:** Phase 2 tabulation
-  grids, dipole and charged-cell corrections, grid-cell sampling, frozen references in CI, set-up scaling; Phase 3
-  iterative eigensolver, local RI exchange.
+- **Phase 2, first part (D-083):** generated tables are splines at 0.005 Bohr (orbitals) and 0.01 Bohr
+  (neutral atom), neutral-atom potential built on the logarithmic grid: energies of generated bases moved (H2O
+  +22 meV, V +96 meV per atom); every stored energy with O, H or V predates this. Si is 5.0 meV below SIESTA
+  because SIESTA's pair term subtracts the self-energy of its `chlocal` table, which is not the charge of its
+  `vlocal` (D-088; also diamond 4.75 meV and 6e-4 eV/Ang^3 of diagonal stress, V 4.7 meV). Dipole, slab dipole
+  correction, field along a slab normal, Madelung correction for isolated ions
+  (`docs/user_guide/slabs_molecules_charged.rst`); `pbc=False` with overlapping images is an error.
+- **Mesh cut of orbitals (D-084):** at a zero node of the table; forces of V agree with finite differences to
+  4e-5 eV/Ang. Finite-difference checks: steps of 0.001 Ang or less.
+- **Mixing (D-085):** `kerker_q0sq_ry` / `JSiesta.Mix.Kerker.q0sq` (0.3 Ry, weight 0.7) for long metallic cells and
+  slabs; off by default (costs 1 to 2 iterations on bulk Si and molecules). Symmetry no longer recompiles per
+  geometry.
+- **Frozen references (D-086):** SIESTA comparisons replay `tests/fixtures/references/siesta` when the binary is
+  absent (`JSIESTA_REFS_MODE`, `python -m jax_siesta.testing.freeze_references`). Open from the new cases:
+  diamond pair term 0.031 % off under strain; V forces against SIESTA 1.3e-3 eV/Ang at 200 Ry, mesh dependent.
+- **Set-up scaling (D-087):** plan build peak about equal to the kept plan; `python -m
+  jax_siesta.testing.bench_setup`, `make bench`; laptop limit now Si512 SZ (3.6 GB), Si216 DZP stops in the first
+  SCF iteration (dense solve), Si512 DZP in the two-centre integrals. `JSIESTA_GRID_DENSE_BLOCK_LIMIT`.
+- **Differences with SIESTA (D-088, D-091):** SIESTA's V forces are off its own energy derivative by 5 to 8e-4
+  eV/Ang; its on-site kinetic table is off by 0.1 to 0.3 meV per semicore orbital. jsiesta's on-site T is the
+  radial integral (`onsite_kinetic_radial`, `tests/test_onsite_kinetic.py`); tangents in `species/basis_grad.py`
+  are integrated with an open end at r_c. Generated-basis energies moved again (V SZP +3.8 meV, H2O +0.2 meV).
+  `tests/test_packaging.py` stores a stale Si energy.
+- **SIESTA matrix files (D-089):** Y_SIESTA = (-1)^m Y_jsiesta; `io/siesta_files.py` converts on read and write,
+  `read_dm`, `write_dm`, `read_nc_restart` need `basis=`. Coefficients from `band_states` and the downfolding
+  output keep jsiesta's sign.
+- **Grid-cell sampling (D-090):** `Grid.CellSampling`; mesh terms averaged in every SCF iteration by default
+  (forces stay derivatives of the energy), `JSiesta.Grid.CellSampling.SCF F` for SIESTA's post-SCF average
+  (validated against SIESTA for H2O). One point: egg-box 30 times less for O at 150 Ry, 1.9 times the cost per
+  iteration; more than 3 points rebuild mesh plans each iteration (C++ plan cache of 4). Not with symmetry,
+  non-collinear spin, hybrids, meta-GGA, rVV10, slab correction.
+- **Review plan, left:** Phase 3 iterative eigensolver, local RI exchange.
 
 ## Hybrid functionals (branch `feature/hybrid-functionals`, D-055 to D-058)
 
@@ -252,9 +281,8 @@
   Si; SIESTA's remedy (grid-cell sampling) is not implemented.
 - **Automatic polarisation shell:** the generator polarises the highest-`l` valence shell; SIESTA's choice for
   elements with d or semicore valence states may differ (not compared).
-- **Generated orbitals are normalised to 1 + 1e-4** after tabulation on the uniform grid (D-053).
+- Generated orbitals are normalised to 1 within 2.5e-10 on the tables (D-083).
 
-- **Recompilation with symmetry:** every geometry recompiles six functions (D-082); fix in `symmetry/engine.py`.
 - **SIESTA on the laptop:** `~/Work/codes/siesta-5.4.2/_build/Src/siesta` exists; `siesta_bin` is not set in
   `tests/external_refs.local.toml`, so the parity tests skip.
 - **Licence:** none yet; the owner decides (D-081).

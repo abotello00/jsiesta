@@ -44,7 +44,7 @@ From a structure:
 Keyword arguments after the basis are fields of :class:`~jax_siesta.core.types.SCFConfig`: ``xc_functional``,
 ``nspin`` (1, 2, 4, 8), ``mesh_cutoff_ry``, ``electronic_temp_ha`` (or ``electronic_temperature_k`` in Kelvin),
 ``use_symmetry``, ``max_scf_iterations``, ``d_tol``, ``h_tol_ha``, ``dispersion``, ``net_charge``,
-``mix_target``, ``mixer_variant``... A misspelt name raises ``InputError`` with a suggestion
+``slab_dipole_correction``, ``external_field_v_ang``, ``mix_target``, ``mixer_variant``... A misspelt name raises ``InputError`` with a suggestion
 (``unknown setting 'mesh_cutof_ry'; did you mean 'mesh_cutoff_ry'?``); ``with_config`` checks its names in the
 same way. The functional is checked when the calculation is built, not when it runs.
 
@@ -77,6 +77,10 @@ same calculation. The values are SIESTA's where the setting has the same meaning
    * - ``mesh_cutoff_ry``, ``mesh_subdivisions``
      - 300 Ry, 2
      - ``MeshCutoff``, ``Mesh.SubDivisions``
+   * - ``grid_cell_sampling``, ``grid_cell_sampling_scf``
+     - ``()`` (no sampling); ``True`` (averaged in every SCF iteration)
+     - ``%block Grid.CellSampling``, ``JSiesta.Grid.CellSampling.SCF`` (points as ``((0.5, 0.5, 0.5),)``, in
+       fractions of the mesh cell; :ref:`egg-box`)
    * - ``k_grid``, ``k_shift``
      - Gamma point, no shift
      - ``kgrid.MonkhorstPack``
@@ -89,6 +93,10 @@ same calculation. The values are SIESTA's where the setting has the same meaning
    * - ``net_charge``
      - 0
      - ``NetCharge``
+   * - ``slab_dipole_correction``, ``external_field_v_ang``
+     - off; ``None`` (no field). In an input file the correction is on by default when a field is given, as in
+       SIESTA
+     - ``Slab.DipoleCorrection``, ``%block ExternalElectricField``
    * - ``electronic_temperature_k``, ``occupation_function``, ``mp_order``
      - 300 K, Fermi-Dirac (``"fd"``); order 1 (used with ``"mp"`` only)
      - ``ElectronicTemperature``, ``OccupationFunction``, ``OccupationMPOrder``
@@ -98,6 +106,10 @@ same calculation. The values are SIESTA's where the setting has the same meaning
    * - ``mixer_variant``, ``mix_target``, ``mix_weight``, ``mix_history``
      - ``tikhonov`` on the ``Hamiltonian``; weight and history chosen from the system
      - ``SCF.Mixer.Method``, ``SCF.Mix``, ``SCF.Mixer.Weight``, ``SCF.Mixer.History``
+   * - ``kerker_q0sq_ry``, ``kerker_floor``
+     - 0 (no preconditioner), 0
+     - ``JSiesta.Mix.Kerker.q0sq``, ``JSiesta.Mix.Kerker.Floor`` (Kerker preconditioner of Hamiltonian mixing for
+       metals and slabs in long cells, :doc:`troubleshooting`)
    * - ``d_tol``, ``h_tol_ha``, ``e_tol_ha``
      - 1e-5, 1e-5 Ha, 1e-6 Ha
      - ``SCF.DM.Tolerance``, ``SCF.H.Tolerance``, ``SCF.FreeE.Tolerance``
@@ -224,7 +236,15 @@ effect, species and basis, SCF table, results, and the warnings again at the end
      - Kohn-Sham total energy :math:`E`, electronic free energy :math:`F = E - \sigma S` (forces and stress are
        its derivatives) and the estimate :math:`E_0` of the energy at zero smearing (see :ref:`metals-smearing`)
    * - ``energies_ev``
-     - Dictionary of energy terms
+     - Dictionary of energy terms; with the slab dipole correction or a field also ``dipole_correction``, with a
+       net charge ``madelung_correction`` and ``total_uncorrected`` (:doc:`slabs_molecules_charged`)
+   * - ``dipole_e_ang``, ``dipole_debye``, ``dipole``
+     - Electric dipole of the cell (Cartesian, e Ang and Debye); NaN in the components without vacuum (all NaN in
+       a bulk cell). ``dipole`` is the :class:`~jax_siesta.observables.multipoles.DipoleMoment` with the vacuum
+       directions and cut planes
+   * - ``electrostatics``
+     - The :class:`~jax_siesta.grid.electrostatics.ElectrostaticSetup` of the run: vacuum directions, slab normal
+       and cut, field, net charge, Madelung correction
    * - ``forces_ev_ang``
      - ``(n_atoms, 3)`` array
    * - ``stress_ev_ang3``, ``pressure_gpa``

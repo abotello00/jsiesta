@@ -44,6 +44,7 @@ import jax.numpy as jnp
 import numpy as np
 from dataclasses import replace
 from scipy.interpolate import CubicSpline
+from scipy.spatial import cKDTree
 
 from jax_siesta.core.types import BasisData, SparsePattern, SpeciesData, Structure
 
@@ -188,6 +189,28 @@ def _resample_last_axis(r: np.ndarray, values: np.ndarray, n_new: int) -> tuple[
     return r_new, np.asarray(CubicSpline(r, values, axis=-1)(r_new), dtype=np.float64)
 
 
+def _resample_rows_on_support(
+    r: np.ndarray, rows: np.ndarray, n_new: int, cuts: Any, zero_at_cut: bool
+) -> tuple[np.ndarray, np.ndarray]:
+    """Resample each row of ``rows`` (on ``r``) onto ``n_new`` uniform points, splining it below its cut only.
+
+    A radial function that ends at its cut-off radius with a kink (an orbital, ``rho_NA``) or a jump (``V_NA``) is
+    smooth on its support; a spline across the cut rings inside it. With ``zero_at_cut`` the row goes to zero at its
+    cut (orbitals, densities); otherwise the spline of the points below the cut is continued up to it. Zero beyond.
+    """
+    r_new = np.linspace(float(r[0]), float(r[-1]), n_new)
+    out = np.zeros(rows.shape[:-1] + (n_new,), dtype=np.float64)
+    for i, (row, cut) in enumerate(zip(rows, cuts, strict=True)):
+        cut = min(float(cut), float(r[-1]))
+        keep = r < cut - 1e-9
+        if cut >= float(r[-1]) or int(np.sum(keep)) < 4:
+            out[i] = CubicSpline(r, row)(r_new)
+            continue
+        xs, ys = (np.append(r[keep], cut), np.append(row[keep], 0.0)) if zero_at_cut else (r[keep], row[keep])
+        out[i] = np.where(r_new < cut, CubicSpline(xs, ys)(np.minimum(r_new, cut)), 0.0)
+    return r_new, out
+
+
 def unify_species_tables(species: list[SpeciesData]) -> list[SpeciesData]:
     r"""Give all species radial tables of equal length so the C++ kernels can stack them.
 
@@ -195,8 +218,10 @@ def unify_species_tables(species: list[SpeciesData]) -> list[SpeciesData]:
         The FFI kernels store the PAO, Kleinman-Bylander and neutral-atom tables of all species in one rectangular
         array on a uniform grid ``[0, r_max]``. Species whose tables come from sources of different density (for
         example H and O ``.ion.xml`` files) must therefore be put on a common point count without losing accuracy:
-        the finest table sets the count and shorter ones are resampled with a natural cubic spline (not linearly,
-        review H2 / D-017).
+        the finest table sets the count and shorter ones are resampled with a cubic spline (not linearly,
+        review H2 / D-017). Orbitals, projectors, ``V_NA`` and ``rho_NA`` are splined on their own support, up to
+        their cut-off radius (a spline across the cut rings inside it, D-083); ``rho_NA`` keeps its charge under the
+        trapezoid rule.
 
     Algorithm:
         Takes the largest ``len(r_grid)``, ``len(pao_r)`` and ``len(kb_r)`` over the species and resamples the
@@ -226,22 +251,36 @@ def unify_species_tables(species: list[SpeciesData]) -> list[SpeciesData]:
         if int(sp.r_grid.shape[0]) != n_r:
             r0 = np.asarray(sp.r_grid, dtype=np.float64)
             r_new = None
-            for name in ("v_local", "v_na", "rho_na", "rho_core", "tau_core"):
+            for name in ("v_local", "rho_core", "tau_core"):
                 arr = getattr(sp, name)
                 if arr is None:
                     continue
                 r_new, new = _resample_last_axis(r0, np.asarray(arr, dtype=np.float64), n_r)
                 changes[name] = jnp.asarray(new, dtype=jnp.float64)
-            assert r_new is not None
+            # V_NA jumps to zero at rcut_na and rho_NA has a kink where it ends: splined on their supports (D-083)
+            v_na = np.asarray(sp.v_na, dtype=np.float64)
+            rho = np.asarray(sp.rho_na, dtype=np.float64)
+            v_last = int(np.nonzero(v_na)[0][-1]) if np.any(v_na) else r0.size - 1
+            v_end = float(r0[min(v_last + 1, r0.size - 1)])
+            if float(r0[v_last]) < float(sp.rcut_na) <= v_end:
+                v_end = float(sp.rcut_na)
+            rho_end = float(r0[min(int(np.nonzero(rho > 0.0)[0][-1]) + 1, r0.size - 1)]) if np.any(rho > 0.0) else float(r0[-1])
+            r_new, v_new = _resample_rows_on_support(r0, v_na[None], n_r, (v_end,), zero_at_cut=False)
+            r_new, rho_new = _resample_rows_on_support(r0, rho[None], n_r, (rho_end,), zero_at_cut=True)
+            changes["v_na"] = jnp.asarray(v_new[0], dtype=jnp.float64)
+            rho_new = np.maximum(rho_new[0], 0.0)
+            q_old = float(np.trapezoid(4.0 * np.pi * r0**2 * rho, r0))
+            q_new = float(np.trapezoid(4.0 * np.pi * r_new**2 * rho_new, r_new))
+            changes["rho_na"] = jnp.asarray(rho_new * (q_old / q_new if q_new > 1e-12 else 1.0), dtype=jnp.float64)
             changes["r_grid"] = jnp.asarray(r_new, dtype=jnp.float64)
         if int(sp.pao_r.shape[0]) != n_pao:
-            r_new, new = _resample_last_axis(
-                np.asarray(sp.pao_r, dtype=np.float64), np.asarray(sp.pao_values, dtype=np.float64), n_pao
+            r_new, new = _resample_rows_on_support(
+                np.asarray(sp.pao_r, dtype=np.float64), np.asarray(sp.pao_values, dtype=np.float64), n_pao, sp.pao_rcut, True
             )
             changes["pao_r"], changes["pao_values"] = jnp.asarray(r_new), jnp.asarray(new)
         if int(sp.kb_r.shape[0]) != n_kb:
-            r_new, new = _resample_last_axis(
-                np.asarray(sp.kb_r, dtype=np.float64), np.asarray(sp.kb_projectors, dtype=np.float64), n_kb
+            r_new, new = _resample_rows_on_support(
+                np.asarray(sp.kb_r, dtype=np.float64), np.asarray(sp.kb_projectors, dtype=np.float64), n_kb, sp.kb_rcut, False
             )
             changes["kb_r"], changes["kb_projectors"] = jnp.asarray(r_new), jnp.asarray(new)
         out.append(replace(sp, **changes) if changes else sp)
@@ -450,11 +489,14 @@ class PSMLBasisLoader:
             pc_parent = root.find("pseudo-core-charge")
             pc_div_4pi = False
         pc_el = pc_parent.find("radfunc/data") if pc_parent is not None else None
+        core_src: tuple[np.ndarray, np.ndarray] | None = None
+        tau_src: tuple[np.ndarray, np.ndarray] | None = None
         if pc_el is not None:
             rho_core_raw = _parse_float_array(pc_el.text) / (l_scale**3)
             if pc_div_4pi:
                 rho_core_raw = rho_core_raw / (4.0 * np.pi)
             r_core = r_raw[: len(rho_core_raw)]
+            core_src = (r_core, rho_core_raw)
             rho_core = np.maximum(np.interp(r_unif, r_core, rho_core_raw, right=0.0), 0.0)
             has_nlcc = bool(np.max(rho_core) > 1e-12)
         else:
@@ -474,6 +516,7 @@ class PSMLBasisLoader:
             if tk_div_4pi:
                 tau_core_raw = tau_core_raw / (4.0 * np.pi)
             r_tcore = r_raw[: len(tau_core_raw)]
+            tau_src = (r_tcore, tau_core_raw)
             tau_core = np.maximum(np.interp(r_unif, r_tcore, tau_core_raw, right=0.0), 0.0)
             has_tau_core = bool(np.max(tau_core) > 1e-12)
         else:
@@ -624,9 +667,15 @@ class PSMLBasisLoader:
                     r_c_x, rho_c_x = core_pair
                     rho_core = np.maximum(_spline_resample(r_c_x, rho_c_x, r_unif_new), 0.0)
                     has_nlcc = bool(np.max(rho_core) > 1e-12)
+                elif core_src is not None:  # from the PSML grid, not through the coarse linear table above (D-083)
+                    rho_core = np.maximum(_spline_resample(*core_src, r_unif_new), 0.0)
                 else:
-                    rho_core = np.interp(r_unif_new, r_unif, rho_core, right=0.0)
-                tau_core = np.maximum(np.interp(r_unif_new, r_unif, tau_core, right=0.0), 0.0)
+                    rho_core = np.zeros_like(r_unif_new)
+                tau_core = (
+                    np.maximum(_spline_resample(*tau_src, r_unif_new), 0.0)
+                    if tau_src is not None
+                    else np.zeros_like(r_unif_new)
+                )
                 r_unif = r_unif_new
         elif ion_path is not None and Path(ion_path).is_file():
             ion_data = json.loads(Path(ion_path).read_text(encoding="utf-8"))
@@ -830,6 +879,29 @@ def _triplet_keys(idx: np.ndarray, t: np.ndarray) -> np.ndarray:
     return (((idx * stride + (t[:, 0] + half)) * stride + (t[:, 1] + half)) * stride) + (t[:, 2] + half)
 
 
+def _pattern_shift_box(
+    structure: Structure, basis: BasisData, orbital_range_scale: float
+) -> tuple[float, list[int], tuple[int, int, int], list[tuple[int, int, int]]]:
+    """Interaction range, box half-widths, ``nsc`` and the box shifts (``(0, 0, 0)`` first) of the sparse pattern."""
+    cell = np.asarray(structure.cell, dtype=np.float64)
+    rc_orb = np.asarray(basis.orb_rcut, dtype=np.float64)
+    rc_kb = np.asarray(basis.kb_rcut, dtype=np.float64)
+    max_rc_orb = float(np.max(rc_orb)) if len(rc_orb) else 0.0
+    max_rc_kb = float(np.max(rc_kb)) if len(rc_kb) else 0.0
+    scale = float(orbital_range_scale)
+    max_interaction_r = max(2.0 * max_rc_orb + 2.0 * max_rc_kb, scale * 2.0 * max_rc_orb)
+    b_norms = np.linalg.norm(np.linalg.inv(cell), axis=1)
+    n_half = [int(np.ceil(max_interaction_r * b_norms[ax])) if structure.pbc[ax] else 0 for ax in range(3)]
+    nsc = (2 * n_half[0] + 1, 2 * n_half[1] + 1, 2 * n_half[2] + 1)
+    shifts_list: list[tuple[int, int, int]] = [(0, 0, 0)]
+    for s0 in range(-n_half[0], n_half[0] + 1):
+        for s1 in range(-n_half[1], n_half[1] + 1):
+            for s2 in range(-n_half[2], n_half[2] + 1):
+                if (s0, s1, s2) != (0, 0, 0):
+                    shifts_list.append((s0, s1, s2))
+    return max_interaction_r, n_half, nsc, shifts_list
+
+
 def build_sparse_pattern(
     structure: Structure,
     basis: BasisData,
@@ -850,14 +922,16 @@ def build_sparse_pattern(
         exchange matrix of a hybrid functional, which do not vanish there.
 
     Algorithm:
-        Determines supercell bounding box ``nsc`` from max orbital + KB cutoffs and
-        reciprocal lattice norms. Per atom, one vectorised distance table over all atoms and
-        images gives (a) the atom pairs within the largest orbital cut-offs, refined per orbital
-        pair, and (b) the atom-to-KB-projector links, joined through their common projector atom
-        into the indirect pairs. Symmetry-closure ``extra_edges`` and the transposes are merged,
-        duplicates are removed through ``int64`` edge codes, and the CSR ``row_ptr`` and
-        ``transpose_edge_idx`` follow from one sort (cost linear in the number of atoms times the
-        number of images, plus the number of edges).
+        Determines the supercell bounding box ``nsc`` from the largest orbital and KB cut-offs and the reciprocal
+        lattice norms. A k-d tree over the atom images :math:`\mathbf{R}_J + \mathbf{A}\mathbf{T}` (``T`` in the
+        box) gives the atom pairs within the largest range (cost linear in the number of atoms at fixed density).
+        From them: the direct atom pairs (either direction within the sum of the largest radii), the atom-to-KB
+        links, and through their common projector atom the KB-bridged atom pairs. Each atom pair is one block of
+        orbital pairs, kept in full when bridged and filtered by :math:`d \le r_c(\mu) + r_c(\nu)` (either
+        direction) otherwise; the blocks are written straight into their sorted position, so no global sort of
+        the edges is needed, and the transpose of an edge is found through the transposed atom pair. With
+        ``extra_edges`` (symmetry closure) the general builder runs instead: all edges and their transposes,
+        deduplicated through ``int64`` edge codes and one sort.
 
     Parameters:
         structure: Periodic/molecular ``Structure``.
@@ -875,11 +949,214 @@ def build_sparse_pattern(
         - ``row_ptr[-1] == n_edges``.
         - Edges are sorted by ``(src, cell index, dst)``; the box shifts come first, in
           lexicographic order with ``(0, 0, 0)`` at index 0, and any further shift (from
-          ``extra_edges``) is appended in sorted order.
+          KB bridges or ``extra_edges``) is appended in sorted order.
+        - Both builders give bitwise identical arrays (``tests/test_setup_scaling.py`` compares the block builder
+          with the previous per-atom builder on random, skewed, small and non-periodic cells).
 
     SIESTA Mapping:
         Replaces ``nsc`` determination and ``hsparse`` in ``hsparse.F`` and ``listsc_init``.
     """
+    if float(orbital_range_scale) < 1.0:
+        raise ValueError("orbital_range_scale must be at least one.")
+    offs = np.asarray(basis.atom_orb_offsets, dtype=np.int64)
+    orb_atom = np.asarray(basis.orb_atom, dtype=np.int64)
+    atom_ordered = bool(np.all(np.diff(offs) >= 0)) and np.array_equal(
+        orb_atom, np.repeat(np.arange(offs.size - 1, dtype=np.int64), np.diff(offs))
+    )
+    if extra_edges or not atom_ordered:
+        return _build_sparse_pattern_general(structure, basis, extra_edges, symmetry_closed, orbital_range_scale)
+    return _build_sparse_pattern_blocks(structure, basis, symmetry_closed, orbital_range_scale)
+
+
+def _build_sparse_pattern_blocks(
+    structure: Structure, basis: BasisData, symmetry_closed: bool, orbital_range_scale: float
+) -> SparsePattern:
+    """Block builder of ``build_sparse_pattern`` (no extra edges; orbitals numbered atom by atom)."""
+    cell = np.asarray(structure.cell, dtype=np.float64)
+    pos = np.asarray(structure.positions, dtype=np.float64)
+    rc_orb = np.asarray(basis.orb_rcut, dtype=np.float64)
+    rc_kb = np.asarray(basis.kb_rcut, dtype=np.float64)
+    max_rc_orb = float(np.max(rc_orb)) if len(rc_orb) else 0.0
+    max_rc_kb = float(np.max(rc_kb)) if len(rc_kb) else 0.0
+    scale = float(orbital_range_scale)
+    _, n_half, nsc, shifts_list = _pattern_shift_box(structure, basis, scale)
+    box_shifts = np.asarray(shifts_list, dtype=np.int64)
+    t_box = np.stack([cell @ np.asarray(t, dtype=np.float64) for t in shifts_list], axis=0)
+    n_box = len(shifts_list)
+    n_orb = basis.n_orb
+    n_atoms = structure.n_atoms
+    offs = np.asarray(basis.atom_orb_offsets, dtype=np.int64)
+    n_orb_atom = offs[1:] - offs[:-1]
+    atom_max_kb = np.zeros(n_atoms, dtype=np.float64)
+    if rc_kb.size:
+        np.maximum.at(atom_max_kb, np.asarray(basis.kb_atom, dtype=np.int64), rc_kb)
+    atom_max_orb = np.zeros(n_atoms, dtype=np.float64)
+    if rc_orb.size:
+        np.maximum.at(atom_max_orb, np.asarray(basis.orb_atom, dtype=np.int64), rc_orb)
+    has_kb = atom_max_kb > 0.0
+
+    # Candidate atom pairs (i, j, s): atom images R_j + A T_s within the largest range (+1e-6 Bohr) of R_i. The
+    # distances are then computed as the previous builder did (same expression), so the decisions are identical.
+    img = (pos[:, None, :] + t_box[None, :, :]).reshape(-1, 3)
+    r_cand = max(scale * 2.0 * max_rc_orb, max_rc_orb + max_rc_kb) + 1e-6
+    sdm = cKDTree(pos).sparse_distance_matrix(cKDTree(img), r_cand, output_type="ndarray")
+    ci = np.asarray(sdm["i"], dtype=np.int64)
+    cimg = np.asarray(sdm["j"], dtype=np.int64)
+    del sdm
+    cj, cs = cimg // n_box, cimg % n_box
+    dvec = img[cimg] - pos[ci]
+    dist = np.sqrt(np.einsum("ka,ka->k", dvec, dvec))
+    h_box = int(max(n_half)) + 1
+    st_box = 2 * h_box + 1
+
+    def _code_box(t: np.ndarray) -> np.ndarray:
+        return ((t[:, 0] + h_box) * st_box + (t[:, 1] + h_box)) * st_box + (t[:, 2] + h_box)
+
+    lut = np.full(st_box**3, -1, dtype=np.int64)
+    lut[_code_box(box_shifts)] = np.arange(n_box, dtype=np.int64)
+    neg_box = lut[_code_box(-box_shifts)]
+    # distance of the transposed pair (j, i, -T), as the previous builder computed it from atom j
+    dvec = img[ci * n_box + neg_box[cs]] - pos[cj]
+    dist_r = np.sqrt(np.einsum("ka,ka->k", dvec, dvec))
+    del dvec, img
+    thr_atom = scale * (atom_max_orb[ci] + atom_max_orb[cj]) + 1e-9
+    dmask = (dist <= thr_atom) | (dist_r <= thr_atom)
+    lmask = (dist <= atom_max_orb[ci] + atom_max_kb[cj] + 1e-9) & has_kb[cj]
+    del thr_atom
+
+    # KB-bridged atom pairs (i, j, T_ik - T_jk) over all pairs of links (i, K, T_ik), (j, K, T_jk)
+    l_order = np.argsort(cj[lmask], kind="stable")
+    l_i, l_k, l_t = ci[lmask][l_order], cj[lmask][l_order], box_shifts[cs[lmask][l_order]]
+    k_counts = np.bincount(l_k, minlength=n_atoms).astype(np.int64)
+    k_offs = np.concatenate(([0], np.cumsum(k_counts)[:-1])).astype(np.int64)
+    g_x, g_y = _expand_ranges(k_offs[l_k], k_counts[l_k])
+    b_i, b_j, b_t = l_i[g_x], l_i[g_y], l_t[g_x] - l_t[g_y]
+    del g_x, g_y, l_i, l_k, l_t
+
+    # Atom pairs keyed by (i, j, code(T)); direct pairs carry both distances
+    d_t = box_shifts[cs[dmask]]
+    t_half = int(max(np.max(np.abs(b_t)) if b_t.size else 0, np.max(np.abs(box_shifts)))) + 1
+    t_stride = 2 * t_half + 1
+    n_codes = t_stride**3
+
+    def _t_code(t: np.ndarray) -> np.ndarray:
+        return ((t[:, 0] + t_half) * t_stride + (t[:, 1] + t_half)) * t_stride + (t[:, 2] + t_half)
+
+    def _t_decode(c: np.ndarray) -> np.ndarray:
+        return np.stack([c // (t_stride * t_stride) - t_half, (c // t_stride) % t_stride - t_half,
+                         c % t_stride - t_half], axis=1)  # fmt: skip
+
+    d_key = (ci[dmask] * n_atoms + cj[dmask]) * n_codes + _t_code(d_t)
+    d_order = np.argsort(d_key)
+    d_key = d_key[d_order]
+    d_dist = dist[dmask][d_order]
+    d_dist_r = dist_r[dmask][d_order]
+    del ci, cj, cs, cimg, dist, dist_r, dmask, lmask, d_t, d_order
+    b_key = np.unique((b_i * n_atoms + b_j) * n_codes + _t_code(b_t)) if b_t.size else np.zeros(0, np.int64)
+    del b_i, b_j, b_t
+    pair_key = np.union1d(d_key, b_key)
+    bridged: np.ndarray = np.isin(pair_key, b_key, assume_unique=True)
+    del b_key
+    in_d = np.searchsorted(d_key, pair_key)
+    is_direct = in_d < d_key.size
+    is_direct[is_direct] = d_key[in_d[is_direct]] == pair_key[is_direct]
+    p_dist: np.ndarray = np.full(pair_key.size, np.inf)
+    p_dist_r: np.ndarray = np.full(pair_key.size, np.inf)
+    p_dist[is_direct] = d_dist[in_d[is_direct]]
+    p_dist_r[is_direct] = d_dist_r[in_d[is_direct]]
+    del in_d, is_direct, d_key, d_dist, d_dist_r
+    p_code = pair_key % n_codes
+    p_i = pair_key // n_codes // n_atoms
+    p_j = pair_key // n_codes % n_atoms
+    del pair_key
+
+    # Shift table: the box shifts first (in their order), then the other shifts in sorted (code) order
+    extra_codes = np.setdiff1d(np.unique(p_code), _t_code(box_shifts))
+    shifts_list.extend((int(r[0]), int(r[1]), int(r[2])) for r in _t_decode(extra_codes))
+    shifts_np = np.asarray(shifts_list, dtype=np.int64)
+    n_sh = len(shifts_list)
+    code_to_idx = np.full(n_codes, -1, dtype=np.int64)
+    code_to_idx[_t_code(shifts_np)] = np.arange(n_sh, dtype=np.int64)
+    p_c = code_to_idx[p_code]
+
+    # Atom pairs in (i, c, j) order; the element (a, b) of the block of pair p goes to its rank in the (src, c, dst)
+    # order: rows of atom i, each row running over the blocks of i in order.
+    sort_key = (p_i * n_sh + p_c) * n_atoms + p_j
+    po = np.argsort(sort_key)
+    sort_key = sort_key[po]
+    p_i, p_j, p_c, p_code = p_i[po], p_j[po], p_c[po], p_code[po]
+    bridged, p_dist, p_dist_r = bridged[po], p_dist[po], p_dist_r[po]
+    del po
+    n_pairs = int(p_i.size)
+    ni = n_orb_atom[p_i]
+    nj = n_orb_atom[p_j]
+    blk_off = np.concatenate(([0], np.cumsum(ni * nj))).astype(np.int64)
+    m_tot = int(blk_off[-1])
+    w_i = np.bincount(p_i, weights=nj, minlength=n_atoms).astype(np.int64)
+    cum_nj = np.cumsum(nj) - nj
+    p_start = np.concatenate(([0], np.cumsum(np.bincount(p_i, minlength=n_atoms))[:-1])).astype(np.int64)
+    colpos = cum_nj - cum_nj[np.minimum(p_start[p_i], max(n_pairs - 1, 0))]
+    rowbase = np.concatenate(([0], np.cumsum(n_orb_atom * w_i)[:-1])).astype(np.int64)
+    del cum_nj, p_start
+
+    pe = np.repeat(np.arange(n_pairs, dtype=np.int64), ni * nj)
+    a = np.arange(m_tot, dtype=np.int64) - blk_off[pe]
+    b = a % nj[pe]
+    a //= nj[pe]
+    keep = bridged[pe]
+    thr = scale * (rc_orb[offs[p_i[pe]] + a] + rc_orb[offs[p_j[pe]] + b]) + 1e-9
+    keep |= p_dist[pe] <= thr
+    keep |= p_dist_r[pe] <= thr
+    del thr
+    rank = rowbase[p_i[pe]] + a * w_i[p_i[pe]] + colpos[pe] + b
+    by_rank = np.empty(m_tot, dtype=np.int64)
+    by_rank[rank] = np.arange(m_tot, dtype=np.int64)
+    del rank
+    sel = by_rank[keep[by_rank]]
+    del by_rank, keep
+    n_edges = int(sel.size)
+    pe_s = pe[sel]
+    a_s = a[sel]
+    b_s = b[sel]
+    del pe, a, b
+    src_orb = (offs[p_i[pe_s]] + a_s).astype(np.int32)
+    dst_unit_orb = (offs[p_j[pe_s]] + b_s).astype(np.int32)
+    edge_cell_idx = p_c[pe_s].astype(np.int32)
+    # transpose: the element (b, a) of the block of the transposed pair (j, i, -T)
+    eidx = np.full(m_tot, -1, dtype=np.int64)
+    eidx[sel] = np.arange(n_edges, dtype=np.int64)
+    del sel
+    t_pair = np.searchsorted(sort_key, (p_j * n_sh + code_to_idx[_t_code(-_t_decode(p_code))]) * n_atoms + p_i)
+    transpose_idx = eidx[blk_off[t_pair[pe_s]] + b_s * ni[pe_s] + a_s].astype(np.int32)
+    del eidx, t_pair, a_s, b_s
+    t_vecs = np.stack([cell @ np.asarray(t, dtype=np.float64) for t in shifts_list], axis=0)
+    edge_vectors = ((pos[p_j] + t_vecs[p_c]) - pos[p_i])[pe_s]
+    del pe_s
+    row_ptr = np.zeros(n_orb + 1, dtype=np.int32)
+    row_ptr[1:] = np.cumsum(np.bincount(src_orb, minlength=n_orb))
+    return SparsePattern(
+        n_orb=n_orb,
+        n_super_cells=n_sh,
+        nsc=(int(nsc[0]), int(nsc[1]), int(nsc[2])),
+        cell_shifts=jnp.asarray(np.asarray(shifts_list, dtype=np.int32), dtype=jnp.int32),
+        src_orb=jnp.asarray(src_orb, dtype=jnp.int32),
+        dst_unit_orb=jnp.asarray(dst_unit_orb, dtype=jnp.int32),
+        edge_cell_idx=jnp.asarray(edge_cell_idx, dtype=jnp.int32),
+        edge_vectors=jnp.asarray(edge_vectors, dtype=jnp.float64),
+        row_ptr=jnp.asarray(row_ptr, dtype=jnp.int32),
+        transpose_edge_idx=jnp.asarray(transpose_idx, dtype=jnp.int32),
+        symmetry_closed=symmetry_closed,
+    )
+
+
+def _build_sparse_pattern_general(
+    structure: Structure,
+    basis: BasisData,
+    extra_edges: list[tuple[int, int, tuple[int, int, int]]] | None = None,
+    symmetry_closed: bool = False,
+    orbital_range_scale: float = 1.0,
+) -> SparsePattern:
+    """General builder of ``build_sparse_pattern`` (all edges and transposes, one sort); used with ``extra_edges``."""
     cell = np.asarray(structure.cell, dtype=np.float64)
     pos = np.asarray(structure.positions, dtype=np.float64)
     rc_orb = np.asarray(basis.orb_rcut, dtype=np.float64)

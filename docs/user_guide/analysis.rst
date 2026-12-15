@@ -231,7 +231,8 @@ Densities and potentials on the mesh
      - ``SaveDeltaRho``
    * - ``v_hartree``
      - Hartree potential of ``delta_rho``: :math:`\nabla^2 V = -4\pi\,\delta\rho` solved by FFT with the
-       :math:`\mathbf{G} = 0` term removed (mean zero)
+       :math:`\mathbf{G} = 0` term removed (mean zero). With the slab dipole correction or an external field it
+       includes their saw-tooth potential (mean zero, step at the cut plane in the vacuum), as SIESTA's ``.VH``
      - Hartree
      -
    * - ``v_na``
@@ -260,6 +261,26 @@ work function, compare with the vacuum level of the same array. ``v_total`` cont
 exchange-correlation potential with the core density of non-linear core corrections and the rVV10 potential;
 the exact exchange of hybrids and the kinetic-energy potential of a meta-GGA are not local potentials and are
 not included. The arrays are not symmetrised.
+
+For a slab with ``Slab.DipoleCorrection T`` (``slab_dipole_correction=True``) the saw-tooth potential of the
+correction is part of ``v_hartree``, ``v_electrostatic`` and ``v_total``: the planar average of
+``v_electrostatic`` is then flat in the vacuum on both sides of the slab and steps by :math:`4\pi p/A` at the
+cut plane (``results.electrostatics.vacuum.cuts``), so the two vacuum levels give the work functions of the two
+surfaces. Without the correction the vacuum potential of a polar slab has the slope :math:`4\pi p/\Omega` of
+the periodic images. ``jax_siesta.grid.electrostatics.planar_average(values, axis)`` gives the planar average
+(:doc:`slabs_molecules_charged`).
+
+Dipole moment
+-------------
+
+``results.dipole_e_ang`` and ``results.dipole_debye`` give the electric dipole of the cell, computed from the
+density on the mesh (:math:`\mathbf p = -\int \mathbf r\,(\rho - \rho_{\mathrm{atoms}})\,dV`, which equals
+:math:`\sum_I Z_I\mathbf R_I - \int\mathbf r\rho\,dV` because every neutral atom has no dipole), along the
+lattice directions with vacuum only: all three components for a molecule, the one along the normal for a slab;
+NaN otherwise (in a solid the dipole of a cell depends on where it is cut). The report prints it for cells with
+vacuum, ``<label>.json`` stores it under ``"dipole"`` (``null`` for undefined components) and the ASE calculator
+gives the ``dipole`` property (e Ang). Water with the default DZP basis gives 1.43 D (SIESTA 5.4.2: 1.430 D for
+the same input), against 1.80 D for PBE in a complete basis; see :doc:`slabs_molecules_charged`.
 
 Each ``GridFunction`` carries its ``values`` (``(n_components, N1, N2, N3)``), ``components``, ``units``, the
 cell (``cell_rows_bohr``) and the atoms, and has ``integral()``, ``write_cube(path)`` and ``write_xsf(path)``:

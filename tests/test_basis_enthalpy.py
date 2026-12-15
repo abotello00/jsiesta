@@ -163,8 +163,11 @@ def test_pao_generator_explicit_rc_v0_ri_q_invariants() -> None:
     )
     sp1, diag1 = generate_species_from_psml(_FIXTURE_SI_PSML, basis_spec=spec_conf)
     assert diag1["free_energies_ha"][(3, 0)] < diag0["free_energies_ha"][(3, 0)]
-    assert sp1.pao_values.shape == (5, 401)
-    assert not np.allclose(np.asarray(sp1.pao_values), np.asarray(sp0.pao_values))
+    # the orbital table is at most 0.005 Bohr apart up to the largest radius (D-083)
+    assert sp1.pao_values.shape == (5, int(np.ceil(max(sp1.pao_rcut) / 0.005 - 1e-9)) + 1)
+    r0, r1 = np.asarray(sp0.pao_r), np.asarray(sp1.pao_r)
+    moved = [np.interp(r0, r1, np.asarray(sp1.pao_values[k])) - np.asarray(sp0.pao_values[k]) for k in range(5)]
+    assert max(float(np.max(np.abs(m))) for m in moved) > 1e-3
 
 
 def _has_real_si_psml() -> bool:

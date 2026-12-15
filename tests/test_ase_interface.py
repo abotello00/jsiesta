@@ -52,8 +52,8 @@ SI_SETTINGS = {
 
 
 def h2(d: float = 0.80) -> Atoms:
-    """H2 along x in a 5 Ang box (pbc False: a molecule; jsiesta still computes the periodic box)."""
-    return Atoms("H2", positions=[[2.0, 2.5, 2.5], [2.0 + d, 2.5, 2.5]], cell=np.eye(3) * 5.0, pbc=False)
+    """H2 along x in a periodic 5 Ang box (the H orbitals, 2.8 Ang, reach across it: pbc=False would be refused)."""
+    return Atoms("H2", positions=[[2.0, 2.5, 2.5], [2.0 + d, 2.5, 2.5]], cell=np.eye(3) * 5.0, pbc=True)
 
 
 def si() -> Atoms:
@@ -88,6 +88,9 @@ def test_atoms_structure_round_trip_labels_moments_and_cell_errors(tmp_path: Pat
     atoms.set_initial_magnetic_moments([0.5, -0.25, 0.0])
     st = structure_from_ase(atoms)
     assert st.pbc == (True, True, True) and st.species_labels == ("O", "H") and st.species_indices == (0, 1, 1)
+    atoms.pbc = (True, False, True)
+    assert structure_from_ase(atoms).pbc == (True, False, True)  # passed through (a declared vacuum direction)
+    atoms.pbc = True
     np.testing.assert_allclose(np.asarray(st.cell), cell.T * ANGSTROM_TO_BOHR, rtol=1e-14)  # columns, Bohr
     np.testing.assert_allclose(np.asarray(st.initial_moments)[:, 2], [0.5, -0.25, 0.0])
     back = atoms_from_structure(st)
@@ -167,7 +170,10 @@ def test_calculator_reproduces_calculation_run_in_ase_units_and_voigt_order(si_p
 
 
 def test_unchanged_atoms_are_not_recomputed_and_pbc_controls_the_stress(si_pair) -> None:
-    """ASE's ``check_state`` protocol: no new single point for the same atoms; stress only for pbc in 3D."""
+    """ASE's ``check_state`` protocol: no new single point for the same atoms; stress only for pbc in 3D.
+
+    ``atoms.pbc`` reaches the structure: bulk Si declared non-periodic along a3 has bonds across that boundary, so
+    the run is refused (``InputError`` naming the pair); the stress is refused before any calculation."""
     atoms, calc, _ = si_pair
     n = len(calc.steps)
     atoms.get_potential_energy()
@@ -177,8 +183,9 @@ def test_unchanged_atoms_are_not_recomputed_and_pbc_controls_the_stress(si_pair)
     slab = atoms.copy()
     slab.pbc = (True, True, False)
     slab.calc = calc
-    slab.get_potential_energy()  # pbc changed: a new single point (warm-started, same positions)
-    assert len(calc.steps) == n + 1 and calc.steps[-1]["warm_start"]
+    with pytest.raises(js.InputError, match="pbc is False along a3"):
+        slab.get_potential_energy()  # pbc changed: a new single point, refused
+    assert len(calc.steps) == n
     with pytest.raises(PropertyNotImplementedError, match="pbc"):
         slab.get_stress()
 
@@ -293,7 +300,7 @@ def test_initial_moments_reach_the_scf_and_nspin1_ignores_them() -> None:
 
     Changing the initial moment recomputes without a warm start (the old density matrix would keep -1).
     """
-    atom = Atoms("H", positions=[[2.5, 2.5, 2.5]], cell=np.eye(3) * 5.0)
+    atom = Atoms("H", positions=[[2.5, 2.5, 2.5]], cell=np.eye(3) * 5.0, pbc=True)
     atom.set_initial_magnetic_moments([-1.0])
     atom.calc = JSiesta(**H2_SETTINGS, nspin=2)
     assert atom.get_magnetic_moment() == pytest.approx(-1.0, abs=0.02)

@@ -24,6 +24,8 @@ They can come from a SIESTA input file or from Python objects; both routes build
      - Mulliken and Hirshfeld charges, DOS and PDOS, densities and potentials as cube files, band gaps
    * - :doc:`ase`
      - The ASE calculator: relaxations, cell filters, equations of state, ASE file formats
+   * - :doc:`slabs_molecules_charged`
+     - Vacuum directions, dipole moments, the slab dipole correction, external fields, charged cells
    * - :doc:`pseudos_and_basis`
      - Pseudopotential files, basis sizes, ``PAO.Basis``, using SIESTA's basis, optimisation
    * - :doc:`restart_files`
@@ -46,6 +48,7 @@ Angstrom; the internal objects of the :doc:`../api/index` use Hartree atomic uni
    python_interface
    analysis
    ase
+   slabs_molecules_charged
    pseudos_and_basis
    restart_files
    performance

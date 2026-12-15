@@ -4,6 +4,12 @@ Tests that need resources outside the repository (SIESTA binaries, pseudopotenti
 declare them with ``@pytest.mark.external_refs("key", ...)``; keys are resolved by
 :mod:`jax_siesta.testing.external_refs`. Missing resources skip the test, or fail it under
 ``--require-refs`` so a CI or cluster run cannot silently pass without any cross-code check.
+
+Parity tests whose reference runs are stored in the repository (``tests/fixtures/references/siesta``) declare them with
+``@pytest.mark.frozen_reference("case", ..., executable="siesta_bin")``: they run everywhere, against the live program
+when it is configured (and then check that the stored run still matches it) and against the stored run otherwise
+(:mod:`jax_siesta.testing.frozen_refs`). The summary lists which mode each of them used. ``--frozen-case NAME`` keeps
+only the tests of the named cases (used by ``python -m jax_siesta.testing.freeze_references``).
 """
 
 from __future__ import annotations
@@ -24,8 +30,10 @@ import pytest
 os.environ.setdefault("JSIESTA_COMPILATION_CACHE", "off")
 
 from jax_siesta.testing.external_refs import missing_refs, ref_path  # noqa: E402
+from jax_siesta.testing.frozen_refs import reference_mode  # noqa: E402
 
 _MISSING: dict[str, list[str]] = {}
+_REFERENCE_MODES: dict[str, str] = {}
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -34,6 +42,13 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         action="store_true",
         default=False,
         help="Fail (instead of skip) tests whose external SIESTA references are unavailable.",
+    )
+    parser.addoption(
+        "--frozen-case",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="Keep only tests marked frozen_reference with one of these case names (repeatable).",
     )
 
 
@@ -111,9 +126,36 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "external_refs(*keys): test needs external reference resources (see tests/external_refs.toml).",
     )
+    config.addinivalue_line(
+        "markers",
+        "frozen_reference(*cases, executable='siesta_bin'): parity test against reference runs stored in "
+        "tests/fixtures/references/siesta (live program if configured, stored run otherwise).",
+    )
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    wanted = set(config.getoption("--frozen-case") or [])
+    if not wanted:
+        return
+    keep, drop = [], []
+    for item in items:
+        marker = item.get_closest_marker("frozen_reference")
+        cases = set(marker.args) if marker is not None else set()
+        # a test parametrised over its cases (frozen_reference(*CASES) with a "case" parameter) is one case per item
+        params = {str(v) for v in getattr(getattr(item, "callspec", None), "params", {}).values()}
+        cases = (cases & params) or cases
+        (keep if wanted & cases else drop).append(item)
+    if drop:
+        config.hook.pytest_deselected(items=drop)
+        items[:] = keep
 
 
 def pytest_runtest_setup(item: pytest.Item) -> None:
+    frozen = item.get_closest_marker("frozen_reference")
+    if frozen is not None:
+        mode = reference_mode(str(frozen.kwargs.get("executable", "siesta_bin")))
+        _REFERENCE_MODES[item.nodeid] = mode
+        item.user_properties.append(("reference_mode", mode))
     marker = item.get_closest_marker("external_refs")
     if marker is None:
         return
@@ -129,6 +171,20 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus: int, config: pytest.Config) -> None:  # noqa: ANN001
+    if _REFERENCE_MODES:
+        frozen = sorted(n for n, m in _REFERENCE_MODES.items() if m == "frozen" and n not in _MISSING)
+        live = sorted(n for n, m in _REFERENCE_MODES.items() if m != "frozen" and n not in _MISSING)
+        terminalreporter.section("cross-code reference tests: mode")
+        if live:
+            terminalreporter.write_line(
+                f"{len(live)} against the live program (checked against, or freezing into, tests/fixtures/references):"
+            )
+            for nodeid in live:
+                terminalreporter.write_line(f"  {nodeid}")
+        if frozen:
+            terminalreporter.write_line(f"{len(frozen)} against FROZEN references (tests/fixtures/references, no program run):")
+            for nodeid in frozen:
+                terminalreporter.write_line(f"  {nodeid}")
     if not _MISSING:
         return
     terminalreporter.section("cross-code reference tests NOT run")

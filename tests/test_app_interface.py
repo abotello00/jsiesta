@@ -373,7 +373,7 @@ def test_jsiesta_command_runs_restarts_and_reports_errors(tmp_path: Path, capsys
     capsys.readouterr()
 
 
-@pytest.mark.external_refs("siesta_bin")
+@pytest.mark.frozen_reference("si_dzp_same_fdf")
 def test_same_fdf_input_in_siesta_and_jsiesta(tmp_path: Path, record_residuals) -> None:
     """The same ``.fdf`` and PSML files in SIESTA and in ``jsiesta``: each code generates its own DZP basis.
 
@@ -387,7 +387,9 @@ def test_same_fdf_input_in_siesta_and_jsiesta(tmp_path: Path, record_residuals) 
         + "PAO.EnergyShift 0.02 Ry\nElectronicTemperature 300 K\n"
     )
     (tmp_path / "Si.psml").write_bytes((PSEUDOS / "Si.psml").read_bytes())
-    out = run_siesta_directory(tmp_path, "si.fdf", timeout=600).read_text()
+    out = run_siesta_directory(
+        tmp_path, "si.fdf", timeout=600, reference="si_dzp_same_fdf", keep_basis=False
+    ).read_text()
     num = r"([-+0-9.eE]+)"
     e_siesta = float(re.findall(r"siesta:\s+Total =\s+" + num, out)[-1])
     f_siesta = np.array(

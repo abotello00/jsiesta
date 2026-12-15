@@ -70,6 +70,7 @@ _ADIIS_PG_ITERATIONS = 300
         "tikhonov_reg",
         "svd_tol",
         "n_anomalous_channels",
+        "mesh_shape",
     ),
 )
 def _mixer_step_jit(
@@ -85,8 +86,15 @@ def _mixer_step_jit(
     tikhonov_reg: float | None,
     svd_tol: float,
     n_anomalous_channels: int,
+    kerker: jax.Array | None = None,
+    mesh_shape: tuple[int, int, int] | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Compiled pure-JAX Tikhonov-Pulay / Pulay step with fixed-shape padding."""
+    """Compiled pure-JAX Tikhonov-Pulay / Pulay / Broyden step with fixed-shape padding.
+
+    With ``kerker`` (a filter of ``jax_siesta.scf.preconditioner.kerker_filter``; ``x`` is then a potential on the mesh
+    ``mesh_shape``, flattened) the residual step of the charge channel is filtered; without it the trace is the
+    unpreconditioned one.
+    """
     res = x_out - x_in
     max_hist = history_x.shape[0]
     cur_count = jnp.asarray(history_count, dtype=jnp.int32)
@@ -114,11 +122,13 @@ def _mixer_step_jit(
     )
 
     def _linear_step(_: None) -> jax.Array:
+        if kerker is not None:
+            return hx_cs[0] + _kerker_step(w_vec, hf_cs[0], kerker, mesh_shape)
         return hx_cs[0] + w_vec[:, None] * hf_cs[0]
 
     def _krylov_step(_: None) -> jax.Array:
         if mixer_variant == "broyden":
-            return _broyden_update(hx_cs, hf_cs, m, w_vec)
+            return _broyden_update(hx_cs, hf_cs, m, w_vec, kerker=kerker, mesh_shape=mesh_shape)
         valid_1d = jnp.arange(max_hist, dtype=jnp.int32) < m
         valid_f = valid_1d.astype(jnp.float64)
         valid_2d = valid_1d[:, None] & valid_1d[None, :]
@@ -150,6 +160,8 @@ def _mixer_step_jit(
         )
         x_bar = jnp.einsum("m,mck->ck", coeffs, hx_cs)
         f_bar = jnp.einsum("m,mck->ck", coeffs, hf_cs)
+        if kerker is not None:
+            return x_bar + _kerker_step(w_vec, f_bar, kerker, mesh_shape)
         return x_bar + w_vec[:, None] * f_bar
 
     x_next_cs = jax.lax.cond(m <= 1, _linear_step, _krylov_step, None)
@@ -157,8 +169,29 @@ def _mixer_step_jit(
     return x_next, hist_x, hist_f, m
 
 
-def _broyden_update(hx_cs: jax.Array, hf_cs: jax.Array, m: jax.Array, w_vec: jax.Array) -> jax.Array:
-    """Johnson's modified Broyden step on the valid history ``hx_cs[:m]``, ``hf_cs[:m]`` (fixed shapes)."""
+def _kerker_step(
+    w_vec: jax.Array, f_cs: jax.Array, kerker: jax.Array, mesh_shape: tuple[int, int, int] | None
+) -> jax.Array:
+    """Residual step ``W P F`` in the charge/spin basis: the Kerker filter acts on the charge channel (row 0) only."""
+    from jax_siesta.scf.preconditioner import apply_kerker
+
+    assert mesh_shape is not None
+    step = w_vec[:, None] * f_cs
+    return step.at[0].set(apply_kerker(step[0], kerker, mesh_shape))
+
+
+def _broyden_update(
+    hx_cs: jax.Array,
+    hf_cs: jax.Array,
+    m: jax.Array,
+    w_vec: jax.Array,
+    kerker: jax.Array | None = None,
+    mesh_shape: tuple[int, int, int] | None = None,
+) -> jax.Array:
+    """Johnson's modified Broyden step on the valid history ``hx_cs[:m]``, ``hf_cs[:m]`` (fixed shapes).
+
+    With ``kerker`` the initial inverse Jacobian is ``W P`` (Kerker-filtered charge channel) instead of ``W``.
+    """
     max_hist = hx_cs.shape[0]
     last = m - 1
     x_last = hx_cs[last]
@@ -176,6 +209,10 @@ def _broyden_update(hx_cs: jax.Array, hf_cs: jax.Array, m: jax.Array, w_vec: jax
     # Multiplicative (scale-invariant) w0^2 regulariser: an absolute one would swamp the shrinking residual differences.
     gram = gram0 + (BROYDEN_W0**2) * jnp.diag(jnp.maximum(jnp.diag(gram0), 1e-30)) + jnp.diag(1.0 - valid)
     gamma = jnp.linalg.solve(gram, flat_s @ (f_last.reshape(-1) / scale)) * valid
+    if kerker is not None:
+        w_d_f = jax.vmap(lambda f: _kerker_step(w_vec, f, kerker, mesh_shape))(d_f)
+        correction = jnp.einsum("i,ick->ck", gamma, d_x + w_d_f)
+        return x_last + _kerker_step(w_vec, f_last, kerker, mesh_shape) - correction
     correction = jnp.einsum("i,ick->ck", gamma, d_x + w_vec[None, :, None] * d_f)
     return x_last + w_vec[:, None] * f_last - correction
 
@@ -472,6 +509,7 @@ class TikhonovPulayMixer:
         state: SCFState,
         config: SCFConfig,
         aux: tuple[jax.Array, jax.Array] | None = None,
+        kerker: tuple[jax.Array, tuple[int, int, int]] | None = None,
     ) -> tuple[jax.Array, SCFState]:
         r"""Compute mixed next iterate and updated ``SCFState`` with Krylov history.
 
@@ -493,6 +531,9 @@ class TikhonovPulayMixer:
             config: ``SCFConfig`` selecting mixer variant and spin preconditioning.
             aux: ``(d_out, energy)`` for ``mixer_variant="adiis"``: the output density matrix in the layout of
                 ``x_in`` and the energy at that density. Ignored by the other variants.
+            kerker: ``(filter, mesh_shape)`` when ``x_in`` and ``x_out`` are potentials on a mesh, flattened to
+                ``(n_channels, n1 * n2 * n3)``: the residual step of the charge channel is multiplied by the Kerker
+                filter (``jax_siesta.scf.preconditioner``). Not with ``"adiis"``.
 
         Returns:
             Tuple ``(x_next, updated_state)``.
@@ -500,10 +541,13 @@ class TikhonovPulayMixer:
         Invariants:
             - ``x_next.shape == x_in.shape``.
             - ``updated_state.history_count <= state.history_x.shape[0]``.
+            - Without ``kerker`` the compiled step is the one of the unpreconditioned mixer, bit for bit.
 
         SIESTA Mapping:
             Replaces ``mixingSCF`` and ``pulayx`` in ``m_mixing_scf.F90``.
         """
+        if kerker is not None and config.mixer_variant == "adiis":
+            raise ValueError("The Kerker preconditioner is not available with mixer_variant='adiis'.")
         if config.mixer_variant == "adiis":
             if aux is None or state.history_d is None or state.history_e is None:
                 raise ValueError("mixer_variant='adiis' needs aux=(d_out, energy) and ADIIS history buffers in SCFState.")
@@ -541,6 +585,7 @@ class TikhonovPulayMixer:
             tikhonov_reg=config.tikhonov_reg,
             svd_tol=config.svd_tol,
             n_anomalous_channels=self.n_anomalous_channels,
+            **({} if kerker is None else {"kerker": kerker[0], "mesh_shape": tuple(int(n) for n in kerker[1])}),
         )
         new_state = replace(state, history_x=hist_x, history_f=hist_f, history_count=int(m))
         return x_next, new_state

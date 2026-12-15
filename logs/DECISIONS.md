@@ -2347,3 +2347,303 @@
   not executed again (tutorial 4 now calls `Results.dos`); the CUDA build through pip, macOS, the CI job and Libxc 5.2.3
   (Ubuntu 24.04) were not run.
 
+## D-083: Review round, Phase 2 (first part): radial tables of generated species; electrostatics of slabs, molecules and charged cells (2026-12-14)
+
+- **Why (tables):** the generator wrote orbitals, the neutral-atom density and potential, the core density and the
+  projectors on uniform grids of 401 (201) points by linear interpolation, and built the Hartree potential of the
+  neutral-atom density by the trapezoid rule on that 401-point table. Measured against converged tables (PBE,
+  200 Ry): Si DZP -0.26 meV per cell, H2O DZP -22.0 meV, bcc V SZP -191.6 meV per 2-atom cell; forces 2.7e-5,
+  8.1e-3, 4.9e-3 eV/Ang. Nearly all of it is the trapezoid Hartree potential (H2O -21.4, V -188 meV); linear
+  interpolation is 0.3 to 5 meV; the orbital spacing matters when semicore and valence orbitals share one table
+  (V: +1.45 meV at 0.018 Bohr).
+- **Decision (tables; `species/pao_generator.py`, `basis_grad.py`, `psml.py`):** every table is a cubic spline of the
+  function on the logarithmic grid, taken up to its own radius; spacing 0.005 Bohr for orbitals, 0.01 Bohr for
+  the neutral-atom tables (`PAO_TABLE_SPACING_BOHR`, `NA_TABLE_SPACING_BOHR`; `n_pao_grid` is a minimum); the
+  neutral-atom density and V_NA = V_loc + V_H are built on the logarithmic grid, as in SIESTA, then splined;
+  projectors keep 201 points (finer changed nothing). The continuous generator uses the same tables (V_H on a
+  four times finer grid with Richardson extrapolation). `unify_species_tables` splines up to each function's cut;
+  table lengths now differ between species, so it runs for every calculation with several species. No
+  renormalisation (norm within 2.5e-10 of 1 with splines; SIESTA does not renormalise). No C++ change.
+- **Effect (tables):** energies of generated bases move by +0.27 meV per cell (Si DZP), +22.0 meV per molecule (H2O
+  DZP), +191.7 meV per cell (V SZP), and are within 0.013, 0.016 and 0.117 meV of converged tables. Generation
+  0.7 -> 1.0 s per species; run times unchanged within 1 s. Si DZP equation of state (8x8x8, 300 Ry): a0 5.47873
+  -> 5.47858 Ang, B0 88.94 -> 88.96 GPa (ABINIT 5.4691 Ang, 87.6 GPa). NumPy against continuous generator: 0.384
+  meV (0.387 before): the two solvers, not the tables.
+- **Explained, not a defect:** Si DZP is 4.98 meV per cell below SIESTA 5.4.2 (5.19 meV with SIESTA's own tables;
+  0.02 meV from refining them). About 5.0 meV is the two-centre neutral-atom term: SIESTA uses `chlocal` for
+  Eions and the pair term while its V_NA table implies another local charge; SIESTA's formula with the consistent
+  charge reproduces jsiesta to 1 micro-eV (1.75 meV chlocal against -laplacian V_loc, 3.25 meV V_NA table against
+  V_loc + V_H, the latter not traced further); 0.43 meV is SIESTA's printed Ena against its own exact formula.
+- **Closed:** the V_NA cut at a table point is at most 6 micro-eV for real PSML files (remainder at the radius
+  1e-15 Ha for Si, 2e-6 for O); the 1.1 meV step of D-075 belongs to the synthetic fixture. The 0.8 meV steps in
+  a radius scan are the radius snapping to the logarithmic grid (0.0135 Bohr). The "1 + 1e-4" norm predates D-080.
+- **Found, open:** for bcc V the analytic force differs from the finite difference of the energy by 9.5e-4 eV/Ang
+  at 200 Ry and 2.7e-4 at 500 Ry (SZ, h = 0.005 Ang), independent of the tables: a mesh effect with semicore
+  orbitals, to be traced in the force code or the grid kernels. `integrals/two_center.py::_pack_pao_tables` and
+  `mesh.py` use `np.interp` when tables of different length reach them without `unify_species_tables`.
+- **Why (electrostatics):** `NetCharge` and `pbc=False` were accepted without correction or check; no dipole.
+- **Decision (electrostatics; `grid/electrostatics.py`, `observables/multipoles.py`):** vacuum along a direction
+  is found from the planar average of the atomic density (at most 1e-6 e/Bohr^3 at the cut) or declared by
+  `pbc=False`; `pbc=False` with atoms overlapping across that boundary is an error, and the ASE calculator passes
+  `atoms.pbc` through. Dipole p = -integral of r delta-rho with the cut in the widest gap; undefined (NaN) along
+  periodic directions. Slab dipole correction (`Slab.DipoleCorrection`) and a field along the slab normal
+  (`%block ExternalElectricField`) enter the Hartree energy, E = 2 pi p^2 / V - E_field p, so potential, forces
+  and stress follow by differentiation; the cut is fixed per geometry. For an isolated charged system the
+  Madelung correction -q^2 E_M (Ewald sum, any cell) is added to the energies; no eigenvalue shift, not in the
+  stress. Charged bulk and slabs: a warning that nothing is applied. A correction or field needs exactly one
+  vacuum direction, an orthogonal stacking vector and, for a field, no symmetry.
+- **Effect (electrostatics):** water layer, 12 to 24 Ang cell height: corrected energy constant to 7.8e-7 eV
+  (uncorrected moves by 52 meV, slope -2 pi p^2 / A to 0.21 %); vacuum potential step 4 pi p / A to 4.3e-5 eV.
+  Forces and stress changes against finite differences 2.9e-6 eV/Ang and 4.9e-7 eV/Ang^3. H3O+ in boxes of 9 to
+  15 Ang: 1/L slope -20.467 against -20.428 eV Ang; corrected spread 0.105 of the uncorrected. Ewald constants
+  2.8372975, 3.6392334, 4.5848621. Against SIESTA 5.4.2 with its basis: water dipole 2.0e-5 e Bohr; correction
+  energy 1.7e-7 eV; forces change 4.5e-6 eV/Ang; Madelung energy 1.1e-7 eV. Neutral bulk results bitwise as before.
+  Water dipole: 1.43 D with DZP (SIESTA the same), 1.75 D with TZ2P at 0.001 Ry (complete basis, PBE: 1.80 D).
+- **Not checked:** the field against SIESTA; slab correction with `nspin` above 1 or a non-diagonal cell; GPU;
+  SIESTA comparison of generated bases for elements other than Si; equations of state of the other Si bases;
+  V DZP (above the 4 GB cap used). Stored numbers of tutorials and examples with O, H or V are stale.
+
+## D-084: Orbitals on the mesh are cut at a zero node of their table (2026-12-14)
+
+- **Why:** the force discrepancy for bcc V left open in D-083. The analytic force was right; the discrete energy
+  had jumps. The mesh kernels cut each orbital at its radius, which falls between two nodes of the table, so the
+  spline stepped from about 2e-5 to zero there. A mesh point crossing a cut sphere changed the density by up to
+  1.8e-7 e/Bohr^3 (187 events in a scan for V, at 2.7051, 3.0208 and 4.8393 Bohr: the 3s, 3p and 3d radii). A
+  finite difference sees jump / h: 6e-4 eV/Ang at h = 0.001 Ang, 1.9e-3 at 0.00025 Ang. Term by term at fixed
+  D and E: kinetic, Pulay, KB, neutral-atom pair agree to 2e-8 eV/Ang; neutral-atom mesh term 4.5e-4, exchange
+  and correlation 1.2e-4. The SCF Hamiltonian equals dE/dD to 2.2e-10 Ha.
+- **Decision (`grid/mesh.py::_continuous_cut_radius`, used by `_pack_basis_grid_buffers`):** the cut radius of each
+  shell on the mesh moves out to the first table node at or beyond the radius from which the table is zero (at
+  most one spacing, 0.005 Bohr). The function represented is the same; the step is gone, a kink in the slope
+  stays, as for any confined orbital. All mesh consumers share the buffers, so H = dE/dD holds. No C++ change.
+- **Effect:** V SZ, 200 Ry, force against finite difference of F: 2 to 4e-5 eV/Ang for h <= 0.001 Ang (was 6e-4
+  to 1.9e-3); stress 5e-6 eV/Ang^3 (was up to 3.8e-4). Si DZP: free energy 4e-11 Ha, D 8e-9. H2O DZP: energy
+  1e-9 eV, force on O 1.9e-5 eV/Ang (a correction: the O cut jumped too). Sr: 1.7e-5 -> 8.8e-6 eV/Ang.
+- **Note on tests:** strain steps of 1e-5 (`test_stress_components.py`) move no mesh point across a cut sphere and
+  could not see this. Finite-difference steps of 0.01 Ang are spoiled by the curvature of the egg-box term; use
+  0.001 Ang or less. New `tests/test_force_consistency.py` (4 tests, 46 s), each failing with the old cut.
+- **Not checked:** V at 500 Ry with a small step; V SZP and DZP; meta-GGA, spin, symmetry and GPU after the change;
+  species read from SIESTA ion files, where a table without a zero node keeps its radius.
+
+## D-085: Kerker preconditioner for Hamiltonian mixing (off by default); symmetry engine static by shape (2026-12-14)
+
+- **Why:** the review asked for a preconditioner against charge sloshing in long metallic cells, and D-082 left the
+  recompilation of six functions per geometry with symmetry.
+- **Measured first (iterations to dDmax, dHmax 1e-5; default adaptive Tikhonov-Pulay on the sparse H):** the
+  automatic weight already falls with cell length (V 1x1 to 1x8: 0.099 to 0.060). Si bulk 5; water layer 10; V
+  bcc SZ 1x1/1x2/1x4/1x8: 5/5/8/9; graphite 1/2/4 cells: 6/6/7; Sr fcc 1 to 8 cells: 5/5/5/6; bare Si(001) DZ
+  1000 K, 4/8/16/32 layers: 11/15/24/36; H-capped 4/8/16: 11/14/16. SIESTA 5.4.2 with its defaults: 18 for 4
+  layers, no convergence in 300 for 8, diverges for 16 layers and for V 1x4.
+- **Decision (`scf/preconditioner.py`, `scf/mixer.py`, `scf/driver.py`):** with `kerker_q0sq_ry > 0`
+  (`JSiesta.Mix.Kerker.q0sq`) the mixer works on the effective potential on the mesh, with the step x + w P F,
+  P(q) = (q^2 + p q0^2) / (q^2 + q0^2), P(0) = 1, on the charge channel; the next Hamiltonian is H0 + vmat(v), one
+  more vmat per iteration. Weight 0.7 when on and none is given. `nspin` 1 and 2, LDA and GGA; refused with
+  exact exchange, meta-GGA, DM mixing. Off by default: with q0^2 = 0.3 Ry it costs one iteration for bulk Si
+  (6) and two for the water layer (12). Gains: Si(001) 8/16/32 layers 12/16/33, V 1x4/1x8 6/6, graphite 5/5/5,
+  Sr 4/4/4/4, O2 11 (13). A run that reaches the iteration limit in a cell longer than 30 Bohr warns with the
+  recipe. SIESTA's `SCF.Kerker.q0sq` is not reused: there it acts on charge mixing only.
+- **Checked:** end point independent of the mixer (8-layer slab: energy 2.9e-7 eV, forces 5.9e-5 eV/Ang, stress
+  1.4e-7 eV/Ang^3); option off is bitwise the default. Energies of all variants within 2e-5 eV per cell.
+- **Decision (symmetry; `symmetry/engine.py::compile_key`, `_StaticSymmetry` in `scf/driver.py` and
+  `observables/forces.py`):** the engine's arrays (time-reversal signs, axial rotations, Cartesian rotations, atom
+  map) travel as traced arguments; the static argument compares by (type, number of operations, mesh shape,
+  `nspin`, edge and segment counts). Si2 DZP, five volumes: compilations per further geometry 6 -> 0 (3 before
+  the force functions adopted the key), trace and compile time 10.0 -> 0 s for four geometries; energies, forces
+  and stress identical. A geometry with another group order compiles again.
+- **Not checked:** the cost per iteration of the preconditioner; SIESTA parity tests with symmetry (need the
+  spglib build of SIESTA); the preconditioner with fixed spin moment and with the slab dipole correction.
+
+## D-086: Frozen SIESTA references; comparisons for V, Sr, O2, SrO and diamond (2026-12-14)
+
+- **Why:** the comparisons with SIESTA ran only on the machine with the binary; everywhere else, CI included, they
+  were skipped (30 external skips), and only H, C, O and Si were covered.
+- **Decision (`jax_siesta/testing/frozen_refs.py`, `freeze_references.py`, `siesta_adapter.py`):** each comparison
+  stores its SIESTA runs in `tests/fixtures/references/siesta/<case>.json`: the input, SHA-256 of each
+  pseudopotential, SIESTA's version and build lines, parsed results, an excerpt of the output, `.FA` / `.EIG`
+  where read, and SIESTA's `.ion.xml` tables (xz, deduplicated; 967 kB in all; no user, host or home path:
+  checked on every write). `JSIESTA_REFS_MODE`: `auto` (live when the binary is configured, else frozen),
+  `frozen` (a changed input or pseudopotential fails, it does not skip), `live` (SIESTA runs and must equal the
+  stored run: numbers 1e-5, tables 1e-6), `freeze`. Marker `frozen_reference`; regenerate with
+  `python -m jax_siesta.testing.freeze_references --all`. The directory is under `tests/fixtures` because the
+  knowledge-graph check counts other JSON files under `tests` as untracked. The Features page shows which
+  validated features have a frozen reference. CI runs them (job not run).
+- **Effect:** 18 comparisons run without SIESTA, tolerances unchanged; external skips 30 -> 19 (left: sets and
+  binaries absent here, and the tm2 pseudopotentials, which are not in the repository).
+- **New cases (`tests/test_siesta_parity_cases.py`; SIESTA's basis and mesh, PBE, one displaced atom; tolerance
+  1.5 times the measured difference):** total energy, forces, stress: V bcc SZP 1.2e-3 eV, 1.3e-3 eV/Ang, 3.2e-4
+  eV/Ang^3; Sr fcc SZP 5.7e-4, 4.9e-5, 9.8e-6; O2 triplet DZP 1.2e-3, 1.4e-2, 3.3e-5; SrO DZP 3.7e-4, 4.4e-4,
+  1.1e-4; diamond DZP 4.7e-3, 1.8e-3, 7.0e-4. Eigenvalues up to E_F + 5 eV within 7.1e-4 eV (V) and 1.6e-4 eV
+  (others); Mulliken charges 7e-6 e; O2 moment exact. jsiesta is lower in energy in every case.
+- **Explained:** the O2 force difference is SIESTA's tabulated neutral-atom pair term (its derivative is 0.11 % off
+  the exact formula, jsiesta 0.009 %; implied 1.42e-2 against 1.40e-2 eV/Ang measured).
+- **Open:** (1) diamond: under strain jsiesta's pair term is 0.031 % off SIESTA's exact formula (SIESTA's table
+  0.0005 %); it accounts for the stress difference (6.1e-4 of 5.9 to 7.0e-4) and 82 % of the force difference.
+  Probably the local-charge definition of D-083; not traced. (2) V: the pair term explains 2.4e-4 of 1.3e-3
+  eV/Ang and 1.0e-4 of 3.2e-4 eV/Ang^3; the rest changes with the cutoff (force 9.9e-4 at 120 Ry, 1.29e-3 at
+  200 Ry, 2.6e-4 at 400 Ry) while the energy difference does not; semicore bands 5 to 7e-4 eV below SIESTA's.
+  Kept as a strict expected failure with the numbers. (3) The docstring of `energies_ev["neutral_atom"]` says
+  Ena + DEna; it is Ena + DEna - Eions.
+- **Not checked:** the CI job; the comparisons that stay live-only (fully relativistic set, SIESTA files byte for
+  byte, HONPAS, the sr-05 matrix, symmetry and meta-GGA builds of SIESTA, Co).
+
+## D-087: Set-up cost and memory with system size: grid plan, sparse pattern, threads (2026-12-14)
+
+- **Measured first (`python -m jax_siesta.testing.bench_setup`; laptop, 4 cores, LDA, 100 Ry, under load +-20 to
+  50 %):** the pattern, the plan and the kernels were already linear in atoms (exponents 0.9 to 1.0). What
+  limited the size was the peak of the grid-plan build, 7 to 8 times what the plan keeps (112-byte records per
+  entry and an edge hash): Si64 SZ +1408 MiB, Si216 SZ +3761, Si64 DZP +3879; Si512 SZ and Si216 DZP were killed
+  at 6 GB in that stage. The pattern builder cost 290 bytes of peak per edge and a global sort. Above
+  n_atoms^2 n_shifts = 64e6 (about 1540 Si atoms) the kernels fell back to a serial path 25 to 100 times slower.
+- **Defect found:** on that fallback path `EdgeHashMap::pack_key` packed the two orbital indices into overlapping
+  bit fields; keys collided beyond 16384 orbitals, so results above the limit could be wrong. Keys are now two
+  words, injective.
+- **Decision (`cpp/src/grid_ffi.cpp`, `species/psml.py`):** (1) the atom-block plan is built by a two-pass sweep
+  over atoms (count, prefix, fill); the peak is at most 1.06 times the kept plan. (2) `vmat` and `dfscf`: each
+  thread owns a range of atoms balanced by work and all threads write one block buffer (the 256 MB cap on
+  per-thread copies is gone); `rhoofd` hands out chunks of points dynamically. (3) Above
+  `JSIESTA_GRID_DENSE_BLOCK_LIMIT` (64e6) the atom-pair table is an open-addressing hash, with one message on
+  stderr; the CUDA and plane-wave paths still need the dense table. (4) The pattern builder finds neighbouring
+  atom images with a k-d tree and writes each atom-pair block at its sorted position; the previous builder stays
+  for `extra_edges`. New exported symbol `jsiesta_grid_plan_revision()` (2); no FFI signature changed. `make
+  bench` writes `reports/bench`.
+- **Effect:** plan peak Si64 SZ +197 MiB, Si216 SZ +506, Si64 DZP +450, 64 water molecules DZP +286 (was +2306);
+  gradient plan Si64 DZP +4597 -> +1179 MiB, 12.0 -> 8.4 s. Pattern Si512 DZP 5.4 s, +3563 MiB -> 1.6 s, +981 MiB.
+  Kernels at 8 threads, Si64 DZP: `dfscf` 10.1 -> 7.1 s, `rhoofd` and `vmat` within noise; Si216 SZ 1.25 ->
+  0.97, 1.23 -> 0.96, 4.73 -> 3.97 s. Hashed table: bitwise equal, 1.2 to 2 times slower than dense. `rhoofd`,
+  `vmat` and the density-matrix derivative are bitwise the same for 1, 2, 3, 4 and 8 threads (before: 1.5e-15
+  and 1.5e-12). With one thread every result (D, E, H, energies, forces, stress, pattern) is bitwise that of the
+  previous code; at 8 threads D differs by 1.4e-12 relative, the earlier thread dependence of `vmat`. Si512 SZ
+  now runs an SCF at 3.6 GB.
+- **What limits now:** Si216 DZP passes set-up and the mesh operations at 2.9 GB, and its first SCF iteration needs
+  3.3 GB more (dense solve at Gamma, `scf/`); for Si512 DZP the two-centre integrals peak at +2.9 GB
+  (`integrals/`).
+- **Not checked:** CUDA (not compiled here: above the limit the GPU kernels take the edge path and print a wrong
+  reason); the speed of the hashed table was not tuned; Doxygen not regenerated.
+
+## D-088: Where the remaining differences with SIESTA come from: local charge, on-site kinetic table, SIESTA's forces (2026-12-14)
+
+- **Status:** findings only; no production code changed. The open points of D-086 (diamond, V) and the 3.25 meV
+  of D-083 (Si).
+- **Pair term, both codes compared by formula.** SIESTA: Ena = J[rho_NA, rho_NA] + Z^2/R - J[rho_chl, rho_chl],
+  with rho_chl the `chlocal` table (`atom.F`: finite-difference Laplacian of `vlocal`, cut where
+  abs(r V_loc + 2Z) < 1e-5 Ry, renormalised to Z). jsiesta: Z^2/R - J[n, n] + 2 J[rho_NA, n] with n the atomic
+  orbital density, no Laplacian. The difference is J[rho_L', rho_L'] - J[rho_chl, rho_chl], rho_L' = rho_NA - n:
+  for C 2.9e-5 Ha at 2 Bohr. The one-centre terms agree (C: 10.369252 against 10.369251 Ha).
+- **Measured against that prediction (SIESTA - jsiesta):** diamond energy +5.20 meV predicted, 4.75 measured;
+  diagonal stress -6.2e-4 eV/Ang^3 predicted, -5.9 to -7.0e-4 measured, the same from 120 to 600 Ry. Si: 5.01
+  predicted, 5.21 measured; stress 4.1e-4 against 4.3e-4. V 4.73 meV, O2 -1.26 meV. The Si tests compare energy
+  and forces only, and the force of this term vanishes in the diamond structure, so Si looked like an energy
+  offset. This replaces the attribution of the 3.25 meV in D-083 (Si: `chlocal` against `vlocal` 4.79 meV, cut
+  of the `vna` table 0.21 meV).
+- **Diamond force difference (1.8e-3 eV/Ang):** SIESTA's forces follow its interpolated Ena table (matel, 0.0314
+  Bohr). With the table error of SIESTA's printed Ena added, E(jsiesta) - E(SIESTA) is flat over +-0.02 Ang
+  (-4.919, -4.918, -4.920, -4.918, -4.921 meV). jsiesta: central difference -0.743202 against analytic -0.743248
+  eV/Ang.
+- **On-site kinetic energy, a defect in both codes.** The kink of a confined orbital at r_c makes the kinetic
+  integrand fall as k^-2. jsiesta (`cpp/src/two_center.cpp`, k <= 60 per Bohr, 1024 points) against the radial
+  integral: V 3s -0.30 meV, 3p -0.19, O 3d -0.27, Sr 4s -0.13, O 2s -0.13, C 2s -0.04. An emulation of SIESTA's
+  matel grid gives V 3s +0.29, 3p +0.16. Together: Tr(D dT) = -6.7 meV for bcc V and the semicore bands 5 to
+  7e-4 eV below SIESTA's. The comment "converged for 3s/3p semicore" in that file is wrong for the on-site term.
+- **Fix tried and taken out.** The radial integral for on-site T moves generated-basis energies by +0.027 meV
+  (Si DZP), +0.21 (H2O), +3.81 (V SZP) and brings V kinetic 8.53 -> 2.68 meV and the eigenvalues 7.1e-4 ->
+  2.6e-4 eV of SIESTA. It breaks `test_basis_grad.py` (3s r_c: 0.2120 against 0.2099; bound 0.1 %): the energy
+  then depends on r_c through the upper limit and the tangent misses 0.5 R'(r_c)^2 r_c^2 dr_c/dp. A larger k cut
+  in C++ (240) fails the same test by 0.26 %. Patch kept outside the repository; to be redone with the boundary
+  term.
+- **V forces.** SIESTA's are not the derivative of its energy: analytic minus central difference (1e-3 Ang) is
+  +8.0e-4, -5.7e-4, +5.3e-4 eV/Ang at 120, 200, 400 Ry (1.7e-3 with LDA at 200 Ry); jsiesta's is within 8e-5.
+  At 200 Ry the 1.29e-3 difference is 5.7e-4 that, 2.4e-4 SIESTA's Ena table, 0.6e-4 the pair definition, and
+  about 4e-4 not identified (3 to 5 % of either code's change between 200 and 400 Ry). The expected failure is
+  renamed `test_v_bcc_forces_and_stress_siesta_not_variational`, bounds unchanged.
+- **Matrices against SIESTA (`CDF.Save`):** S within 8.7e-7 (C) and 2.3e-6 (V); overlap gradient within 6.9e-7;
+  H off-site within 3.3e-5 eV (C). SIESTA's files carry real harmonics with the factor (-1)^m for odd m.
+- **Reported, not confirmed by a test:** `io/siesta_files.py` does not apply that sign when it reads or writes
+  DM and H, which would make a restart from a SIESTA DM wrong between odd-m and even-m orbitals.
+- **Not explained:** the mesh-dependent 4e-4 eV/Ang (and up to 2.5e-4 eV/Ang^3) of V; the off-diagonal stress of
+  diamond (-1.1e-4, -2.2e-4); 0.8 meV of the V total. SIESTA's T only through the emulation.
+
+## D-089: SIESTA's sign of real harmonics in exchanged matrix files (2026-12-15)
+
+- **Defect:** SIESTA's `rlylm` (`spher_harm.f`) carries the Condon-Shortley factor, Y_SIESTA = (-1)^m Y_jsiesta
+  (its p orbitals are -y, z, -x); jsiesta's harmonics (`cpp/include/jsiesta/math_utils.hpp`) have none. The order
+  of orbitals is the same. `io/siesta_files.py` exchanged DM, H and S without the factor s_mu s_nu, so every
+  element between an odd-m and an even-m orbital had the wrong sign in files read from or written for SIESTA.
+  Energies, forces, eigenvalues and populations do not depend on it, which is why no parity test saw it; the one
+  test that exchanges matrices with a running SIESTA had never run (it needs the binary), and fails on the old
+  code (DM difference 0.097).
+- **Measured (SIESTA 5.4.2, its basis), max difference without / with the sign:** distorted H2O DZP: S 1.22 /
+  5.2e-7, DM 1.28 / 1.0e-4, H 30.3 / 1.1e-4 eV; Tr(DS) 5.52 / 8.000000. Displaced diamond DZP: S 0.547 / 8.7e-7,
+  H 10.95 / 1.6e-4 eV. Restart of jsiesta from SIESTA's DM: first Harris energy off by -4.9 eV and 20 iterations
+  (15 cold) without the sign, within 2e-10 eV and 7 iterations with it. SIESTA from a jsiesta DM (H2O): first
+  E_KS 6.7 eV too high and 28 iterations (21 cold) before, exact to the printed digits and 6 iterations now.
+- **Decision:** `siesta_orbital_signs(basis)`, `siesta_edge_signs(pattern, basis)`; applied in `read_dm`,
+  `write_dm`, `read_nc_restart`, `write_siesta_nc` (S, H, DM, EDM, all spin components) and
+  `write_restart_files`. `read_dm`, `write_dm` and `read_nc_restart` take a required keyword `basis=` (API
+  change). The layout-only functions stay in the file's convention. The exchange test compares only the elements
+  the file holds (jsiesta's pattern is larger: Si 49686 against 32102 elements). New
+  `tests/test_siesta_orbital_phase.py` with a frozen SIESTA run of H2O.
+- **Not affected:** cube, PDOS, Mulliken, bands, DOS output. `band_states` coefficients and the downfolding
+  trial orbitals and `hr.dat` follow jsiesta's sign.
+- **Not checked:** spin-polarised, non-collinear and spin-orbit files against SIESTA; f orbitals against a SIESTA
+  run; the `.nc` read path in the frozen test (by hand only); sisl; why SIESTA's pattern holds fewer elements.
+
+## D-090: Grid-cell sampling, averaged inside the SCF by default (2026-12-15)
+
+- **What SIESTA does (`grdsam.F`, called from `final_H_f_stress.F`):** after the SCF, with the density matrix
+  fixed, `dhscf` is called with all atoms displaced by each point of `Grid.CellSampling` (fractions of the fine
+  mesh cell; block, or list `[n1 n2 n3]`), and the mesh energies, the dipole, the mesh forces and the stress are
+  averaged with the origin. The final total energy is the averaged one; the forces are then not derivatives of
+  it.
+- **Egg-box before (PBE, DZP, 8 positions along the diagonal of a mesh cell, peak to peak):** O atom 100 Ry 0.45
+  meV and 0.048 eV/Ang; O atom 150 Ry 2.57 meV and 0.121 eV/Ang (worse than at 100 Ry); H2O 100 Ry 2.36 meV and
+  0.191 eV/Ang; Si 2x2x2 k 0.17 meV and 9e-4 eV/Ang.
+- **Decision:** `SCFConfig.grid_cell_sampling` and `grid_cell_sampling_scf` (default true; fdf
+  `JSiesta.Grid.CellSampling.SCF`). By default the mesh Hamiltonian and mesh energies are averaged over the
+  displaced positions in every SCF iteration, and forces and stress loop over the displacements (the strain
+  derivative strains the displacement with the cell): energy, forces and stress stay consistent. SIESTA's
+  post-SCF average is the option. Positions are traced, nothing recompiles per displacement; off is bitwise the
+  previous code. `InputError` with symmetry, nspin 4 and 8, hybrids, meta-GGA, rVV10, slab dipole correction or
+  external field, and Kerker in the SCF mode. The dipole is not averaged; a malformed block line is an error.
+- **Measured:** one point (0.5, 0.5, 0.5), O atom 150 Ry: 0.085 meV and 0.0040 eV/Ang (30 times less); seven
+  points 0.001 meV and 6e-5 eV/Ang. H2O 100 Ry, 7 points: force ripple 0.0057 eV/Ang in the SCF mode, 0.0154
+  post-SCF. Force against central differences (H2O): 6e-6 eV/Ang in the SCF mode, 2.6e-3 post-SCF. O2 triplet
+  7e-6 eV/Ang, Si stress 1.7e-7 eV/Ang^3. Cost per SCF iteration, H2O 150 Ry: 1.9 times with 1 point, 3.5 with
+  3, 12.9 with 7 (the C++ cache of mesh plans holds 4, so plans are rebuilt every iteration; not changed).
+- **Against SIESTA 5.4.2 (post-SCF mode, H2O, one point, SIESTA's basis; frozen case `h2o_grid_cell_sampling`):**
+  the change of the forces due to sampling (up to 0.0669 eV/Ang) agrees within 1.7e-4 eV/Ang, the change of the
+  energy (-1.1120 meV) within 2e-8 eV.
+- **Not checked:** the default SCF mode has no external reference (finite differences only); stress against
+  SIESTA; more than one point against SIESTA; spin with k-points; charged cells; GPU. Sum of forces of the Si
+  test with sampling 8.1e-4 eV/Ang, recorded, not compared with the unsampled value.
+
+## D-091: On-site kinetic elements from the radial integral; open-ended tangents in the basis gradient (2026-12-15)
+
+- **Why:** D-088: the sum over k <= 60 per Bohr misses up to 0.32 meV per on-site kinetic element (kink at r_c).
+- **Decision (`integrals/two_center.py`, `species/basis_grad.py`):** after the C++ call, on-site T between
+  functions of the same (l, m) is the radial integral 0.5 int (R'^2 r^2 + l(l+1) R^2) dr with the orbitals
+  splined through the zero at r_c and Gauss-Legendre quadrature per spline piece; on-site T between different
+  (l, m) is zero. The symmetry path uses the same routine. No C++ change (comments corrected). Off-site T
+  needed nothing: k = 60 against 400 changes it by at most 2e-4 meV at 1 Bohr.
+- **Gradient:** the derivative of the upper limit is 0.5 R'(r_c)^2 r_c^2 dr_c/dp. The tangent of an orbital does
+  not vanish at r_c (it equals -R'(r_c) dr_c/dp; checked to 1e-8 for Si 3s), so tangent-orbital elements are
+  integrated with the tangent's end open plus the end term -0.5 R_a(c) R_b'(c) c^2. The first attempt (D-088)
+  closed the tangent to zero, which adds 0.5 R'^2 r_c^2 too much per diagonal element (measured 4.49e-5 against
+  4.48e-5 Ha for Si 3s). Orbitals themselves keep the imposed zero: with an open end the 1e-6 to 5e-6 the tables
+  reach at r_c breaks the 5e-7 Ha spacing bound of `test_radial_tabulation.py`.
+- **Measured, on-site T against an independent quadrature (meV, before -> after):** V 3s -0.315 -> -0.017, V 3p
+  -0.202 -> -0.012, Sr 4s -0.136 -> -0.010, O 2s -0.129 -> 0.000, O 3d -0.267 -> 0.000, C 3d -0.083 -> 0.000
+  (reference uncertain by 0.01 to 0.06 meV for SIESTA's tables). Hard sphere exact to 2e-14 relative. Gradient
+  against finite differences of the SCF (Si DZ): 3s r_c1 6.8e-4 -> 4.3e-5 relative, 3p r_c1 6.4e-5 -> 1.5e-4,
+  3s r_c2 3.3e-4 -> 4.5e-4; bounds of `test_basis_grad.py` unchanged.
+- **Energies of generated bases move:** Si DZP +0.027 meV, H2O DZP +0.208 meV, V SZP +3.81 meV.
+- **Against SIESTA (frozen references, jsiesta - SIESTA total, meV):** V -1.21 -> +2.57, Sr -0.57 -> +0.73, O2
+  -1.19 -> -0.39, SrO -0.37 -> +0.92, C -4.75 -> -4.69; V kinetic -8.53 -> -2.68, V eigenvalues 7.1e-4 -> 2.6e-4
+  eV. The totals of V, Sr and SrO are further from SIESTA than before because jsiesta's error used to cancel
+  SIESTA's own table error (same sign for Sr 4s and O 2s) or the pair-term difference (V).
+- **Tolerances widened in `tests/test_siesta_parity_cases.py` (to 1.5 times the measured value):** V total and
+  free energy 2e-3 -> 4e-3 eV; O2 neutral-atom 8e-4 -> 3e-3; SrO total and free 6e-4 -> 1.5e-3; SrO Mulliken
+  1.5e-5 -> 8e-5 e; C Hartree 1e-5 -> 2.5e-5. The SrO and C ones rest on SIESTA's kinetic table as emulated in
+  D-088, not on a direct reading of SIESTA's T.
+- **Not checked:** live SIESTA; the basis gradient for a semicore species; `tests/test_packaging.py` stores a Si
+  energy that was already stale after D-083 (runs only with `JSIESTA_TEST_PACKAGING=1`).
+

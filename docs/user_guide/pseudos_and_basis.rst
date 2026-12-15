@@ -59,12 +59,18 @@ without running the calculation.
 
 .. admonition:: How close is a generated basis to SIESTA's?
 
-   The generator is an independent implementation of SIESTA's procedure, not a copy of it. Radii and trends
-   agree with SIESTA, and with an identical explicit ``PAO.Basis`` the Si total energies of the two codes differ
-   by a constant 28 meV per cell (decision D-040). It is not expected to reproduce SIESTA total energies to the
-   meV. When you need the *same* basis as a SIESTA run, use ``User.Basis`` (below). For elements with semicore
-   or d valence states, check the list of generated shells and use ``PAO.Basis`` if the automatic choice of the
-   polarisation shell is not the one you want.
+   The generator is an independent implementation of SIESTA's procedure, not a copy of it. Radii agree with
+   SIESTA's to the digits SIESTA prints, and orbitals overlap SIESTA's to better than 1e-7 (decision D-080). The
+   Si total energy with the default DZP is 5.0 meV per cell below SIESTA 5.4.2 (6x6x6 k-points, 200 Ry); the
+   same difference, 5.2 meV, remains when jsiesta reads SIESTA's own tables (``User.Basis``). It comes from the
+   neutral-atom energy, where SIESTA's local charge and its ``V_NA`` table are not exactly consistent; jsiesta
+   uses a consistent pair (decision D-083). Only Si was compared. When you need the *same* basis as a SIESTA
+   run, use ``User.Basis`` (below). For elements with semicore or d valence states, check the list of generated
+   shells and use ``PAO.Basis`` if the automatic choice of the polarisation shell is not the one you want.
+
+   The radial functions are passed to the integrals as cubic-spline tables, the orbitals at most 0.005 Bohr
+   apart and the neutral-atom potential 0.01 Bohr. The resulting energies are converged to 0.1 meV per atom
+   with respect to the tables (Si, H\ :sub:`2`\ O, bcc V; decision D-083).
 
 Explicit shells: ``PAO.Basis``
 ------------------------------

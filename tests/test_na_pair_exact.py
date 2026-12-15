@@ -1,9 +1,17 @@
-"""jsiesta's neutral-atom pair energy equals the exact value of SIESTA's own formula (open issue O-8, D-025).
+r"""jsiesta's neutral-atom pair energy equals the exact value of SIESTA's own formula (open issue O-8, D-025).
 
 SIESTA's printed ``Ena`` deviates smoothly from the exact evaluation of ``naefs + dnaefs`` because its tables have a
 fixed numerical resolution; jsiesta's two-centre integral is converged and matches the exact value. The displacement
 derivative of this term is what drives the force and stress differences seen against SIESTA for H2O, triclinic Si and
 Co (``tests/test_siesta_parity.py``).
+
+The two definitions are the same quantity only up to
+:math:`U_S - U_J = J[\rho_L', \rho_L'] - J[\rho_{chl}, \rho_{chl}]`, :math:`\rho_L' = \rho_{NA} - n` (``vna`` table minus
+the PAO density jsiesta uses): SIESTA's ``chlocal`` is a cut, renormalised finite-difference Laplacian of ``vlocal``
+(``atom.F``), not exactly the local charge of the ``vlocal``/``vna`` it uses elsewhere. The difference is smooth and
+short-ranged (C: 2.9e-5 Ha at 2 Bohr), so it barely moves the displacement derivatives checked here, but it is the
+whole diamond energy (+5.2 meV per cell) and diagonal stress (-6.2e-4 eV/Ang^3) difference against SIESTA
+(``tests/test_siesta_parity_cases.py``).
 """
 
 from __future__ import annotations

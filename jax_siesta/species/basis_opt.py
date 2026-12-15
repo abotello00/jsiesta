@@ -1152,7 +1152,7 @@ class BasisEnthalpyGradientObjective:
                 cont[i_par] = dataclasses.replace(cont[i_par], n_polarization=1)
             self.atoms[lbl] = atom_reference(
                 self.psml_paths[lbl], tuple(cont), xc=space.xc, ionic_charge=float(space._frozen[q_name]), symbol=lbl,
-                table_radius=table_radius, n_table=int(round(table_radius * 60.0)) + 1,
+                table_radius=table_radius,
             )  # fmt: skip
             self._names[lbl] = [
                 f"{lbl}_{n}_ha" if n.endswith("_v0") else f"{lbl}_{n}" for n in self.atoms[lbl].param_names

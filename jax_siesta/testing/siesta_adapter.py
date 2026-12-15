@@ -440,6 +440,8 @@ def run_siesta_reference(
     executable: Path | None = None,
     psml_dir: Path | None = None,
     timeout: int = 300,
+    reference: str | None = None,
+    output_files: tuple[str, ...] = (".FA",),
 ) -> dict[str, Any]:
     r"""Execute a real reference SIESTA binary on ``case_json`` inside ``workdir``.
 
@@ -459,6 +461,11 @@ def run_siesta_reference(
         executable: Optional explicit SIESTA executable override.
         psml_dir: Directory containing ``<Species>.psml`` files.
         timeout: Maximum subprocess runtime in seconds.
+        reference: Name ``case/run`` of a frozen reference (``tests/fixtures/references/siesta``). With a name the run is
+            replayed, run and checked against it, or frozen, as ``jax_siesta.testing.frozen_refs`` decides from
+            ``JSIESTA_REFS_MODE``; ``_meta["reference_mode"]`` records which.
+        output_files: With ``reference``, suffixes of the output files stored when freezing (``.FA`` is read
+            here; ``.EIG`` and ``.KP`` for eigenvalue comparisons).
 
     Returns:
         Dictionary of parsed observables plus ``_meta`` provenance.
@@ -485,6 +492,24 @@ def run_siesta_reference(
 
     label = "jsiesta_ref"
     fdf_path = write_siesta_fdf(workdir, case, system_label=label, use_symmetry=use_sym)
+    if reference is not None:
+        from jax_siesta.testing.frozen_refs import obtain_reference_run
+
+        def _live() -> Path:
+            _run_reference_binary(workdir, fdf_path, mode, executable, timeout)
+            return workdir / "si.out"
+
+        exe_key = {"siesta-sym": "siesta_sym_bin", "siesta-mgga": "siesta_mgga_bin"}.get(mode, "siesta_bin")
+        t0 = time.perf_counter()
+        _, ref_mode = obtain_reference_run(
+            reference, workdir, fdf_path.name, _live, executable_key=exe_key, stdout_name="si.out",
+            output_files=output_files,
+        )
+        parsed = parse_siesta_outputs(workdir, label, config.nspin)
+        parsed["_meta"].update(
+            {"wall_seconds": float(time.perf_counter() - t0), "cache_hit": False, "reference_mode": ref_mode}
+        )
+        return parsed
 
     # Reference cache: a run is identified by the mode, the FDF text and the pseudopotential bytes. A hit replays the
     # stored SIESTA output (and ion tables) without a SIESTA binary; a miss runs SIESTA and stores the result.
@@ -503,29 +528,27 @@ def run_siesta_reference(
             parsed["_meta"]["cache_hit"] = True
             return parsed
 
-    exe = resolve_siesta_executable(mode=mode, executable=executable)
     t0 = time.perf_counter()
-    with fdf_path.open("rb") as fin, (workdir / "si.out").open("wb") as fout:
-        proc = subprocess.run(
-            [str(exe)],
-            stdin=fin,
-            stdout=fout,
-            stderr=subprocess.PIPE,
-            cwd=workdir,
-            timeout=timeout,
-            check=False,
-        )
+    exe = _run_reference_binary(workdir, fdf_path, mode, executable, timeout)
     wall_s = float(time.perf_counter() - t0)
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"SIESTA binary exited with {proc.returncode}: {proc.stderr.decode(errors='replace')}"
-        )
     parsed = parse_siesta_outputs(workdir, label, config.nspin)
     parsed["_meta"]["wall_seconds"] = wall_s
     parsed["_meta"]["cache_hit"] = False
     if entry is not None:
         _cache_store(entry, workdir, f"mode={mode}\nexecutable={exe}\n")
     return parsed
+
+
+def _run_reference_binary(workdir: Path, fdf_path: Path, mode: str, executable: Path | None, timeout: int) -> Path:
+    """Run the SIESTA binary of ``mode`` on ``fdf_path`` in ``workdir`` (output ``si.out``); return the executable."""
+    exe = resolve_siesta_executable(mode=mode, executable=executable)
+    with fdf_path.open("rb") as fin, (workdir / "si.out").open("wb") as fout:
+        proc = subprocess.run(
+            [str(exe)], stdin=fin, stdout=fout, stderr=subprocess.PIPE, cwd=workdir, timeout=timeout, check=False
+        )
+    if proc.returncode != 0:
+        raise RuntimeError(f"SIESTA binary exited with {proc.returncode}: {proc.stderr.decode(errors='replace')}")
+    return exe
 
 
 def _cache_replay(entry: Path, workdir: Path) -> bool:
@@ -560,6 +583,9 @@ def run_siesta_directory(
     stdout_name: str = "siesta.out",
     timeout: int = 600,
     env: dict[str, str] | None = None,
+    reference: str | None = None,
+    keep_basis: bool = True,
+    output_files: tuple[str, ...] = (".FA",),
 ) -> Path:
     r"""Run a SIESTA binary on a prepared directory, replaying a cached run when ``JSIESTA_SIESTA_REF_CACHE`` has one.
 
@@ -580,6 +606,12 @@ def run_siesta_directory(
         stdout_name: File receiving SIESTA's standard output and error.
         timeout: Maximum runtime in seconds.
         env: Optional environment for the subprocess.
+        reference: Name ``case/run`` of a frozen reference (``tests/fixtures/references/siesta``). With a name the run is
+            replayed from the repository without a binary, or run and checked against the stored run, or frozen
+            (``jax_siesta.testing.frozen_refs``, mode from ``JSIESTA_REFS_MODE``).
+        keep_basis: With ``reference``, store the ``.ion.xml`` files SIESTA wrote when freezing (needed when the
+            test gives SIESTA's basis to jsiesta).
+        output_files: With ``reference``, suffixes of the output files stored when freezing.
 
     Returns:
         Path of the text output file in ``workdir``.
@@ -595,6 +627,19 @@ def run_siesta_directory(
         Standalone ``siesta`` execution, as in the ``Tests/`` harness.
     """
     out_path = workdir / stdout_name
+    if reference is not None:
+        from jax_siesta.testing.frozen_refs import obtain_reference_run
+
+        def _live() -> Path:
+            return run_siesta_directory(
+                workdir, fdf_name, executable_key=executable_key, stdout_name=stdout_name, timeout=timeout, env=env
+            )
+
+        path, _ = obtain_reference_run(
+            reference, workdir, fdf_name, _live, executable_key=executable_key, stdout_name=stdout_name,
+            keep_basis=keep_basis, output_files=output_files,
+        )
+        return path
     cache_root = ref_cache_dir()
     entry: Path | None = None
     if cache_root is not None:

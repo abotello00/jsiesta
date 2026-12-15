@@ -32,6 +32,19 @@ Theory:
     :math:`X^{du}(\text{edge}) = (X^{ud}(\text{transposed edge}))^*`. With one spin component SIESTA's ``D`` is
     the sum over both spins, as in jsiesta. SIESTA energies are in Ry, jsiesta's in Hartree.
 
+    Orbital phase convention. Both programs order the orbitals of a shell ``m = -l, ..., l`` with
+    :math:`m < 0 \propto \sin|m|\phi` and :math:`m \ge 0 \propto \cos m\phi`, but SIESTA's real spherical
+    harmonics (``rlylm`` in ``spher_harm.f``) carry the Condon-Shortley phase of its associated Legendre functions,
+    :math:`P_m^m \propto (-1)^m`, and jsiesta's (``real_solid_harmonics_and_grad`` in
+    ``cpp/include/jsiesta/math_utils.hpp``) do not: :math:`Y^{\text{SIESTA}}_{lm} = (-1)^m Y^{\text{jsiesta}}_{lm}`
+    (SIESTA's p orbitals are :math:`(-y, z, -x)`, jsiesta's :math:`(y, z, x)`). Every orbital matrix element
+    therefore converts as :math:`M^{\text{SIESTA}}_{\mu\nu} = s_\mu s_\nu M^{\text{jsiesta}}_{\mu\nu}` with
+    :math:`s_\mu = (-1)^{m_\mu}` (``siesta_orbital_signs``), for ``S``, ``H``, ``DM`` and ``EDM``, every spin
+    component, every lattice offset. The readers and writers of whole files (``read_dm``, ``write_dm``,
+    ``read_nc_restart``, ``write_siesta_nc``, ``write_restart_files``) apply it; the layout functions
+    (``read_dm_file``, ``write_dm_file``, ``read_siesta_nc``, ``map_siesta_to_edges``, ``pattern_to_siesta``) and
+    the spin conversions (``dm_to_siesta`` ...) do not, and their values stay in the convention they were given.
+
 Algorithm:
     Pure NumPy readers and writers. A file's sparsity pattern is matched to a ``SparsePattern`` through integer
     keys ``(row, column orbital, offset)``; elements absent on either side are dropped or left zero, as SIESTA
@@ -43,10 +56,13 @@ Invariants:
     - Writers produce one element per pattern edge, in rows ordered by column index.
     - ``write_dm_file(read_dm_file(f))`` reproduces a SIESTA-written file byte for byte.
     - Readers raise ``ValueError`` when the number of orbitals differs from the pattern's.
+    - The orbital sign is an involution: ``read_dm(write_dm(D))`` is ``D``; elements between two orbitals of
+      even ``m`` (or two of odd ``m``) are written unchanged.
 
 SIESTA Mapping:
     ``ioxv.F`` (``.XV``), ``m_iodm.F90`` + ``io_sparse.F90`` (``.DM``), ``m_ncdf_siesta.F90`` + ``ncdf_io.F90``
-    (``.nc``), ``m_new_dm.F90`` / ``m_handle_sparse.F90`` (reading a density matrix into another pattern).
+    (``.nc``), ``m_new_dm.F90`` / ``m_handle_sparse.F90`` (reading a density matrix into another pattern),
+    ``spher_harm.f`` (``rlylm``, the orbital phase convention).
 """
 
 from __future__ import annotations
@@ -319,6 +335,80 @@ def map_siesta_to_edges(
         folded_axes=(bool(folded_axes[0]), bool(folded_axes[1]), bool(folded_axes[2])),
     )
     return out, info
+
+
+# --------------------------------------------------------------------------------------------------------------
+# Orbital phase convention
+# --------------------------------------------------------------------------------------------------------------
+
+
+def siesta_orbital_signs(basis: BasisData) -> np.ndarray:
+    r"""Sign :math:`s_\mu = (-1)^{m_\mu}` relating SIESTA's orbital :math:`\mu` to jsiesta's.
+
+    Theory:
+        SIESTA's real spherical harmonics are built from associated Legendre functions with the Condon-Shortley
+        phase, :math:`P_m^m(\cos\theta) = (-1)^m (2m-1)!! \sin^m\theta` (``rlylm``), so that
+        :math:`Y^{\text{SIESTA}}_{lm} = (-1)^m Y^{\text{jsiesta}}_{lm}` for both :math:`\sin|m|\phi` (``m < 0``)
+        and :math:`\cos m\phi` (``m >= 0``) orbitals. The radial parts (from the same ``.ion.xml`` tables) and the
+        order ``m = -l..l`` within a shell are the same in both programs. Hence
+        ``s = +1`` for ``s`` orbitals, ``(-1, +1, -1)`` for ``p``, ``(+1, -1, +1, -1, +1)`` for ``d`` and
+        ``(-1, +1, -1, +1, -1, +1, -1)`` for ``f`` (``m = -l..l``).
+
+    Algorithm:
+        ``(-1)**|m|`` of ``basis.orb_m``.
+
+    Parameters:
+        basis: Basis whose ``orb_m`` lists the magnetic quantum number of every orbital.
+
+    Returns:
+        Float array ``(n_orb,)`` of ``+1.0`` and ``-1.0``.
+
+    Invariants:
+        ``s * s == 1``; the conversion is its own inverse.
+
+    SIESTA Mapping:
+        ``rlylm`` in ``spher_harm.f`` (``P(M,M) = -(P(M,M)*FAC*RXY)``). Measured with SIESTA 5.4.2 (distorted
+        H2O and displaced diamond, DZP), ``S`` agrees with jsiesta's to 9e-7 with the sign and differs by up to
+        1.2 without it.
+    """
+    m = np.asarray(basis.orb_m, dtype=np.int64)
+    return np.where(np.abs(m) % 2 == 1, -1.0, 1.0)
+
+
+def siesta_edge_signs(pattern: SparsePattern, basis: BasisData) -> np.ndarray:
+    r"""Per-edge factor :math:`s_\mu s_\nu` converting a matrix between jsiesta's and SIESTA's orbital phases.
+
+    Theory:
+        :math:`M^{\text{SIESTA}}_{\mu\nu}(\mathbf{T}) = s_\mu s_\nu M^{\text{jsiesta}}_{\mu\nu}(\mathbf{T})`
+        (``siesta_orbital_signs``) for any orbital matrix: overlap, Hamiltonian, density and energy-density
+        matrices, every spin component (the spin structure is separate from the orbital one) and every lattice
+        offset. The factor is the same for an edge and its transpose.
+
+    Algorithm:
+        ``s[src_orb] * s[dst_unit_orb]``.
+
+    Parameters:
+        pattern: Sparsity pattern.
+        basis: Basis of the pattern.
+
+    Returns:
+        Float array ``(n_edges,)`` of ``+1.0`` and ``-1.0``.
+
+    Invariants:
+        Raises ``ValueError`` if the basis and the pattern have different numbers of orbitals.
+
+    SIESTA Mapping:
+        See ``siesta_orbital_signs``.
+    """
+    s = siesta_orbital_signs(basis)
+    if s.shape[0] != int(pattern.n_orb):
+        raise ValueError(f"The basis has {s.shape[0]} orbitals, the pattern {int(pattern.n_orb)}.")
+    return s[np.asarray(pattern.src_orb, dtype=np.int64)] * s[np.asarray(pattern.dst_unit_orb, dtype=np.int64)]
+
+
+def _phase(values: np.ndarray, edge_signs: np.ndarray) -> np.ndarray:
+    """Apply the orbital phase factor to edge-ordered values ``(..., n_edges)`` (the conversion in both directions)."""
+    return np.asarray(values) * edge_signs.astype(np.float64)
 
 
 # --------------------------------------------------------------------------------------------------------------
@@ -843,22 +933,24 @@ def write_dm_file(path: str | Path, sparsity: SiestaSparsity, values: np.ndarray
     Path(path).write_bytes(b"".join(chunks))
 
 
-def write_dm(path: str | Path, pattern: SparsePattern, dm: Any, nspin: int) -> None:
+def write_dm(path: str | Path, pattern: SparsePattern, dm: Any, nspin: int, *, basis: BasisData) -> None:
     """Write a jsiesta density matrix as a SIESTA ``.DM`` file.
 
     Theory:
         The file SIESTA reads with ``DM.UseSaveDM T`` (or ``File.DM.Init``). SIESTA re-indexes ``nsc`` and
         restructures the matrix to its own sparsity pattern, so the patterns need not coincide; the orbitals
-        (number and order per atom) must.
+        (number and order per atom) must. Elements are written in SIESTA's orbital phase convention
+        (``siesta_orbital_signs``).
 
     Algorithm:
-        ``pattern_to_siesta`` + ``dm_to_siesta`` + ``write_dm_file``.
+        ``pattern_to_siesta`` + ``dm_to_siesta`` + orbital signs + ``write_dm_file``.
 
     Parameters:
         path: File name (``<SystemLabel>.DM`` for SIESTA to find it).
         pattern: Pattern of ``dm``.
         dm: jsiesta density matrix ``(n_spin_mat, n_edges)``.
         nspin: Spin mode ``1, 2, 4, 8``.
+        basis: Basis of the pattern (for the orbital signs).
 
     Returns:
         ``None``.
@@ -870,38 +962,43 @@ def write_dm(path: str | Path, pattern: SparsePattern, dm: Any, nspin: int) -> N
         ``write_dm`` in ``m_iodm.F90``.
     """
     sparsity, order = pattern_to_siesta(pattern)
-    write_dm_file(path, sparsity, dm_to_siesta(dm, pattern, nspin)[:, order])
-
-
-@overload
-def read_dm(path: str | Path, pattern: SparsePattern, nspin: int, return_info: Literal[False] = False) -> jax.Array: ...
+    values = _phase(dm_to_siesta(dm, pattern, nspin), siesta_edge_signs(pattern, basis))
+    write_dm_file(path, sparsity, values[:, order])
 
 
 @overload
 def read_dm(
-    path: str | Path, pattern: SparsePattern, nspin: int, return_info: Literal[True]
+    path: str | Path, pattern: SparsePattern, nspin: int, return_info: Literal[False] = False, *, basis: BasisData
+) -> jax.Array: ...
+
+
+@overload
+def read_dm(
+    path: str | Path, pattern: SparsePattern, nspin: int, return_info: Literal[True], *, basis: BasisData
 ) -> tuple[jax.Array, MappingInfo]: ...
 
 
 def read_dm(
-    path: str | Path, pattern: SparsePattern, nspin: int, return_info: bool = False
+    path: str | Path, pattern: SparsePattern, nspin: int, return_info: bool = False, *, basis: BasisData
 ) -> jax.Array | tuple[jax.Array, MappingInfo]:
     """Read a SIESTA ``.DM`` file onto a jsiesta pattern, as an initial density matrix.
 
     Theory:
         Elements are matched by ``(row orbital, column orbital, lattice offset)``; a file without auxiliary
-        supercell is unfolded by replication (``map_siesta_to_edges``). A file with another number of spin
-        components is converted with ``convert_spin``. The result need not integrate to the electron count if
-        the patterns differ; ``run_scf`` rescales it.
+        supercell is unfolded by replication (``map_siesta_to_edges``). The elements are converted from
+        SIESTA's orbital phase convention to jsiesta's (``siesta_orbital_signs``). A file with another number of
+        spin components is converted with ``convert_spin``. The result need not integrate to the electron count
+        if the patterns differ; ``run_scf`` rescales it.
 
     Algorithm:
-        ``read_dm_file`` + ``map_siesta_to_edges`` + ``dm_from_siesta`` + ``convert_spin``.
+        ``read_dm_file`` + ``map_siesta_to_edges`` + orbital signs + ``dm_from_siesta`` + ``convert_spin``.
 
     Parameters:
         path: ``.DM`` file.
         pattern: Pattern of the calculation.
         nspin: Spin mode of the calculation.
         return_info: Also return the ``MappingInfo`` of the match.
+        basis: Basis of the calculation (for the orbital signs).
 
     Returns:
         Density matrix ``(n_spin_mat, n_edges)`` (complex for ``nspin`` 4 and 8), optionally with the info.
@@ -914,7 +1011,7 @@ def read_dm(
     """
     sparsity, values = read_dm_file(path)
     edge_vals, info = map_siesta_to_edges(sparsity, pattern, values, folded="replicate")
-    dm_file, nspin_file = dm_from_siesta(edge_vals)
+    dm_file, nspin_file = dm_from_siesta(_phase(edge_vals, siesta_edge_signs(pattern, basis)))
     dm = jnp.asarray(convert_spin(dm_file, nspin_file, nspin, "dm"))
     return (dm, info) if return_info else dm
 
@@ -939,7 +1036,8 @@ class SiestaNCData:
     """Contents of a SIESTA ``<label>.nc`` file, in the file's units and spin components.
 
     Theory:
-        Geometry in Bohr, ``H``, ``EDM`` and the Fermi level in Ry; matrices on the file's own pattern.
+        Geometry in Bohr, ``H``, ``EDM`` and the Fermi level in Ry; matrices on the file's own pattern and in
+        SIESTA's orbital phase convention (``siesta_orbital_signs``).
 
     Algorithm:
         Plain NumPy container. ``cell`` holds the lattice vectors as columns. Matrices absent from the file
@@ -1064,23 +1162,25 @@ def structure_from_nc(path: str | Path, template: Structure) -> Structure:
 
 
 def read_nc_restart(
-    path: str | Path, pattern: SparsePattern, nspin: int
+    path: str | Path, pattern: SparsePattern, nspin: int, *, basis: BasisData
 ) -> tuple[jax.Array | None, jax.Array | None, float | None]:
     r"""Initial density matrix and Hamiltonian for ``run_scf`` from a SIESTA ``.nc`` file.
 
     Theory:
         ``H`` (Ry, SIESTA spin components) becomes the jsiesta Hamiltonian in Hartree, ``DM`` the density
-        matrix. Matrices folded over lattice images (file written without auxiliary supercell) are unfolded
-        with ``"replicate"`` for ``DM`` and ``"first"`` for ``H``; the latter reproduces :math:`H(\Gamma)`
-        only, so such a Hamiltonian is a valid start for a :math:`\Gamma`-only calculation.
+        matrix, both converted from SIESTA's orbital phase convention (``siesta_orbital_signs``). Matrices
+        folded over lattice images (file written without auxiliary supercell) are unfolded with
+        ``"replicate"`` for ``DM`` and ``"first"`` for ``H``; the latter reproduces :math:`H(\Gamma)` only, so
+        such a Hamiltonian is a valid start for a :math:`\Gamma`-only calculation.
 
     Algorithm:
-        ``read_siesta_nc`` + ``map_siesta_to_edges`` + spin conversion.
+        ``read_siesta_nc`` + ``map_siesta_to_edges`` + orbital signs + spin conversion.
 
     Parameters:
         path: ``.nc`` file.
         pattern: Pattern of the calculation.
         nspin: Spin mode of the calculation.
+        basis: Basis of the calculation (for the orbital signs).
 
     Returns:
         ``(dm, h, fermi_level_ha)``; each is ``None`` if the file does not have it.
@@ -1096,11 +1196,11 @@ def read_nc_restart(
     h: jax.Array | None = None
     if data.dm is not None:
         vals, _ = map_siesta_to_edges(data.sparsity, pattern, data.dm, folded="replicate")
-        dm_file, n_file = dm_from_siesta(vals)
+        dm_file, n_file = dm_from_siesta(_phase(vals, siesta_edge_signs(pattern, basis)))
         dm = jnp.asarray(convert_spin(dm_file, n_file, nspin, "dm"))
     if data.h is not None:
         vals, _ = map_siesta_to_edges(data.sparsity, pattern, data.h, folded="first")
-        h_file, n_file = h_from_siesta(vals, pattern)
+        h_file, n_file = h_from_siesta(_phase(vals, siesta_edge_signs(pattern, basis)), pattern)
         h = jnp.asarray(convert_spin(h_file, n_file, nspin, "h"))
     ef = None if data.fermi_level_ry is None else data.fermi_level_ry * RY_TO_HARTREE
     return dm, h, ef
@@ -1130,10 +1230,13 @@ def write_siesta_nc(
         ``Ef`` in Ry, forces in Ry/Bohr, stress in Ry/Bohr^3, 1-based column indices, ``isc_off`` in SIESTA's
         supercell order. The ``BASIS`` group has the species of every atom and each species' header
         (label, atomic number, mass, number of orbitals), which is what readers such as sisl need to build
-        the orbital list; SIESTA's radial tables and its ``GRID`` group are not written.
+        the orbital list; SIESTA's radial tables and its ``GRID`` group are not written. All matrices are
+        written in SIESTA's orbital phase convention (``siesta_orbital_signs``), so that SIESTA and tools
+        written for its files (sisl, TBtrans) see the matrices SIESTA would have written.
 
     Algorithm:
-        ``pattern_to_siesta`` for the layout; ``h_to_siesta`` / ``dm_to_siesta`` for the spin components.
+        ``pattern_to_siesta`` for the layout; ``h_to_siesta`` / ``dm_to_siesta`` for the spin components;
+        ``siesta_edge_signs`` for the orbital phases.
 
     Parameters:
         path: File name.
@@ -1163,6 +1266,7 @@ def write_siesta_nc(
     """
     nc4 = _netcdf4()
     sparsity, order = pattern_to_siesta(pattern)
+    signs = siesta_edge_signs(pattern, basis)
     n_edm = min(nspin, 4)
     q_tot = float(basis.total_valence_electrons) - (float(config.net_charge) if config is not None else 0.0)
     with nc4.Dataset(str(path), "w", format="NETCDF4") as ds:
@@ -1210,15 +1314,15 @@ def write_siesta_nc(
         _var(sp, "list_col", "i4", ("nnzs",), "Supercell column indices in the sparse format")[:] = (
             sparsity.list_col + 1
         ).astype(np.int32)
-        _var(sp, "S", "f8", ("nnzs",), "Overlap matrix")[:] = np.asarray(overlap, dtype=np.float64)[order]
+        _var(sp, "S", "f8", ("nnzs",), "Overlap matrix")[:] = _phase(np.asarray(overlap, dtype=np.float64), signs)[order]
         if dm is not None:
-            _var(sp, "DM", "f8", ("spin", "nnzs"), "Density matrix")[:] = dm_to_siesta(dm, pattern, nspin)[:, order]
+            _var(sp, "DM", "f8", ("spin", "nnzs"), "Density matrix")[:] = _phase(dm_to_siesta(dm, pattern, nspin), signs)[:, order]
         if edm is not None:
             _var(sp, "EDM", "f8", ("spin_EDM", "nnzs"), "Energy density matrix", "Ry")[:] = (
-                HARTREE_TO_RY * dm_to_siesta(edm, pattern, nspin, n_comp=n_edm)[:, order]
+                HARTREE_TO_RY * _phase(dm_to_siesta(edm, pattern, nspin, n_comp=n_edm), signs)[:, order]
             )
         if h is not None:
-            _var(sp, "H", "f8", ("spin", "nnzs"), "Hamiltonian", "Ry")[:] = h_to_siesta(h, pattern, nspin)[:, order]
+            _var(sp, "H", "f8", ("spin", "nnzs"), "Hamiltonian", "Ry")[:] = _phase(h_to_siesta(h, pattern, nspin), signs)[:, order]
 
         st = ds.createGroup("SETTINGS")
         if config is not None:
@@ -1315,7 +1419,8 @@ def write_restart_files(
 
     Theory:
         The density matrix written is ``DM_out`` of the last iteration and the Hamiltonian the one that
-        produced it (``state.h_sparse``), the pair SIESTA leaves on disk.
+        produced it (``state.h_sparse``), the pair SIESTA leaves on disk; matrices in SIESTA's orbital phase
+        convention (``siesta_orbital_signs``).
 
     Algorithm:
         Calls ``write_xv``, ``write_dm`` and ``write_siesta_nc``.
@@ -1354,7 +1459,7 @@ def write_restart_files(
         write_xv(written["XV"], structure)
     if "DM" in formats:
         written["DM"] = out_dir / f"{label}.DM"
-        write_dm(written["DM"], pattern, state.dm_out, config.nspin)
+        write_dm(written["DM"], pattern, state.dm_out, config.nspin, basis=basis)
     if "nc" in formats:
         written["nc"] = out_dir / f"{label}.nc"
         write_siesta_nc(

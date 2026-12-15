@@ -59,10 +59,11 @@ def test_status_values_are_used_consistently(data) -> None:
     for f in data.features:
         if f.status == "validated":
             assert f.reference and f.tolerance and f.tests, f.id
-            # at least one cited test must reach outside jsiesta: a gated external reference, a frozen fixture of
-            # another code, or a reference library
+            # at least one cited test must reach outside jsiesta: a gated external reference, a frozen reference run
+            # (tests/fixtures/references), a frozen fixture of another code, or a reference library
             texts = [(REPO_ROOT / t.split("::")[0]).read_text(encoding="utf-8") for t in f.tests]
-            assert any(m in text for text in texts for m in ("external_refs", "fixtures", "pyscf")), f.id
+            markers = ("external_refs", "frozen_reference", "fixtures", "pyscf")
+            assert any(m in text for text in texts for m in markers), f.id
         if f.status == "self-consistent":
             assert f.tests, f.id
             if f.reference:  # a comparison outside the tests must say so

@@ -22,6 +22,8 @@ from jax_siesta.testing.external_refs import ref_path
 
 _SI_PSML = (ref_path("siesta_pseudos_dir") or Path("/nonexistent")) / "Si.tm2.nrl.psml"
 _CO_DIR = ref_path("co_pilot_dir") or Path("/nonexistent")
+# PseudoDojo Si of the repository: inputs of the frozen references (tests/fixtures/references/siesta).
+_REPO_SI_PSML = Path(__file__).resolve().parents[1] / "examples" / "pseudos" / "Si.psml"
 
 
 @pytest.mark.external_refs("siesta_bin_or_cache", "siesta_sym_bin_or_cache", "siesta_pseudos_dir")
@@ -290,15 +292,21 @@ def test_siesta_co_hcp_collinear_symmetry_parity(tmp_path: Path, record_residual
         assert stress_resid < 3.0e-3, (mode, d["stress"], s_ref.tolist())
 
 
-@pytest.mark.external_refs("siesta_bin_or_cache", "siesta_pseudos_dir")
-def test_siesta_total_and_free_energy_parity(tmp_path: Path, record_residuals) -> None:
+@pytest.mark.frozen_reference("si_total_free_energy")
+@pytest.mark.parametrize(
+    "pseudo", [pytest.param("tm2", marks=pytest.mark.external_refs("siesta_pseudos_dir")), "pseudodojo"]
+)
+def test_siesta_total_and_free_energy_parity(pseudo: str, tmp_path: Path, record_residuals) -> None:
     """Absolute and relative total/free energies agree with SIESTA (review finding H1).
 
     Three Si geometries on SIESTA's own mesh: equilibrium, an atom displacement and an anisotropic strain.
     The absolute energies include the one-centre neutral-atom constants (``neutral_atom_self_energy``);
-    the remaining few-meV/atom offset is SIESTA's reciprocal-space evaluation of its one-centre ``Ena``
-    (isolated Si atom: SIESTA 112.6987 eV vs exact radial 112.6969 eV) and must be geometry independent.
+    the remaining offset must be geometry independent. ``tm2``: ``Si.tm2.nrl.psml`` of the SIESTA test suite
+    (needs ``siesta_pseudos_dir``; measured 2026-12-14 with SIESTA 5.4.2: 6.0e-5 eV absolute). ``pseudodojo``: the
+    repository's PseudoDojo Si (runs everywhere against the frozen SIESTA runs). SIESTA runs are replayed from
+    ``tests/fixtures/references/siesta/si_total_free_energy.json`` where SIESTA is not installed.
     """
+    psml = _SI_PSML if pseudo == "tm2" else _REPO_SI_PSML
     base = 5.13150248 * np.array([[0.0, 1.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 0.0]])
     geoms = {
         "eq": (base, [[0, 0, 0], [0.25, 0.25, 0.25]]),
@@ -309,7 +317,7 @@ def test_siesta_total_and_free_energy_parity(tmp_path: Path, record_residuals) -
     for name, (cell, frac) in geoms.items():
         work = tmp_path / name
         work.mkdir()
-        shutil.copy2(_SI_PSML, work / "Si.psml")
+        shutil.copy2(psml, work / "Si.psml")
         pos = (cell @ np.asarray(frac, dtype=float).T).T
         case_path = work / "case.json"
         case_path.write_text(
@@ -327,7 +335,9 @@ def test_siesta_total_and_free_energy_parity(tmp_path: Path, record_residuals) -
             ),
             encoding="utf-8",
         )
-        ref = run_siesta_reference(case_path, work / "ref", mode="siesta", psml_dir=work)
+        ref = run_siesta_reference(
+            case_path, work / "ref", mode="siesta", psml_dir=work, reference=f"si_total_free_energy/{pseudo}.{name}"
+        )
         obs, _ = run_jsiesta_matched_case(
             case_path, work, ion_dir=work / "ref", reference_mesh_dims=ref["_meta"]["mesh_dims"]
         )
@@ -335,7 +345,9 @@ def test_siesta_total_and_free_energy_parity(tmp_path: Path, record_residuals) -
         diffs[name] = {k: d[k] - ref[k] for k in ("e_total_ev", "final_post_scf_free_e_ev", "e_na_ev")}
 
     record_residuals(
-        {f"{name}.{key}": abs(val) for name, dd in diffs.items() for key, val in dd.items()},
+        {f"{name}.{key}": abs(val) for name, dd in diffs.items() for key, val in dd.items()}
+        | {f"{name}.{key}.relative_to_eq": abs(dd[key] - diffs["eq"][key]) for name, dd in diffs.items()
+           for key in ("e_total_ev", "final_post_scf_free_e_ev") if name != "eq"},
         {f"{name}.{key}": 1.0e-2 for name, dd in diffs.items() for key in dd},
     )
     for name, dd in diffs.items():
@@ -348,9 +360,14 @@ def test_siesta_total_and_free_energy_parity(tmp_path: Path, record_residuals) -
 
 
 def _siesta_init_mesh(work: Path, cell_cols: np.ndarray, cutoff_ry: float, nsm: int) -> tuple[int, int, int]:
-    """Run SIESTA's setup (one SCF step, one Si atom) and return its ``InitMesh`` dimensions."""
+    """Run SIESTA's setup (one SCF step, one Si atom) and return its ``InitMesh`` dimensions.
+
+    Replayed from ``tests/fixtures/references/siesta/siesta_mesh_selection.json`` without SIESTA. The mesh depends on the
+    cell, the cut-off and ``MeshSubDivisions`` only; the repository's PseudoDojo Si replaced ``Si.tm2.nrl.psml``
+    of the SIESTA test suite when the references were frozen.
+    """
     work.mkdir(parents=True)
-    shutil.copy2(_SI_PSML, work / "Si.psml")
+    shutil.copy2(_REPO_SI_PSML, work / "Si.psml")
     rows = "\n".join(" ".join(f"{x:.10f}" for x in cell_cols[:, i]) for i in range(3))
     (work / "input.fdf").write_text(
         "SystemLabel mesh\nNumberOfAtoms 1\nNumberOfSpecies 1\n"
@@ -362,13 +379,16 @@ def _siesta_init_mesh(work: Path, cell_cols: np.ndarray, cutoff_ry: float, nsm: 
         f"MeshCutoff {cutoff_ry} Ry\nMeshSubDivisions {nsm}\nMaxSCFIterations 1\nSCF.MustConverge false\n",
         encoding="utf-8",
     )
-    out = run_siesta_directory(work, "input.fdf", stdout_name="out.txt", timeout=300)
+    out = run_siesta_directory(
+        work, "input.fdf", stdout_name="out.txt", timeout=300, reference=f"siesta_mesh_selection/{work.name}",
+        keep_basis=False,
+    )
     m = re.search(r"InitMesh:\s+MESH\s*=\s*(\d+)\s*x\s*(\d+)\s*x\s*(\d+)", out.read_text())
     assert m is not None
     return int(m.group(1)), int(m.group(2)), int(m.group(3))
 
 
-@pytest.mark.external_refs("siesta_bin_or_cache", "siesta_pseudos_dir")
+@pytest.mark.frozen_reference("siesta_mesh_selection")
 def test_siesta_mesh_selection_matches_siesta(tmp_path: Path, record_residuals) -> None:
     """``choose_mesh_dimensions(criterion="siesta")`` picks the same mesh as SIESTA (open issue O-6).
 

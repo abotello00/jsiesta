@@ -301,7 +301,7 @@ def test_fdf_occupation_keywords(tmp_path: Path, text: str, expected) -> None:  
     assert (cfg.occupation_function, cfg.mp_order) == expected
 
 
-@pytest.mark.external_refs("siesta_bin")
+@pytest.mark.frozen_reference("h_sc_fixed_spin")
 def test_fixed_spin_moment_against_siesta(tmp_path: Path, record_residuals) -> None:
     """sc H (2.85 Ang, SZ, LDA, k 12^3, MP order 1 at 0.2 eV), ``Spin polarized``, ``Spin.Fix T``, ``Spin.Total 0.6``
     in SIESTA 5.4.2 and in jsiesta with SIESTA's basis (``User.Basis T``) on the same 16^3 mesh.
@@ -324,7 +324,7 @@ def test_fixed_spin_moment_against_siesta(tmp_path: Path, record_residuals) -> N
     )
     (tmp_path / "h.fdf").write_text(fdf)
     (tmp_path / "H.psml").write_bytes((PSEUDOS / "H.psml").read_bytes())
-    out = run_siesta_directory(tmp_path, "h.fdf", timeout=600).read_text()
+    out = run_siesta_directory(tmp_path, "h.fdf", timeout=600, reference="h_sc_fixed_spin").read_text()
     num = r"([-+0-9.eE]+)"
 
     def last(label: str) -> float:

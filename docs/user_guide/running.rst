@@ -112,7 +112,8 @@ What the output shows
    when one is similar to a known label), requested outputs that are not produced, options ignored with
    ``--ignore-unsupported``.
 3. **Options in effect.** Basis size, energy shift and split norm, functional and dispersion, mesh cutoff, k-grid
-   and shift, spin mode and starting moments, net charge, electronic temperature (K and eV) and occupation
+   and shift, spin mode and starting moments, net charge (with the compensating background it implies), the
+   slab dipole correction and external field, electronic temperature (K and eV) and occupation
    function, mixer method, target, weight and history, tolerances, maximum iterations, ``SCF.MustConverge`` and
    symmetry. Values taken from the defaults are marked ``*``; the same table is stored in ``<label>.json`` under
    ``"settings"``.
@@ -125,7 +126,8 @@ What the output shows
 7. **Results.** Energy terms, forces, stress (eV/Ang³ and kBar), pressure (kBar and GPa), the frontier levels
    on the SCF k-points (HOMO, LUMO, gap and whether it is direct, or that the system is metallic), the Mulliken
    populations and net charges of the atoms (per orbital and per pair of atoms with ``WriteMullikenPop``),
-   Hirshfeld charges (``WriteHirshfeldPop T``), spin moments (for spin-polarised runs) and timings. With
+   Hirshfeld charges (``WriteHirshfeldPop T``), spin moments (for spin-polarised runs), the electric dipole (cells
+   with vacuum; :doc:`slabs_molecules_charged`) and timings. With
    ``JSiesta.ForcesAndStress F`` the forces and stress are replaced by ``Forces and stress were not computed``.
    The timings of ``Calculation.run`` (``setup``, ``scf``, ``forces_and_stress``, ``analysis``, ``total``) end
    with the number of SCF iterations, the time of the first and the mean of the others: the first includes the
@@ -228,7 +230,10 @@ raised when a key is removed or changes meaning; new keys may appear without a c
    * - ``energies``
      - eV
      - ``total``, ``free``, ``harris``, ``kinetic``, ``neutral_atom``, ``nonlocal``, ``hartree``, ``xc``,
-       ``exact_exchange``, ``dispersion``, ``entropy_term`` (-TS) and ``extrapolated`` (E(sigma->0))
+       ``exact_exchange``, ``dispersion``, ``entropy_term`` (-TS) and ``extrapolated`` (E(sigma->0)); with the
+       slab dipole correction or a field ``dipole_correction`` (SIESTA's ``DUext``, included in ``total``); with a
+       net charge ``madelung_correction`` (included in ``total`` for an isolated ion, 0 otherwise) and
+       ``total_uncorrected``
    * - ``fermi_level``, ``fermi_levels_spin``
      - eV
      - Fermi level; the two levels (up, down) with a fixed spin moment, else ``null``
@@ -251,6 +256,16 @@ raised when a key is removed or changes meaning; new keys may appear without a c
    * - ``hirshfeld``
      - electrons, e
      - Hirshfeld populations and charges (only with ``WriteHirshfeldPop T``)
+   * - ``dipole``
+     - e Ang, Debye
+     - Electric dipole of the cell: ``vector_e_ang``, ``vector_debye`` (Cartesian, ``null`` for components
+       without vacuum), ``normal_e_ang``, ``normal_debye`` (along the normal of each lattice plane), the vacuum
+       analysis, the density at the cut planes and the charge of the cell (see :doc:`slabs_molecules_charged`)
+   * - ``electrostatics``
+     - Ang, V/Ang, eV
+     - ``vacuum`` (``shape``: bulk, slab, wire or molecule; directions with vacuum and their cut planes),
+       ``slab_axis``, ``slab_dipole_correction``, ``slab_cut``, ``external_field_v_ang``, ``net_charge``,
+       ``madelung_correction_ev``, ``madelung_applied``, ``madelung_method``, ``notes``
    * - ``cell``, ``positions``, ``species``
      - Ang
      - Cell vectors (rows), atomic positions, species label of each atom
@@ -396,6 +411,8 @@ other pages link here.
        the input file, as in SIESTA.
    * - ``JSIESTA_GRID_PLAN_VERBOSE``
      - Print the size of the mesh plan of the C++ grid kernels when it is built (diagnostics).
+   * - ``JSIESTA_GRID_DENSE_BLOCK_LIMIT``
+     - Entries of the atom-pair table above which the mesh plan uses a hash; default 64e6 (:doc:`performance`).
    * - ``JSIESTA_CUDA_*``
      - GPU build only, for A/B measurements: ``JSIESTA_CUDA_PLAN_STREAM`` (unset automatic, ``1`` always stream
        the mesh plan, ``0`` never), ``JSIESTA_CUDA_PLAN_PIN=0`` and ``JSIESTA_CUDA_PLAN_OVERLAP=0`` (no page-locking,

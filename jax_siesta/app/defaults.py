@@ -42,6 +42,8 @@ USER_DEFAULTS: dict[str, Any] = {
     "nspin": 1,
     "initial_moment_mub": 1.0,  # per atom along z, for nspin >= 2 when no moments are given
     "net_charge": 0.0,
+    "slab_dipole_correction": _SCF.slab_dipole_correction,  # SIESTA's Slab.DipoleCorrection (default off)
+    "external_field_v_ang": _SCF.external_field_v_ang,  # None: no field (SIESTA's ExternalElectricField)
     "electronic_temperature_k": 300.0,
     "occupation_function": _SCF.occupation_function,  # "fd": Fermi-Dirac (SIESTA's FD)
     "mp_order": _SCF.mp_order,  # Methfessel-Paxton order, used with occupation_function "mp" (SIESTA's default 1)
@@ -50,6 +52,10 @@ USER_DEFAULTS: dict[str, Any] = {
     "mixer_variant": _SCF.mixer_variant,
     "mix_weight": _SCF.mix_weight,  # None: chosen from the system
     "mix_history": _SCF.mix_history,  # None: chosen from the system
+    "kerker_q0sq_ry": _SCF.kerker_q0sq_ry,  # 0: no preconditioner (JSiesta.Mix.Kerker.q0sq)
+    "kerker_floor": _SCF.kerker_floor,  # JSiesta.Mix.Kerker.Floor
+    "grid_cell_sampling": _SCF.grid_cell_sampling,  # (): no sampling (SIESTA's Grid.CellSampling)
+    "grid_cell_sampling_scf": _SCF.grid_cell_sampling_scf,  # True: averaged in the SCF (JSiesta.Grid.CellSampling.SCF)
     "d_tol": _SCF.d_tol,
     "h_tol_ha": _SCF.h_tol_ha,
     "e_tol_ha": _SCF.e_tol_ha,

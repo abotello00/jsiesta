@@ -137,7 +137,8 @@ def band_states(
 
     SIESTA Mapping:
         The eigenvectors of ``diagk`` (``WFS.Write.For.Bands`` output), in SIESTA's phase convention for the
-        lattice vectors.
+        lattice vectors; the coefficient of an orbital with odd m has the opposite sign of SIESTA's (factor
+        ``(-1)^m`` of its real harmonics, see ``io.siesta_files``).
     """
     energies, coeffs = _solve_bands(h_sparse, overlap, pattern, kpoints_frac, nspin, k_batch_size, True)
     assert coeffs is not None

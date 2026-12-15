@@ -8,7 +8,7 @@
  *
  * @par Algorithm
  * Uses high-order Gauss-Legendre quadrature on \f$[-1, 1]\f$ for spherical Gaunt integrals,
- * dense \f$k\f$-space grids (\f$k_{\max} = 40\text{ Bohr}^{-1}\f$) for Hankel transforms,
+ * dense \f$k\f$-space grids (\f$k_{\max} = 60\text{ Bohr}^{-1}\f$, trapezoid rule) for Hankel transforms,
  * and uniform radial cubic splines for \f$O(1)\f$ pair evaluation.
  *
  * @par Invariants
@@ -35,7 +35,11 @@ namespace {
 constexpr int kMaxL = 3;
 constexpr int kMaxBigL = 2 * kMaxL;
 constexpr int kNumK = 1024;
-constexpr double kMaxK = 60.0;  // Bohr^-1; converged for 3s/3p semicore (review H2, D-017)
+// Bohr^-1. Off-site T is converged here (V 3s, 3p tables of SIESTA: 2e-4 meV from k_max = 60 to 400 at R = 1 Bohr,
+// 4e-5 meV at R >= 2.6 Bohr; the oscillating j_L(kR) damps the tail). The on-site T of a
+// confined orbital is not: its kink at r_c leaves a k^-2 integrand, -0.32 meV for the V 3s semicore orbital and -0.27
+// for O 3d (D-088); two_center.py replaces every on-site T by the radial integral (onsite_kinetic_radial).
+constexpr double kMaxK = 60.0;
 constexpr int kNumRSpline = 601;
 
 struct RadialTransform {
@@ -47,7 +51,7 @@ struct RadialTransform {
 void compute_k_grid(std::vector<double>& k_pts, std::vector<double>& k_wts) {
     k_pts.resize(kNumK);
     k_wts.resize(kNumK);
-    // Slightly stretched / uniform Simpson-weighted grid on [0, kMaxK]
+    // Uniform grid on [0, kMaxK] with trapezoid weights
     const double dk = kMaxK / static_cast<double>(kNumK - 1);
     for (int i = 0; i < kNumK; ++i) {
         k_pts[i] = static_cast<double>(i) * dk;

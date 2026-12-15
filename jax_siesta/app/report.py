@@ -26,6 +26,7 @@ import numpy as np
 from jax_siesta.app.basis import describe_species
 from jax_siesta.app.provenance import provenance_lines
 from jax_siesta.core.types import BOHR_TO_ANGSTROM, HARTREE_TO_EV, KB_HARTREE_PER_KELVIN
+from jax_siesta.grid.electrostatics import E_BOHR_TO_DEBYE
 from jax_siesta.grid.mesh import siesta_mesh_cutoff_ry
 from jax_siesta.scf.occupations import occupation_label
 
@@ -141,6 +142,28 @@ def options_lines(settings: dict[str, dict[str, Any]]) -> list[str]:
         occ, f"Methfessel-Paxton (MP) order {v('mp_order', mark=False)}"
     ) + (" *" if settings.get("occupation_function", {}).get("source") == "default" else "")
     fixed = settings.get("fixed_spin_moment", {}).get("value")
+    charge = settings.get("net_charge", {}).get("value") or 0.0
+    charge_text = v("net_charge", "{:g} e") + (
+        f" (with a uniform compensating background of {-float(charge):+g} e)" if charge else ""
+    )
+    e_field = settings.get("external_field_v_ang", {}).get("value")
+    field_text = (
+        "(" + ", ".join(f"{x:g}" for x in e_field) + ") V/Ang" if e_field is not None else v("external_field_v_ang")
+    )
+    q0sq = float(settings.get("kerker_q0sq_ry", {}).get("value") or 0.0)
+    kerker_text = (
+        f"Kerker on the mesh potential, q0^2 {v('kerker_q0sq_ry', '{:g} Ry')}, floor {v('kerker_floor', '{:g}')}"
+        if q0sq > 0.0
+        else "none" + (" *" if settings.get("kerker_q0sq_ry", {}).get("source") == "default" else "")
+    )
+    gcs = settings.get("grid_cell_sampling", {}).get("value") or []
+    gcs_text = (
+        f"{len(gcs)} displacement(s) + origin, averaged "
+        + ("in every SCF iteration" if settings.get("grid_cell_sampling_scf", {}).get("value", True) else
+           "after the SCF (forces not derivatives of the energy)")
+        if gcs
+        else "none" + (" *" if settings.get("grid_cell_sampling", {}).get("source") == "default" else "")
+    )
     spin_extra = ""
     if nspin > 1:
         spin_extra = (
@@ -152,13 +175,16 @@ def options_lines(settings: dict[str, dict[str, Any]]) -> list[str]:
         f"PAO.SplitNorm {v('split_norm', '{:g}')}" + (f", PAO.SplitNormH {split_h:g}" if split_h is not None else ""),
         f"  functional         {v('xc_functional')}, dispersion {v('dispersion')}",
         f"  mesh cutoff        {mesh} requested",
+        f"  grid-cell sampling {gcs_text}",
         f"  k-grid             {k[0]} x {k[1]} x {k[2]}{k_src}, shift ({shift[0]:g}, {shift[1]:g}, {shift[2]:g})",
         f"  spin               {spin_name} (nspin {v('nspin')})" + spin_extra,
-        f"  net charge         {v('net_charge', '{:g} e')}",
+        f"  net charge         {charge_text}",
+        f"  slab corrections   dipole correction {v('slab_dipole_correction')}, external field {field_text}",
         f"  occupations        {occ_text}, width k_B T = {v('electronic_temperature_ev', '{:.5f} eV', mark=False)} "
         f"= {v('electronic_temperature_k', '{:.1f} K')}",
         f"  mixer              {v('mixer_variant')} on {v('mix_target')}, weight {v('mix_weight', '{:g}')}, "
         f"history {v('mix_history')}",
+        f"  preconditioner     {kerker_text}",
         f"  convergence        dDmax {v('d_tol', '{:.1e}')}, dHmax {v('h_tol_ev', '{:.2e} eV')}, "
         f"dE {v('e_tol_ha', '{:.1e} Ha')}, at most {v('max_scf_iterations')} iterations, "
         f"must converge {v('must_converge')}",
@@ -314,7 +340,9 @@ def system_lines(
     if sym_proj is not None:
         lines.append(f"jsiesta: symmetry                   : {sym_proj.n_ops} operations ({sym_proj.subgroup_label})")
     lines.append(
-        f"jsiesta: SCF                        : mix {cfg.mix_target}, {cfg.mixer_variant}, tolerances dDmax "
+        f"jsiesta: SCF                        : mix {cfg.mix_target}, {cfg.mixer_variant}"
+        + (f" (Kerker q0^2 {cfg.kerker_q0sq_ry:g} Ry, floor {cfg.kerker_floor:g})" if cfg.kerker_q0sq_ry > 0.0 else "")
+        + ", tolerances dDmax "
         f"{cfg.d_tol:.1e}, dHmax {cfg.h_tol_ha * HARTREE_TO_EV:.1e} eV, max {cfg.max_scf_iterations} iterations"
     )
     return lines
@@ -400,6 +428,10 @@ def final_lines(results: Results) -> list[str]:
         lines.append(f"jsiesta:  Exact exch. = {e['exact_exchange']:18.6f}")
     if results.config.dispersion.lower() != "none":
         lines.append(f"jsiesta:    Dispersion = {e['dispersion']:18.6f}")
+    if "dipole_correction" in e:
+        lines.append(f"jsiesta:   Dipole corr = {e['dipole_correction']:18.6f}")
+    if "madelung_correction" in e:
+        lines.append(f"jsiesta:      Madelung = {e['madelung_correction']:18.6f}")
     lines += [
         f"jsiesta:   -T*S (el.)  = {e['entropy_term']:18.6f}",
         f"jsiesta:        Harris = {e['harris']:18.6f}",
@@ -408,6 +440,10 @@ def final_lines(results: Results) -> list[str]:
         f"jsiesta:  E(sigma->0)  = {e['extrapolated']:18.6f}",
         f"jsiesta:         Fermi = {results.fermi_level_ev:18.6f}",
     ]
+    if "madelung_correction" in e:
+        lines.append(f"jsiesta: Total without Madelung correction = {e['total_uncorrected']:.6f} eV")
+    lines += grid_cell_sampling_lines(results)
+    lines += dipole_lines(results)
     levels = results.fermi_levels_ev
     if levels is not None:
         lines += [
@@ -446,7 +482,112 @@ def final_lines(results: Results) -> list[str]:
         "",
         f"jsiesta: Pressure (static): {p_ev * EV_PER_ANG3_TO_KBAR:14.6f} kBar  = {results.pressure_gpa:.6f} GPa",
     ]
+    spread = results.observables.grid_cell_force_spread_ha_per_bohr
+    if spread is not None:
+        lines.append(
+            f"jsiesta: grid-cell sampling: max |sampled mesh force - average| = {spread * HARTREE_TO_EV / BOHR_TO_ANGSTROM:.6f} "
+            "eV/Ang"
+        )
     return lines + _analysis_lines(results) + _spin_and_timing_lines(results)
+
+
+def grid_cell_sampling_lines(results: Results) -> list[str]:
+    """What grid-cell sampling did to the energy, forces and stress, and whether they are still consistent.
+
+    Theory:
+        Grid-cell sampling averages the mesh terms over rigid displacements of the atoms by fractions of a mesh
+        cell. Averaged inside the SCF the forces are derivatives of the averaged energy; averaged after the SCF
+        (SIESTA's way) they are not, and the report has to say so next to the energy.
+
+    Algorithm:
+        Reads ``grid_cell_samples`` and ``grid_cell_sampling_mode`` of ``Results.observables``.
+
+    Parameters:
+        results: Outcome of ``Calculation.run``.
+
+    Returns:
+        Lines without trailing newlines (none without sampling).
+
+    Invariants:
+        The mode ``post_scf`` always prints the warning that forces and stress are not derivatives of the energy.
+
+    SIESTA Mapping:
+        The ``grdsam: Grid-cell sampling`` lines of a SIESTA output.
+    """
+    obs = results.observables
+    if obs.grid_cell_sampling_mode == "off":
+        return []
+    n = int(obs.grid_cell_samples)
+    if obs.grid_cell_sampling_mode == "scf":
+        return [
+            f"jsiesta: grid-cell sampling: mesh terms averaged over {n} positions of the atoms relative to the mesh "
+            "in every SCF iteration; forces and stress are derivatives of this energy",
+        ]
+    return [
+        f"jsiesta: grid-cell sampling: mesh terms of energy, forces and stress averaged over {n} positions of the "
+        "atoms relative to the mesh at the final density matrix (JSiesta.Grid.CellSampling.SCF F, as SIESTA)",
+        "jsiesta: NOTE: in this mode the forces and stress are NOT derivatives of the energy above (the density "
+        "matrix is self-consistent for the undisplaced mesh only)",
+    ]
+
+
+def dipole_lines(results: Results) -> list[str]:
+    """The dipole moment of the cell, for cells with vacuum along at least one lattice vector.
+
+    Theory:
+        The dipole is defined along the directions with vacuum only (``jax_siesta.observables.multipoles``); a
+        bulk cell prints nothing. With the slab dipole correction or a field, the dipole along the normal and the
+        field of the correction (:math:`-4\pi p/\Omega`) are printed as SIESTA does.
+
+    Algorithm:
+        Formats ``Results.dipole`` in Debye and e Ang; undefined components are shown as ``-``.
+
+    Parameters:
+        results: Outcome of ``Calculation.run``.
+
+    Returns:
+        Lines without trailing newlines (none for a bulk cell).
+
+    Invariants:
+        The Cartesian components are in the order x, y, z.
+
+    SIESTA Mapping:
+        ``siesta: Electric dipole (a.u.)`` and ``(Debye)`` of ``siesta_analysis.F90``; ``Dipole moment in unit
+        cell`` and ``Electric field for dipole correction`` of ``dhscf.F``.
+    """
+    dip = results.dipole
+    if dip is None or not dip.defined:
+        return []
+
+    def fmt(values: Any) -> str:
+        return " ".join(f"{x:12.6f}" if np.isfinite(x) else f"{'-':>12s}" for x in values)
+
+    lines = [
+        f"jsiesta: Electric dipole (Debye) = {fmt(dip.vector_debye)}",
+        f"jsiesta: Electric dipole (e*Ang) = {fmt(dip.vector_e_ang)}",
+    ]
+    if not np.all(np.isfinite(dip.vector_e_bohr)):
+        names = ", ".join(f"a{i + 1}" for i in dip.vacuum.axes)
+        lines.append(f"jsiesta:   (defined along the vacuum direction(s) {names} only; '-' = undefined in a periodic direction)")
+    if dip.charge_e != 0.0 and abs(dip.charge_e) > 1e-3:
+        lines.append(
+            f"jsiesta:   (charged system, {dip.charge_e:+.4f} e: the dipole depends on the origin, taken at the mean "
+            "atomic position)"
+        )
+    obs = results.observables
+    elec = results.electrostatics
+    if obs.slab_dipole_e_bohr is not None and elec is not None and elec.slab_axis is not None:
+        vol = float(abs(np.linalg.det(np.asarray(results.structure.cell, dtype=np.float64))))
+        p = float(obs.slab_dipole_e_bohr)
+        field = -4.0 * np.pi * p / vol * elec.slab_params[1]
+        lines.append(
+            f"jsiesta: Dipole moment along the slab normal (a{elec.slab_axis + 1}) = {p * E_BOHR_TO_DEBYE:.6f} Debye"
+        )
+        if elec.slab_params[1]:
+            lines.append(
+                f"jsiesta: Electric field of the dipole correction = {field * HARTREE_TO_EV / BOHR_TO_ANGSTROM:.6f} V/Ang"
+            )
+    return lines
 
 
 def _k_text(k: Any) -> str:

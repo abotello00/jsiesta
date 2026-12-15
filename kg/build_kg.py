@@ -566,7 +566,7 @@ def _declared_tests(tree: ast.AST) -> tuple[list[str], list[str]]:
             names.append(node.name)
             for dec in node.decorator_list:
                 target = dec.func if isinstance(dec, ast.Call) else dec
-                if isinstance(target, ast.Attribute) and target.attr == "external_refs":
+                if isinstance(target, ast.Attribute) and target.attr in ("external_refs", "frozen_reference"):
                     external.append(node.name)
                     break
     return sorted(set(names)), sorted(set(external))
@@ -584,7 +584,7 @@ def extract_validation_nodes(
 
     Algorithm:
         Scans ``tests/test_*.py`` AST for imports of ``jax_siesta`` modules and for
-        ``external_refs`` markers, attaches JUnit statuses, and inspects ``tests/manifests/*.json`` and ``reports/*/report.json``.
+        ``external_refs`` and ``frozen_reference`` markers, attaches JUnit statuses, and inspects ``tests/manifests/*.json`` and ``reports/*/report.json``.
 
     Parameters:
         repo_root: Workspace root directory.

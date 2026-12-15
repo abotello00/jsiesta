@@ -14,7 +14,9 @@
  *
  * @par Invariants
  * - The arrays stay valid while \c owner is held.
- * - \c use_atom_blocks is false when the dense pair table would be too large; then the other fields are empty.
+ * - \c use_atom_blocks is false when the dense pair table would be too large (more than
+ *   \c JSIESTA_GRID_DENSE_BLOCK_LIMIT entries, default 64 M; the host kernels then use a hashed pair table that is
+ *   not exported) or when only the generic representation exists; then the other fields are empty.
  *
  * @par SIESTA Mapping
  * The stored-\f$\phi\f$ mode of SIESTA (\c DirectPhi \c .false., \c Src/meshsubs.F, \c rhoofd.F90, \c vmat.F90).

@@ -14,6 +14,8 @@
 #   make kg-results re-ingest reports/pytest.junit.xml into the KG (pass/fail/skip per verified_by edge)
 #   make refs-cache  run the SIESTA-parity tests that support replay and store each SIESTA run in refs_cache/
 #   make features  rewrite the feature table of README.md from docs/features.toml (the docs build renders the rest)
+#   make bench     set-up and SCF benchmarks on small cases (bench_setup, bench_scf), JSON in reports/bench/ (~5 min;
+#                  run it in a memory-capped scope on a workstation; docs/user_guide/performance.rst)
 #   make check     lint + typecheck + docs + kg + test + kg-results
 
 PY      ?= .venv/bin/python
@@ -23,7 +25,7 @@ REPORTS := reports
 REFS_CACHE_TESTS := tests/test_siesta_parity.py tests/test_na_pair_exact.py tests/test_dispersion.py::test_d3_matches_siesta \
     tests/test_mgga_soc.py::test_pr_mgga_si_bulk_noncol_and_soc_parity
 
-.PHONY: venv ffi lint typecheck docs tutorials features kg kg-results test test-refs refs-cache check clean
+.PHONY: venv ffi lint typecheck docs tutorials features bench kg kg-results test test-refs refs-cache check clean
 
 venv:
 	uv venv --python 3.11 .venv
@@ -59,6 +61,23 @@ tutorials:
 
 features:
 	$(PY) docs/_features.py --readme
+
+# Set-up cost and memory per stage (Si 8, 64 and 216 atoms SZ, Si 64 DZP with OMP_NUM_THREADS 1/2/4/8, a water
+# box), the fitted exponents, and the SCF solve benchmarks a and b. One process per case, so each peak belongs to its
+# case. Peak memory about 2 GB.
+BENCH := $(REPORTS)/bench
+bench:
+	mkdir -p $(BENCH)
+	for n in 8 64 216; do \
+	    $(PY) -m jax_siesta.testing.bench_setup --system si --n $$n --basis SZ --json $(BENCH)/setup_si$${n}_SZ.json || exit 1; \
+	done
+	$(PY) -m jax_siesta.testing.bench_setup --system water --n 8 --basis DZP --json $(BENCH)/setup_water8_DZP.json
+	$(PY) -m jax_siesta.testing.bench_setup --system si --n 64 --basis DZP --mesh-cutoff 80 --no-scf \
+	    --thread-scan 1 2 4 8 --json $(BENCH)/threads_si64_DZP.json
+	$(PY) -m jax_siesta.testing.bench_setup --json $(BENCH)/setup_fit.json \
+	    --fit $(BENCH)/setup_si8_SZ.json $(BENCH)/setup_si64_SZ.json $(BENCH)/setup_si216_SZ.json
+	$(PY) -m jax_siesta.testing.bench_scf --case a --json $(BENCH)/scf_a.json
+	$(PY) -m jax_siesta.testing.bench_scf --case b --json $(BENCH)/scf_b.json
 
 kg: docs
 	$(PY) kg/build_kg.py

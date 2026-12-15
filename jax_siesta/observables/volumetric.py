@@ -47,7 +47,7 @@ GRID_FUNCTIONS: dict[str, str] = {
     "rho": "valence electron density",
     "rho_atoms": "superposition of the free-atom valence densities (neutral-atom density)",
     "delta_rho": "density minus the neutral-atom density, rho - rho_atoms",
-    "v_hartree": "Hartree potential of delta_rho (mean zero)",
+    "v_hartree": "Hartree potential of delta_rho (mean zero; with the slab dipole correction or a field, plus its saw-tooth)",
     "v_na": "neutral-atom potential (local pseudopotential plus Hartree potential of the free-atom densities)",
     "v_electrostatic": "total electrostatic potential v_na + v_hartree (SIESTA's .VH)",
     "v_total": "total local potential v_electrostatic + v_xc (SIESTA's .VT)",
@@ -260,6 +260,7 @@ def grid_functions(
     nspin: int,
     xc_functional: str = "LDA",
     dispersion: str = "none",
+    electrostatics: Any = None,
 ) -> dict[str, GridFunction]:
     r"""Densities and potentials of a density matrix on the mesh.
 
@@ -267,7 +268,10 @@ def grid_functions(
         See the module description and ``GRID_FUNCTIONS`` for the definitions. ``v_total`` contains the
         semilocal exchange-correlation potential (with the core density of non-linear core corrections) and the
         rVV10 potential when that dispersion is on; the exact-exchange part of a hybrid and the kinetic-energy
-        potential of a meta-GGA are operators, not local potentials, and are not included.
+        potential of a meta-GGA are operators, not local potentials, and are not included. With the slab dipole
+        correction or an external field (``electrostatics``) ``v_hartree`` and the potentials built from it contain
+        the saw-tooth potential of the correction (as SIESTA's ``.VH``): flat in the vacuum on both sides of the slab,
+        with the step at the cut plane.
 
     Algorithm:
         ``rhoofd_differentiable`` (unless only atomic functions are asked for), ``neutral_atom_grid_differentiable``,
@@ -284,6 +288,7 @@ def grid_functions(
         nspin: Spin mode.
         xc_functional: Functional of the run (only for ``v_total``).
         dispersion: Dispersion of the run (``"RVV10"`` adds its potential to ``v_total``).
+        electrostatics: ``ElectrostaticSetup`` of the run (``jax_siesta.grid.electrostatics``), or ``None``.
 
     Returns:
         ``{name: GridFunction}`` for the requested names.
@@ -321,6 +326,12 @@ def grid_functions(
     if any(n in names for n in ("v_hartree", "v_electrostatic", "v_total")):
         assert rho_tot is not None
         v_h, _, _ = GridOps().hartree_potential(rho_tot - rho_na, cell)
+        slab_axis, slab_params = electrostatics.slab_args() if electrostatics is not None else (None, None)
+        if slab_axis is not None:
+            assert slab_params is not None
+            from jax_siesta.grid.electrostatics import slab_dipole_terms
+
+            v_h = v_h + slab_dipole_terms(rho_tot - rho_na, cell, slab_axis, slab_params)[1]
 
     cell_rows = np.asarray(cell, dtype=np.float64).T
     atomic_numbers = tuple(int(z) for z in structure.atomic_numbers)

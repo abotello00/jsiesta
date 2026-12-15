@@ -56,7 +56,7 @@ def _fibonacci_sphere_points(n_pts: int = 16) -> np.ndarray:
 
 
 def _real_solid_harmonics_unit(pts: np.ndarray, l_max: int) -> np.ndarray:
-    """Evaluate SIESTA-convention orthonormal real spherical harmonics up to ``l_max`` on unit vectors."""
+    """Evaluate orthonormal real spherical harmonics up to ``l_max`` on unit vectors (SIESTA's order, no ``(-1)^m``)."""
     x, y, z = pts[:, 0], pts[:, 1], pts[:, 2]
     r2 = x * x + y * y + z * z
     n_p = pts.shape[0]

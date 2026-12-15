@@ -58,11 +58,19 @@ from jax_siesta.core.types import (
     Structure,
     TwoCenterMatrices,
 )
+from jax_siesta.grid.electrostatics import (
+    ElectrostaticSetup,
+    electrostatic_setup,
+    needs_electrostatic_setup,
+    slab_dipole_terms,
+)
 from jax_siesta.grid.mesh import (
     GridOps,
     _pack_basis_grid_buffers,
     _pack_na_buffers,
+    check_grid_cell_sampling,
     choose_mesh_dimensions,
+    grid_cell_displacements,
     neutral_atom_grid_differentiable,
     rhoofd_differentiable,
     tau_core_grid_differentiable,
@@ -84,22 +92,29 @@ def _stage(timings: dict[str, float] | None, key: str, t_start: float, *results:
     return now
 
 
-class _StaticByIdentity:
-    """Hashable-by-identity wrapper so an unhashable object (the symmetry engine) can be a static ``jit`` argument."""
+class _StaticSymmetry:
+    """Static ``jit`` argument for the symmetry engine, as ``scf.driver._StaticSymmetry``: equal by ``compile_key``.
 
-    __slots__ = ("obj",)
+    An engine with ``compile_key`` compares by that key, so a new geometry with the same group order and shapes
+    reuses the compiled force functions (its arrays travel in ``sym_arrays``); any other projector compares by
+    identity.
+    """
+
+    __slots__ = ("key", "obj")
 
     def __init__(self, obj: Any) -> None:
         self.obj = obj
+        key_fn = getattr(obj, "compile_key", None)
+        self.key: tuple[object, ...] = ("key", key_fn()) if callable(key_fn) else ("id", id(obj))
 
     def __hash__(self) -> int:
-        return id(self.obj)
+        return hash(self.key)
 
     def __eq__(self, other: object) -> bool:
-        return isinstance(other, _StaticByIdentity) and other.obj is self.obj
+        return isinstance(other, _StaticSymmetry) and other.key == self.key
 
 
-@partial(jax.jit, static_argnames=("mesh_shape", "nspin", "xc_functional", "sym"))
+@partial(jax.jit, static_argnames=("mesh_shape", "nspin", "xc_functional", "sym", "slab_axis"))
 def _fresh_grid_energies(
     dm_real: jax.Array,
     positions: jax.Array,
@@ -111,10 +126,16 @@ def _fresh_grid_energies(
     mesh_shape: tuple[int, int, int],
     nspin: int,
     xc_functional: str,
-    sym: _StaticByIdentity | None,
+    sym: _StaticSymmetry | None,
     sym_arrays: Any = None,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Fresh grid pass from ``DM_out``: ``(rho_tot, rho_core, sum rho dV, E_H, E_xc, E_V_NA,grid)``."""
+    slab_axis: int | None = None,
+    slab_params: jax.Array | None = None,
+) -> tuple[jax.Array, ...]:
+    """Fresh grid pass from ``DM_out``: ``(rho_tot, rho_core, sum rho dV, E_H, E_xc, E_V_NA,grid)``.
+
+    With ``slab_axis`` two more entries: the energy of the slab dipole correction and field, and the dipole along
+    the slab normal (``slab_dipole_terms``).
+    """
     sym_proj = bind_symmetry(sym.obj if sym is not None else None, sym_arrays, nspin)
     xc_eval = LibxcFFIEvaluator(xc_functional)
     rho = rhoofd_differentiable(dm_real, positions, cell, packed, mesh_shape, nspin)
@@ -142,6 +163,10 @@ def _fresh_grid_energies(
         e_xc, _, _ = xc_eval.evaluate(rho, cell, nspin, rho_core, compute_stress=False)
     # Atomic part sum_IJ int V_NA,I n_J is exact in two_center.e_na_pair (D-017).
     e_v_na_grid = dvol * jnp.sum((rho_tot - rho_na) * v_na)
+    if slab_axis is not None:
+        assert slab_params is not None
+        e_dip, _, p_dip = slab_dipole_terms(rho_tot - rho_na, cell, slab_axis, slab_params)
+        return rho_tot, rho_core, q_grid, e_hartree, e_xc, e_v_na_grid, e_dip, p_dip
     return rho_tot, rho_core, q_grid, e_hartree, e_xc, e_v_na_grid
 
 
@@ -158,10 +183,14 @@ def _deformed_grid_terms(
     xc_functional: str,
     use_rvv10: bool,
     sym_proj: SymmetryProjector | None,
+    slab_axis: int | None = None,
+    slab_params: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
     """Grid energy terms ``(E_V_NA, E_H, E_xc, E_rVV10)`` at fixed DM, after a displacement and a homogeneous strain.
 
-    Their derivatives at ``disp = 0, eps = 0`` are the grid forces and the grid stress (times the volume).
+    Their derivatives at ``disp = 0, eps = 0`` are the grid forces and the grid stress (times the volume). With
+    ``slab_axis`` the energy of the slab dipole correction and field is part of ``E_H``; its cut plane stays at the
+    same fractional coordinate under the strain.
     """
     xc_eval = LibxcFFIEvaluator(xc_functional)
     xc_id = resolve_xc_id(xc_functional)
@@ -186,6 +215,9 @@ def _deformed_grid_terms(
     dv = jnp.abs(jnp.linalg.det(cell)) / float(n1 * n2 * n3)
     e_vna_l = dv * jnp.sum((rtot - rna_g) * vna_g)
     _, e_h_l, _ = GridOps().hartree_potential(rtot - rna_g, cell)
+    if slab_axis is not None:
+        assert slab_params is not None
+        e_h_l = e_h_l + slab_dipole_terms(rtot - rna_g, cell, slab_axis, slab_params)[0]
     e_xc_l = xc_energy_from_grid(
         r_g,
         cell,
@@ -200,7 +232,7 @@ def _deformed_grid_terms(
     return e_vna_l, e_h_l, e_xc_l, e_rvv_l
 
 
-@partial(jax.jit, static_argnames=("mesh_shape", "nspin", "xc_functional", "use_rvv10", "sym"))
+@partial(jax.jit, static_argnames=("mesh_shape", "nspin", "xc_functional", "use_rvv10", "sym", "slab_axis"))
 def _grid_energy_and_pullback(
     dm_real: jax.Array,
     positions: jax.Array,
@@ -212,15 +244,18 @@ def _grid_energy_and_pullback(
     nspin: int,
     xc_functional: str,
     use_rvv10: bool,
-    sym: _StaticByIdentity | None,
+    sym: _StaticSymmetry | None,
     sym_arrays: Any = None,
+    slab_axis: int | None = None,
+    slab_params: jax.Array | None = None,
 ) -> tuple[jax.Array, Any]:
     """Forward pass of the fixed-DM grid energy and its pullback (a ``jax.tree_util.Partial``) for the backward pass."""
     sym_proj = bind_symmetry(sym.obj if sym is not None else None, sym_arrays, nspin)
 
     def _energy(disp: jax.Array, eps: jax.Array) -> jax.Array:
         t_vna, t_h, t_xc, t_rvv = _deformed_grid_terms(
-            disp, eps, dm_real, positions, cell, packed, na_packed, mesh_shape, nspin, xc_functional, use_rvv10, sym_proj
+            disp, eps, dm_real, positions, cell, packed, na_packed, mesh_shape, nspin, xc_functional, use_rvv10, sym_proj,
+            slab_axis, slab_params,
         )
         return t_vna + t_h + t_xc + t_rvv
 
@@ -429,6 +464,7 @@ class StaticObservableEvaluator:
         components_out: dict[str, np.ndarray] | None = None,
         timings_out: dict[str, float] | None = None,
         exact_exchange: ExactExchange | None = None,
+        electrostatics: ElectrostaticSetup | None = None,
     ) -> Observables:
         r"""Execute mandatory post-SCF ``DM_out`` pass and compute variational forces & stress.
 
@@ -442,6 +478,15 @@ class StaticObservableEvaluator:
             the reverse-mode derivative (``jax.vjp`` with unit cotangent, identical to ``jax.grad``) of the fixed-DM
             grid energy, and two-center/KB/Pulay sums (skipping gradient evaluation when
             ``compute_forces_stress=False``).
+
+            With ``config.grid_cell_sampling`` (SIESTA's ``grdsam``) the mesh energy terms, the mesh forces and the
+            mesh stress are averaged over the origin and the displacements of
+            ``jax_siesta.grid.mesh.grid_cell_displacements``, at the same ``dm_out`` and ``edm_out``; the
+            two-centre terms are invariant under the rigid displacement. They are derivatives of the averaged
+            energy when the SCF minimised it (``config.grid_cell_sampling_scf``, ``grid_cell_sampling_mode`` "scf");
+            otherwise (mode "post_scf", SIESTA's way) ``dm_out`` is self-consistent for the undisplaced mesh only
+            and the averaged forces and stress are not derivatives of the averaged energy. The largest deviation of a
+            sampled mesh force from the average is ``grid_cell_force_spread_ha_per_bohr``.
 
         Parameters:
             structure: ``Structure`` PyTree.
@@ -468,6 +513,10 @@ class StaticObservableEvaluator:
                 functional is a hybrid). Its energy enters the total energy as ``e_exact_exchange_ha`` and its
                 derivatives at fixed density matrix enter the forces and the stress (``components_out`` then gets
                 an ``exact_exchange`` entry).
+            electrostatics: Optional ``ElectrostaticSetup`` (the one of ``run_scf``); built here when the
+                configuration asks for the slab dipole correction, a field or has a net charge and none is given.
+                The slab terms enter the energy (``e_dipole_ha``), the forces and the stress (in the ``hartree``
+                component); the Madelung correction of an isolated charged system enters the energies only.
 
         Returns:
             Fully provenanced ``Observables`` PyTree.
@@ -503,10 +552,15 @@ class StaticObservableEvaluator:
         na_packed = _pack_na_buffers(structure, basis)
 
         # 1. Mandatory fresh non-mixed post-SCF evaluation from DM_out
-        sym_static = _StaticByIdentity(sym_proj) if sym_proj is not None else None
+        sym_static = _StaticSymmetry(sym_proj) if sym_proj is not None else None
         sym_arrays = symmetry_jit_arrays(sym_proj, config.nspin)
         mesh_static = (int(mesh_shape[0]), int(mesh_shape[1]), int(mesh_shape[2]))
-        rho_tot, rho_core, q_grid_arr, e_hartree, e_xc, e_v_na_grid = _fresh_grid_energies(
+        if electrostatics is None and needs_electrostatic_setup(config):
+            electrostatics = electrostatic_setup(structure, basis, mesh_static, config)
+        slab_axis, slab_params = electrostatics.slab_args() if electrostatics is not None else (None, None)
+        # Only passed when on, so the periodic evaluation compiles as before.
+        slab_kwargs: dict[str, Any] = {} if slab_axis is None else {"slab_axis": slab_axis, "slab_params": slab_params}
+        fresh = _fresh_grid_energies(
             dm_real,
             structure.positions,
             structure.cell,
@@ -518,7 +572,37 @@ class StaticObservableEvaluator:
             xc_functional=config.xc_functional,
             sym=sym_static,
             sym_arrays=sym_arrays,
+            **slab_kwargs,
         )
+        rho_tot, rho_core, q_grid_arr, e_hartree, e_xc, e_v_na_grid = fresh[:6]
+        # Grid-cell sampling: the mesh energy terms are averaged over the atoms displaced rigidly by the sampled
+        # fractions of a mesh cell (the same compiled function, positions as argument). rho_tot and rho_core stay
+        # those of the undisplaced mesh (only rVV10 reads them, and SCFConfig refuses it with the sampling).
+        shifts = (
+            grid_cell_displacements(structure.cell, mesh_static, config.grid_cell_sampling)
+            if config.grid_cell_sampling
+            else None
+        )
+        if shifts is not None:
+            check_grid_cell_sampling(config.xc_functional, exact_exchange is not None)
+            for shift in shifts[1:]:
+                fresh_s = _fresh_grid_energies(
+                    dm_real, structure.positions + jnp.asarray(shift), structure.cell, packed, na_packed,
+                    jnp.asarray(dvol, dtype=jnp.float64), mesh_shape=mesh_static, nspin=config.nspin,
+                    xc_functional=config.xc_functional, sym=sym_static, sym_arrays=sym_arrays,
+                )  # fmt: skip
+                q_grid_arr = q_grid_arr + fresh_s[2]
+                e_hartree = e_hartree + fresh_s[3]
+                e_xc = e_xc + fresh_s[4]
+                e_v_na_grid = e_v_na_grid + fresh_s[5]
+            n_s = float(shifts.shape[0])
+            q_grid_arr, e_hartree, e_xc, e_v_na_grid = (
+                q_grid_arr / n_s, e_hartree / n_s, e_xc / n_s, e_v_na_grid / n_s
+            )
+        e_dipole = fresh[6] if slab_axis is not None else 0.0
+        slab_dipole = float(fresh[7]) if slab_axis is not None else None
+        e_madelung = float(electrostatics.madelung_ha) if electrostatics is not None else 0.0
+        madelung_applied = bool(electrostatics is not None and electrostatics.apply_madelung)
         q_grid = float(q_grid_arr)
         n_electrons = basis.total_valence_electrons - config.net_charge
         charge_residual = jnp.asarray(q_grid - n_electrons, dtype=jnp.float64)
@@ -558,6 +642,11 @@ class StaticObservableEvaluator:
         # forces and stress derive from for every occupation function (the occupations are stationary in F).
         e_entropy = scf_state.entropy_ha
         total_energy = e_kinetic + e_kb + e_na + e_hartree + e_xc + e_disp + e_exx
+        if slab_axis is not None:
+            total_energy = total_energy + e_dipole
+        if madelung_applied:
+            # A constant of the cell (no force); its strain derivative is not added to the stress.
+            total_energy = total_energy + e_madelung
         final_post_scf_free_e = total_energy + e_entropy
         occ_kind = occupation_kind(config.occupation_function, config.mp_order)
         energy_extrapolated = jnp.asarray(
@@ -571,15 +660,19 @@ class StaticObservableEvaluator:
             if scf_state.harris_energy_ha is not None
             else jnp.array(jnp.nan, dtype=jnp.float64)
         )
+        if madelung_applied:
+            harris_energy = harris_energy + e_madelung
 
         # 2. Fixed-(D, E) variational grid forces & stress: derivatives of the grid energy with respect to
         # (displacement, homogeneous strain eps), so both the cell deformation and the scaled coordinates contribute.
-        def _grid_terms_here(disp: jax.Array, eps: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+        def _grid_terms_here(
+            disp: jax.Array, eps: jax.Array, shift: Any = None
+        ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
             return _deformed_grid_terms(
                 disp,
                 eps,
                 dm_real,
-                structure.positions,
+                structure.positions if shift is None else structure.positions + jnp.asarray(shift),
                 structure.cell,
                 packed,
                 na_packed,
@@ -588,39 +681,60 @@ class StaticObservableEvaluator:
                 config.xc_functional,
                 rvv10 is not None,
                 sym_proj,
+                slab_axis,
+                slab_params,
             )
 
         oa = np.asarray(basis.orb_atom, dtype=np.int32)
+        gcs_force_spread: float | None = None
         if not compute_forces_stress:
             forces = jnp.zeros((structure.n_atoms, 3), dtype=jnp.float64)
             stress = jnp.zeros((3, 3), dtype=jnp.float64)
         else:
             # jax.vjp with a unit cotangent is what jax.grad does; the compiled forward pass returns the pullback so
             # the forward pass and the backward kernels can be timed separately.
-            e_grid, grid_pullback = _grid_energy_and_pullback(
-                dm_real,
-                structure.positions,
-                structure.cell,
-                packed,
-                na_packed,
-                mesh_shape=mesh_static,
-                nspin=config.nspin,
-                xc_functional=config.xc_functional,
-                use_rvv10=rvv10 is not None,
-                sym=sym_static,
-                sym_arrays=sym_arrays,
-            )
-            t_mark = _stage(timings_out, "grid_forward", t_mark, e_grid)
-            g_grid_pos, g_grid_eps = _apply_pullback(grid_pullback, jnp.ones_like(e_grid))
-            t_mark = _stage(timings_out, "grid_backward", t_mark, g_grid_pos, g_grid_eps)
-            f_grid = -g_grid_pos
-            stress_grid = g_grid_eps / vol
+            # With grid-cell sampling the derivatives are taken at every displaced position (the strain also
+            # strains the displacement, which keeps it a fixed fraction of the mesh cell) and averaged.
+            f_grid_samples: list[jax.Array] = []
+            stress_grid = jnp.zeros((3, 3), dtype=jnp.float64)
+            for shift in (np.zeros((1, 3)) if shifts is None else shifts):
+                e_grid, grid_pullback = _grid_energy_and_pullback(
+                    dm_real,
+                    structure.positions if shifts is None else structure.positions + jnp.asarray(shift),
+                    structure.cell,
+                    packed,
+                    na_packed,
+                    mesh_shape=mesh_static,
+                    nspin=config.nspin,
+                    xc_functional=config.xc_functional,
+                    use_rvv10=rvv10 is not None,
+                    sym=sym_static,
+                    sym_arrays=sym_arrays,
+                    **slab_kwargs,
+                )
+                t_mark = _stage(timings_out, "grid_forward", t_mark, e_grid)
+                g_grid_pos, g_grid_eps = _apply_pullback(grid_pullback, jnp.ones_like(e_grid))
+                t_mark = _stage(timings_out, "grid_backward", t_mark, g_grid_pos, g_grid_eps)
+                f_grid_samples.append(-g_grid_pos)
+                stress_grid = stress_grid + g_grid_eps / vol if shifts is not None else g_grid_eps / vol
+            if shifts is None:
+                f_grid = f_grid_samples[0]
+            else:
+                f_stack = jnp.stack(f_grid_samples)
+                f_grid = jnp.mean(f_stack, axis=0)
+                stress_grid = stress_grid / float(shifts.shape[0])
+                gcs_force_spread = float(jnp.max(jnp.abs(f_stack - f_grid[None])))
             grid_term_stress: dict[str, np.ndarray] = {}
             if components_out is not None:
                 zero_d, zero_e = jnp.zeros_like(structure.positions), jnp.zeros((3, 3), dtype=jnp.float64)
                 for idx, name in enumerate(("na_grid", "hartree", "xc", "dispersion")):
-                    g_idx = jax.grad(lambda d, e, i=idx: _grid_terms_here(d, e)[i], argnums=1)(zero_d, zero_e)
-                    grid_term_stress[name] = np.asarray(g_idx, dtype=np.float64) / vol
+                    acc_idx: np.ndarray = np.zeros((3, 3), dtype=np.float64)
+                    for shift in (None,) if shifts is None else tuple(shifts):
+                        g_idx = jax.grad(
+                            lambda d, e, i=idx, s=shift: _grid_terms_here(d, e, s)[i], argnums=1
+                        )(zero_d, zero_e)
+                        acc_idx = acc_idx + np.asarray(g_idx, dtype=np.float64)
+                    grid_term_stress[name] = acc_idx / (vol * (1 if shifts is None else shifts.shape[0]))
                 t_mark = _stage(timings_out, "grid_components", t_mark)
 
             # 3. Two-center Kinetic + Pulay forces & stress
@@ -730,4 +844,13 @@ class StaticObservableEvaluator:
             forces_available=bool(compute_forces_stress),
             energy_extrapolated_ha=energy_extrapolated,
             fermi_levels_spin_ha=scf_state.fermi_levels_spin_ha,
+            e_dipole_ha=float(e_dipole),
+            slab_dipole_e_bohr=slab_dipole,
+            e_madelung_ha=e_madelung,
+            madelung_applied=madelung_applied,
+            grid_cell_samples=1 if shifts is None else int(shifts.shape[0]),
+            grid_cell_sampling_mode=(
+                "off" if shifts is None else ("scf" if config.grid_cell_sampling_scf else "post_scf")
+            ),
+            grid_cell_force_spread_ha_per_bohr=gcs_force_spread,
         )

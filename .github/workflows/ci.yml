@@ -1,6 +1,7 @@
-# Continuous integration: lint and type checks, documentation build, `pip install .` with a CPU test subset, and
-# publication of the documentation on GitHub Pages (main only). The full physics suite needs external SIESTA
-# references and a GPU for parts of it, so it runs locally with `make check` (see README.md).
+# Continuous integration: lint and type checks, documentation build, `pip install .` with a CPU test subset and the
+# SIESTA parity tests against the frozen references of tests/fixtures/references (no SIESTA binary), and
+# publication of the documentation on GitHub Pages (main only). The rest of the physics suite needs external SIESTA builds and
+# pseudopotential sets, and a GPU for parts of it, so it runs locally with `make check` (see README.md).
 #
 # One-time repository setting: Settings -> Pages -> Build and deployment -> Source: "GitHub Actions".
 name: CI
@@ -75,7 +76,7 @@ jobs:
     # ubuntu-24.04, inside the supported 5.1 to 7.x), then runs tests that need no external references.
     name: pip install . and CPU tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -110,7 +111,22 @@ jobs:
         run: |
           export JSIESTA_FFI_LIB="$(cd "$RUNNER_TEMP" && python -I -c 'import jax_siesta.core.ffi as f; print(f.find_ffi_library())')"
           python -m pytest -q -rfEs tests/test_packaging.py tests/test_provenance.py tests/test_input_validation.py \
-            tests/test_occupations.py tests/test_eigensolver.py tests/test_features_page.py tests/test_phase1_grid_xc.py
+            tests/test_occupations.py tests/test_eigensolver.py tests/test_features_page.py tests/test_phase1_grid_xc.py \
+            tests/test_frozen_references.py
+      - name: SIESTA parity against the frozen references (no SIESTA binary)
+        # Every test marked frozen_reference replays the SIESTA 5.4.2 runs stored in tests/fixtures/references/siesta
+        # (input, pseudopotential SHA-256, output excerpt, SIESTA's .ion.xml basis tables) and compares jsiesta with
+        # them.
+        # JSIESTA_REFS_MODE=frozen makes the replay explicit; a missing or stale reference fails the job. Tests that
+        # need pseudopotentials outside the repository skip (listed in the summary). About 10 minutes, < 2 GB.
+        env:
+          JSIESTA_COMPILATION_CACHE: "off"
+          JSIESTA_REFS_MODE: frozen
+          OMP_NUM_THREADS: "2"
+        run: |
+          export JSIESTA_FFI_LIB="$(cd "$RUNNER_TEMP" && python -I -c 'import jax_siesta.core.ffi as f; print(f.find_ffi_library())')"
+          python -m jax_siesta.testing.freeze_references --check
+          python -m pytest -q -rfEs --durations=10 -m frozen_reference tests/
 
   deploy:
     name: Publish to GitHub Pages

@@ -60,6 +60,13 @@ from jax_siesta.core.types import (
     SpeciesData,
     Structure,
 )
+from jax_siesta.grid.electrostatics import (
+    E_BOHR_TO_DEBYE,
+    ElectrostaticSetup,
+    check_open_boundaries,
+    electrostatic_setup,
+    needs_electrostatic_setup,
+)
 from jax_siesta.grid.mesh import choose_mesh_dimensions
 from jax_siesta.hfx import build_exact_exchange
 from jax_siesta.integrals.two_center import TwoCenterEvaluator
@@ -74,6 +81,7 @@ from jax_siesta.observables.dos import (
     frontier_levels,
 )
 from jax_siesta.observables.forces import StaticObservableEvaluator
+from jax_siesta.observables.multipoles import DipoleMoment, dipole_moment
 from jax_siesta.observables.populations import (
     HirshfeldPopulations,
     MullikenPopulations,
@@ -773,11 +781,16 @@ class Results:
         For a hybrid functional ``xc`` is the semilocal part and ``exact_exchange`` the exact-exchange part (zero
         otherwise).
 
-        ``neutral_atom`` corresponds to SIESTA's ``Ena + DEna``, ``nonlocal`` to ``Enl``, ``hartree`` to
+        ``neutral_atom`` corresponds to SIESTA's ``Ena + DEna - Eions``, ``nonlocal`` to ``Enl``, ``hartree`` to
         ``DUscf`` (the Hartree energy of the density minus the neutral-atom density).
+
+        With the slab dipole correction or an external field, ``dipole_correction`` is their energy (SIESTA's
+        ``DUext``), included in ``total``. With a net charge, ``madelung_correction`` is the Madelung correction
+        added to ``total`` (non-zero only for an isolated system; SIESTA's ``Emad``) and ``total_uncorrected`` the
+        total without it.
         """
         o = self.observables
-        return {
+        out = {
             "total": float(o.total_energy_ha) * HARTREE_TO_EV,
             "free": float(o.final_post_scf_free_e_ha) * HARTREE_TO_EV,
             "harris": float(o.harris_energy_ha) * HARTREE_TO_EV,
@@ -791,6 +804,40 @@ class Results:
             "entropy_term": float(o.e_entropy_ha) * HARTREE_TO_EV,
             "extrapolated": self.energy_extrapolated_ev,
         }
+        if o.slab_dipole_e_bohr is not None:
+            out["dipole_correction"] = float(o.e_dipole_ha) * HARTREE_TO_EV
+        if self.config.net_charge != 0.0:
+            applied = float(o.e_madelung_ha) * HARTREE_TO_EV if o.madelung_applied else 0.0
+            out["madelung_correction"] = applied
+            out["total_uncorrected"] = out["total"] - applied
+        return out
+
+    @property
+    def electrostatics(self) -> ElectrostaticSetup | None:
+        """The electrostatic treatment of the run (vacuum, slab correction, field, Madelung), if recorded."""
+        value = self.info.get("electrostatics")
+        return value if isinstance(value, ElectrostaticSetup) else None
+
+    @property
+    def dipole(self) -> DipoleMoment | None:
+        """Dipole moment of the converged state (``jax_siesta.observables.multipoles``), if computed by the run."""
+        value = self.info.get("dipole")
+        return value if isinstance(value, DipoleMoment) else None
+
+    @property
+    def dipole_e_ang(self) -> np.ndarray:
+        """Electric dipole of the cell (Cartesian, e Angstrom); NaN in components without vacuum.
+
+        Defined along the lattice directions with vacuum (``jax_siesta.observables.multipoles``): all three
+        components for a molecule, the component along the normal for a slab; all NaN for a bulk cell.
+        """
+        d = self.dipole
+        return np.full(3, np.nan) if d is None else d.vector_e_ang
+
+    @property
+    def dipole_debye(self) -> np.ndarray:
+        """``dipole_e_ang`` in Debye (1 e Ang = 4.803 D)."""
+        return self.dipole_e_ang / BOHR_TO_ANGSTROM * E_BOHR_TO_DEBYE
 
     @property
     def positions_ang(self) -> np.ndarray:
@@ -888,6 +935,7 @@ class Results:
         return grid_functions(
             names or ("rho",), self.structure, self.basis, self.pattern, self.scf_state.dm_out, self.mesh_shape,
             self.config.nspin, xc_functional=self.config.xc_functional, dispersion=self.config.dispersion,
+            electrostatics=self.electrostatics,
         )
 
     def grid_function(self, name: str = "rho") -> GridFunction:
@@ -1162,7 +1210,7 @@ class Results:
         obs = StaticObservableEvaluator().evaluate(
             self.structure, self.basis, self.pattern, two_center, self.kmesh, self.scf_state, self.config,
             mesh_shape=self.mesh_shape, sym_proj=sym_proj, compute_forces_stress=True,
-            exact_exchange=ctx.get("exact_exchange"),
+            exact_exchange=ctx.get("exact_exchange"), electrostatics=self.electrostatics,
         )
         if sym_proj is not None:
             obs = replace(obs, active_symmetry_ops=sym_proj.n_ops, magnetic_subgroup=sym_proj.subgroup_label)
@@ -1332,7 +1380,9 @@ class Results:
             Dictionary with the label, convergence data, energies, Fermi level, forces, stress, pressure (``None``
             with ``"forces_computed": false`` when the run skipped them), spin moments, the Mulliken populations,
             net charges and moments of the atoms (``"mulliken"``), the frontier levels on the SCF k-points,
-            Hirshfeld charges when they were computed, geometry, mesh, timings, the ``"settings"`` in effect,
+            Hirshfeld charges when they were computed, the dipole moment (``"dipole"``, components ``None``
+            without vacuum) and the electrostatic treatment (``"electrostatics"``: vacuum directions, slab
+            correction, field, net charge and Madelung correction), geometry, mesh, timings, the ``"settings"`` in effect,
             the ``"warnings"``, the ``"provenance"`` record and ``"schema_version"`` (of this layout, see
             ``docs/user_guide/running.rst``).
 
@@ -1364,6 +1414,8 @@ class Results:
             "mulliken": self.mulliken().to_dict(orbitals=False),
             "frontier_levels": self.frontier_levels().to_dict(),
             **({"hirshfeld": hirsh.to_dict()} if isinstance(hirsh, HirshfeldPopulations) else {}),
+            "dipole": self.dipole.to_dict() if self.dipole is not None else None,
+            "electrostatics": self.electrostatics.to_dict() if self.electrostatics is not None else None,
             "cell": self.cell_ang.tolist(),
             "positions": self.positions_ang.tolist(),
             "species": [self.structure.species_labels[i] for i in self.structure.species_indices],
@@ -1818,6 +1870,8 @@ class Calculation:
             "nspin": cfg.nspin,
             "initial_moments": moments_text,
             "net_charge": cfg.net_charge,
+            "slab_dipole_correction": cfg.slab_dipole_correction,
+            "external_field_v_ang": list(cfg.external_field_v_ang) if cfg.external_field_v_ang is not None else None,
             "electronic_temperature_k": temp_k,
             "electronic_temperature_ev": cfg.electronic_temp_ha * HARTREE_TO_EV,
             "occupation_function": cfg.occupation_function,
@@ -1827,6 +1881,10 @@ class Calculation:
             "mix_target": cfg.mix_target,
             "mix_weight": cfg.mix_weight if cfg.mix_weight is not None else "automatic",
             "mix_history": cfg.mix_history if cfg.mix_history is not None else "automatic",
+            "kerker_q0sq_ry": cfg.kerker_q0sq_ry,
+            "kerker_floor": cfg.kerker_floor,
+            "grid_cell_sampling": [list(p) for p in cfg.grid_cell_sampling],
+            "grid_cell_sampling_scf": cfg.grid_cell_sampling_scf,
             "d_tol": cfg.d_tol,
             "h_tol_ev": cfg.h_tol_ha * HARTREE_TO_EV,
             "e_tol_ha": cfg.e_tol_ha,
@@ -1848,7 +1906,14 @@ class Calculation:
         """Checks shared by ``check`` and ``run``: library, functional, species, geometry; run-time warnings."""
         backend = _load_library()
         _resolve_functional(self.config.xc_functional, backend["has_libxc"])
-        missing = [lbl for lbl in self.structure.species_labels if lbl not in self.species]
+        if self.config.grid_cell_sampling:
+            from jax_siesta.grid.mesh import check_grid_cell_sampling
+
+            try:
+                check_grid_cell_sampling(self.config.xc_functional)
+            except ValueError as exc:
+                raise InputError(str(exc)) from None
+        missing =[lbl for lbl in self.structure.species_labels if lbl not in self.species]
         if missing:
             raise InputError(f"No species data for {missing}; species available: {sorted(self.species)}.")
         d_min, pair, messages = _geometry_messages(self.structure)
@@ -1895,6 +1960,16 @@ class Calculation:
             st.cell, cfg.mesh_cutoff_ry, criterion=cfg.mesh_criterion, mesh_subdivisions=cfg.mesh_subdivisions
         )
         mesh_shape = (int(n1), int(n2), int(n3))
+        try:
+            if not all(st.pbc):
+                check_open_boundaries(st, basis)
+            if needs_electrostatic_setup(cfg):
+                elec = electrostatic_setup(st, basis, mesh_shape, cfg)
+                new = [m for m in elec.messages if m not in messages]
+                _emit(new)
+                messages = messages + new
+        except ValueError as exc:
+            raise InputError(str(exc)) from exc
         from jax_siesta.grid.mesh import siesta_mesh_cutoff_ry
 
         cell = np.asarray(st.cell, dtype=np.float64)
@@ -2026,16 +2101,31 @@ class Calculation:
                 mesh_subdivisions=config.mesh_subdivisions,
             )
             two_center = TwoCenterEvaluator().evaluate(structure, basis, pattern, config)
+        mesh_shape = tuple(int(x) for x in mesh_shape)  # type: ignore[assignment]
+        # Vacuum, slab dipole correction, field, net charge: fixed for this geometry before the SCF.
+        try:
+            if not all(structure.pbc):
+                check_open_boundaries(structure, basis)
+            electrostatics = electrostatic_setup(structure, basis, mesh_shape, config)  # type: ignore[arg-type]
+        except ValueError as exc:
+            raise InputError(str(exc)) from exc
         timings["setup"] = time.perf_counter() - t_start
         for line in report.system_lines(self, basis, pattern, kmesh, mesh_shape, sym_proj):
             say(line)
+        for note in electrostatics.notes:
+            say(f"jsiesta: electrostatics: {note}")
+        elec_messages = [m for m in electrostatics.messages if m not in all_warnings]
+        for msg in elec_messages:
+            say(f"jsiesta: WARNING: {msg}")
+        _emit(elec_messages)
+        all_warnings += elec_messages
         # Conditioning of the basis: smallest overlap eigenvalue over the k-points (one eigvalsh of S per k-point).
         say("jsiesta: " + overlap_conditioning(two_center.overlap, pattern, kmesh).summary())
 
         if initial_dm is None and initial_h is None and io.get("use_save_dm"):
             dm_file = Path(self.info.get("run_dir", ".")).resolve() / io["dm_init_file"]
             if dm_file.is_file():
-                initial_dm = read_dm(dm_file, pattern, config.nspin)
+                initial_dm = read_dm(dm_file, pattern, config.nspin, basis=basis)
                 say(f"jsiesta: density matrix read from {dm_file}")
 
         history: list[dict[str, float]] = []
@@ -2067,6 +2157,7 @@ class Calculation:
                 structure, basis, pattern, two_center, kmesh, config, mesh_shape=mesh_shape, sym_proj=sym_proj,
                 initial_dm=initial_dm, initial_h=initial_h, callback=_on_iteration, exact_exchange=exact_exchange,
                 dm_correction=None if dm_correction is None else jnp.asarray(dm_correction),
+                electrostatics=electrostatics,
             )
         driver_messages = [str(w.message) for w in scf_warnings if str(w.message) not in all_warnings]
         for msg in driver_messages:
@@ -2089,6 +2180,7 @@ class Calculation:
         obs = StaticObservableEvaluator().evaluate(
             structure, basis, pattern, two_center, kmesh, state, config, mesh_shape=mesh_shape, sym_proj=sym_proj,
             exact_exchange=exact_exchange, compute_forces_stress=bool(compute_forces_stress),
+            electrostatics=electrostatics,
         )
         if sym_proj is not None:
             obs = replace(obs, active_symmetry_ops=sym_proj.n_ops, magnetic_subgroup=sym_proj.subgroup_label)
@@ -2104,6 +2196,10 @@ class Calculation:
         ) * HARTREE_TO_EV
         info: dict[str, Any] = {
             "warnings": all_warnings, "settings": self.settings_in_effect(),
+            "electrostatics": electrostatics,
+            "dipole": dipole_moment(
+                structure, basis, pattern, state.dm_out, mesh_tuple, config.nspin, vacuum=electrostatics.vacuum
+            ),
             "mulliken": mulliken_populations(state.dm_out, two_center.overlap, pattern, basis, structure, config.nspin),
             "mulliken_level": int(analysis.get("mulliken_level", 0)),
             "eigenvalues_ev": eig_ev,

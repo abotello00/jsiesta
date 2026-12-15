@@ -70,6 +70,27 @@ The SCF does not converge
    moments can be converged at a fixed moment (``Spin.Fix T``, ``Spin.Total``) and then restarted without the
    constraint from that density matrix. Raising ``MaxSCFIterations`` only helps if ``dDmax`` is still decreasing.
 
+   *Metals and slabs in long cells* (charge sloshing: ``dHmax`` jumps to several eV in the first iterations and
+   the iteration count grows with the cell length). Recipe, in this order:
+
+   1. Switch on the Kerker preconditioner of the Hamiltonian mixing:
+
+      .. code-block:: none
+
+         JSiesta.Mix.Kerker.q0sq   0.3 Ry
+         # SCF.Mixer.Weight then defaults to 0.7
+
+      (Python: ``kerker_q0sq_ry=0.3``). The mesh potential is mixed instead of the matrix, and
+      the long-wavelength part of its residual is damped. On bare Si(001) slabs of 8, 16 and 32 layers
+      it cut the iterations from 15, 24 and 36 to 12, 16 and 33, and on a 16-atom vanadium cell 25 Angstrom long
+      from 9 to 6; it cost one or two iterations on bulk Si and on a water layer.
+   2. Otherwise a plain ``SCF.Mixer.Method broyden`` or a larger ``SCF.Mixer.History`` (10 to 12).
+   3. For a metal, a smearing width of 0.1 eV or more (``OccupationFunction MP`` or ``Cold``).
+
+   The preconditioner does not help, and costs one more mesh pass per iteration, for bulk cells of a few
+   Angstrom, molecules and insulators; it is not available with ``SCF.Mix density``, non-collinear spin, meta-GGA
+   or hybrid functionals. The converged results do not depend on it (to the SCF tolerances).
+
 ``The Fermi level found for ... occupations gives an electron count off by ...``
    The search for the Fermi level of Methfessel-Paxton or cold occupations (whose electron count is not monotone
    in the Fermi level) did not meet the electron count to 1e-10 N. It has not happened in the tests; a much larger
@@ -87,8 +108,9 @@ The energy of a metal changes with ``ElectronicTemperature``
    (:ref:`metals-smearing`).
 
 The total force is not zero, or forces look noisy
-   The mesh is too coarse (egg-box effect): raise ``MeshCutoff``. With shifted k-grids on fcc or hexagonal
-   primitive cells, use an unshifted grid or ``JSiesta.UseSymmetry T``.
+   The mesh is too coarse (egg-box effect): raise ``MeshCutoff``, or average over displacements of the mesh with
+   ``%block Grid.CellSampling`` (:ref:`egg-box`). With shifted k-grids on fcc or hexagonal primitive cells, use an
+   unshifted grid or ``JSiesta.UseSymmetry T``.
 
 Results differ from SIESTA by tens of meV
    Expected when each code generates its own basis. Use ``User.Basis T`` with SIESTA's ``.ion.xml`` files for a

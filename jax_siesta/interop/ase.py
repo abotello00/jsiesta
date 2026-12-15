@@ -26,8 +26,12 @@ Algorithm:
 Invariants:
     - Units at the ASE side are eV, Angstrom, eV/Angstrom and eV/Angstrom^3, Voigt order ``xx yy zz yz xz xy``.
     - jsiesta's mesh and Poisson solver are periodic along all three lattice vectors: every ``Atoms`` object needs
-      three non-zero, linearly independent cell vectors; ``pbc=False`` along a direction does not remove the
-      periodic images (it only withholds the stress, which is meaningless with vacuum in the cell).
+      three non-zero, linearly independent cell vectors. ``atoms.pbc`` is passed through to ``Structure.pbc``:
+      ``pbc=False`` along a direction declares it vacuum, and the run stops (``InputError``) when orbitals,
+      projectors or neutral-atom potentials reach across that boundary (enlarge the vacuum with
+      ``atoms.center(vacuum=...)`` or set ``pbc=True``). The stress is given only for ``pbc`` true along all three.
+    - ``dipole`` (e Ang) is given when the cell has vacuum along at least one lattice vector (components without
+      vacuum are NaN); the slab dipole correction is applied only when ``slab_dipole_correction=True`` is given.
     - Nothing is computed for unchanged atoms (ASE's ``check_state`` protocol).
 
 SIESTA Mapping:
@@ -95,6 +99,12 @@ def _cell_rows_ang(atoms: Any) -> np.ndarray:
     return cell
 
 
+def _pbc_of(atoms: Any) -> tuple[bool, bool, bool]:
+    """``atoms.pbc`` as a tuple of three booleans (periodic when the object has no ``pbc``)."""
+    flags = np.broadcast_to(np.asarray(getattr(atoms, "pbc", True), dtype=bool), (3,))
+    return bool(flags[0]), bool(flags[1]), bool(flags[2])
+
+
 def structure_from_ase(atoms: Any, labels: Sequence[str] | None = None) -> Structure:
     """Convert an ``ase.Atoms`` object into a jsiesta ``Structure``.
 
@@ -117,10 +127,11 @@ def structure_from_ase(atoms: Any, labels: Sequence[str] | None = None) -> Struc
             optionally followed by ``_`` and a suffix, and needs its own ``<label>.psml`` file.
 
     Returns:
-        ``Structure`` with periodic boundary conditions along all three lattice vectors.
+        ``Structure`` with ``pbc`` from ``atoms.pbc``.
 
     Invariants:
-        - ``pbc`` of the result is always ``(True, True, True)``: the mesh is periodic whatever ``atoms.pbc`` says.
+        - ``pbc`` of the result is ``atoms.pbc`` (a non-periodic direction is a declared vacuum direction, see
+          ``Structure``; the mesh stays periodic).
         - Raises ``InputError`` for a cell without volume, a label that does not start with the element symbol
           of its atom, or a wrong number of labels.
 
@@ -145,6 +156,7 @@ def structure_from_ase(atoms: Any, labels: Sequence[str] | None = None) -> Struc
         return make_structure(
             cell, labels, np.asarray(atoms.positions, dtype=np.float64),
             initial_moments=moments if np.any(moments) else None,
+            pbc=_pbc_of(atoms),
         )
     except ValueError as exc:
         raise InputError(str(exc)) from None
@@ -202,6 +214,9 @@ def _ase_properties(results: Results, periodic: bool) -> dict[str, Any]:
         props["forces"] = np.array(results.forces_ev_ang, dtype=np.float64)
         if periodic:
             props["stress"] = full_3x3_to_voigt_6_stress(results.stress_ev_ang3)
+    dip = results.dipole
+    if dip is not None and dip.defined:
+        props["dipole"] = np.array(results.dipole_e_ang, dtype=np.float64)
     nspin = results.config.nspin
     if nspin == 2:
         props["magmom"] = float(results.spin_moment[2])
@@ -353,7 +368,10 @@ class JSiesta(Calculator):
             ``kpts`` (Monkhorst-Pack divisions ``(n1, n2, n3)``, alias ``k_grid``; Gamma-centred unless
             ``k_shift`` says otherwise), ``charge`` (total charge in units of e, SIESTA's ``NetCharge``; alias
             ``net_charge``), and every field of ``SCFConfig`` (``xc_functional``, ``mesh_cutoff_ry``, ``nspin``,
-            ``electronic_temperature_k``, tolerances...), with the defaults of ``USER_DEFAULTS``.
+            ``electronic_temperature_k``, tolerances...), with the defaults of ``USER_DEFAULTS``. Grid-cell
+            sampling against the egg-box effect is ``grid_cell_sampling`` (displacements in units of the mesh cell
+            vectors, e.g. ``[(0.5, 0.5, 0.5)]``); it is averaged inside the SCF, so the forces given to the drivers
+            stay derivatives of ``free_energy`` unless ``grid_cell_sampling_scf=False``.
 
     Invariants:
         - An unknown keyword raises ``InputError`` (with a suggestion) at construction or in ``set``; the
@@ -372,7 +390,7 @@ class JSiesta(Calculator):
         drivers; the single point is ``siesta_forces``, the density-matrix reuse SIESTA's between geometry steps.
     """
 
-    implemented_properties = ["energy", "free_energy", "forces", "stress", "magmom", "magmoms"]
+    implemented_properties = ["energy", "free_energy", "forces", "stress", "magmom", "magmoms", "dipole"]
     default_parameters: dict[str, Any] = {"pseudo_dir": "."}
 
     def __init__(
@@ -454,6 +472,15 @@ class JSiesta(Calculator):
         for key in ("mesh_shape", "k_shift"):
             if kwargs.get(key) is not None:
                 kwargs[key] = tuple(kwargs[key])
+        if kwargs.get("grid_cell_sampling") is not None:
+            # plain nested tuples, so that a list of lists and the same tuples compare equal in Calculator.set
+            try:
+                kwargs["grid_cell_sampling"] = tuple(tuple(float(x) for x in p) for p in kwargs["grid_cell_sampling"])
+            except (TypeError, ValueError):
+                raise InputError(
+                    "JSiesta: grid_cell_sampling must be a sequence of (f1, f2, f3) fractions of the mesh cell vectors "
+                    "(jax_siesta.grid.mesh.grid_cell_sampling_list((2, 2, 2)) gives SIESTA's [2 2 2])."
+                ) from None
         merged = {**(self.parameters or {}), **kwargs}
         _make_config(None, _apply_aliases(self._scf_settings(merged)))
         changed: dict[str, Any] = super().set(**kwargs)
@@ -583,7 +610,7 @@ class JSiesta(Calculator):
         Parameters:
             atoms: Atoms to compute (default the stored copy).
             properties: Requested properties; forces and stress are computed together when either is requested,
-                and skipped when only ``energy``, ``free_energy``, ``magmom`` or ``magmoms`` are.
+                and skipped when only ``energy``, ``free_energy``, ``magmom``, ``magmoms`` or ``dipole`` are.
             system_changes: What changed since the last calculation (ASE's ``check_state``).
 
         Invariants:
@@ -625,7 +652,7 @@ class JSiesta(Calculator):
                 "JSiesta: non-collinear initial moments (x or y components) need nspin=4 or 8; for nspin=2 give one "
                 "number per atom (the moment along z)."
             )
-        want_forces = not set(properties) <= {"energy", "free_energy", "magmom", "magmoms"}
+        want_forces = not set(properties) <= {"energy", "free_energy", "magmom", "magmoms", "dipole"}
         last = self._last
         if want_forces and not system_changes and last is not None and not last.forces_computed:
             # Same atoms, energy-only results: add forces and stress at the converged state, no new SCF.

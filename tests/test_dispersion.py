@@ -11,7 +11,6 @@ import numpy as np
 import pytest
 
 from jax_siesta.core.types import Structure
-from jax_siesta.testing.external_refs import ref_path
 from jax_siesta.testing.siesta_adapter import run_siesta_directory
 from jax_siesta.xc.dispersion import DFTD3Dispersion, d3_method_for_functional
 
@@ -145,14 +144,22 @@ DFTD3.CoordinationCutoff 40.0 Bohr
 """
 
 
+_SI_PSML = Path(__file__).resolve().parents[1] / "examples" / "pseudos" / "Si.psml"
+
+
 def _run_siesta(workdir: Path, extra: str, eps_xx: float = 0.0) -> dict[str, np.ndarray | float]:
-    """Run SIESTA (one SCF step; D3 depends on geometry only) on the cell strained by ``eps_xx``."""
+    """Run SIESTA (one SCF step; D3 depends on geometry only) on the cell strained by ``eps_xx``.
+
+    The SIESTA run is replayed from ``tests/fixtures/references/siesta/si_d3.json`` where SIESTA is not installed. The
+    pseudopotential (PseudoDojo Si of ``examples/pseudos``; the SIESTA test-suite ``Si.tm2.nrl.psml`` before the
+    references were frozen) does not enter the D3 terms, which depend on the geometry only.
+    """
     workdir.mkdir(parents=True)
-    shutil.copy2(Path(ref_path("siesta_pseudos_dir") or "") / "Si.tm2.nrl.psml", workdir / "Si.psml")
+    shutil.copy2(_SI_PSML, workdir / "Si.psml")
     vecs = np.array([[0.0, 0.5, 0.5], [0.5, 0.0, 0.5], [0.5, 0.5, 0.0]]) @ np.diag([1.0 + eps_xx, 1.0, 1.0])
     lattice = "\n".join(" ".join(f"{x:.12f}" for x in v) for v in vecs)
     (workdir / "si.fdf").write_text(_SI_FDF.format(lattice=lattice) + extra)
-    out = run_siesta_directory(workdir, "si.fdf", timeout=600).read_text()
+    out = run_siesta_directory(workdir, "si.fdf", timeout=600, reference=f"si_d3/{workdir.name}", keep_basis=False).read_text()
     num = r"([-+0-9.eE]+)"
     forces = re.search(
         r"siesta: Atomic forces \(eV/Ang\):\s*\nsiesta:\s+1\s+" + r"\s+".join([num] * 3)
@@ -173,7 +180,7 @@ def _run_siesta(workdir: Path, extra: str, eps_xx: float = 0.0) -> dict[str, np.
     }
 
 
-@pytest.mark.external_refs("siesta_bin_or_cache", "siesta_pseudos_dir")
+@pytest.mark.frozen_reference("si_d3")
 def test_d3_matches_siesta(tmp_path: Path, record_residuals) -> None:
     """D3 energy, forces and stress agree with SIESTA's D3 (same s-dftd3 library family).
 

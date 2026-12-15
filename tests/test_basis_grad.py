@@ -31,8 +31,8 @@ from jax_siesta.species.basis_opt import (
 from jax_siesta.species.pao_generator import ShellBasisSpec, SpeciesBasisSpec, generate_species_from_psml
 
 _SI_PSML = Path(__file__).resolve().parent / "fixtures" / "psml" / "Si.psml"
-# Radii between the points of the orbital tables (spacing 1/60 Bohr) and of the neutral-atom tables: where a radius
-# passes a table point the energy has a step of about 1e-6 eV, which a finite difference across it would pick up.
+# Radii chosen (with the tables 1/60 Bohr apart, before D-083) between the points of the orbital and neutral-atom tables:
+# where a radius passes a table point the energy has a step, which a finite difference across it would pick up.
 _THETA = np.array([5.406, 3.795, 10.0, 2.5, 6.693, 4.808, 10.0, 3.0])
 
 
@@ -123,8 +123,11 @@ def test_soft_confinement_and_ordered_radii_are_required(si_atom: AtomReference)
 def test_basis_enthalpy_gradient_matches_finite_differences_of_the_scf(si_atom: AtomReference) -> None:
     """Analytic gradient (one extended matrix build) against central differences of the SCF enthalpy, 8 parameters.
 
-    Si diamond, DZ, PBE, 60 Ry, 2x2x2 shifted k, 0.2 GPa. Measured differences: at most 1.7e-4 of the value (radius of
-    the 3p first zeta), 1e-6 to 1e-4 for the other radii, below 1e-6 for the confinement parameters.
+    Si diamond, DZ, PBE, 60 Ry, 2x2x2 shifted k, 0.2 GPa. Measured differences (2026-12-15, radial on-site kinetic
+    elements, D-088): 4.5e-4 of the value (3s rc_2, a gradient of 0.0055 eV/Bohr), 1.5e-4 (3p rc_1), 9e-5 (3p ri),
+    4e-5 (3s rc_1), below 6e-6 for the others. With the Fourier-Bessel on-site elements of before: 6.8e-4 (3s rc_1),
+    3.3e-4 (3s rc_2), 6e-5 (3p rc_1). A tangent closed at its radius instead of open (the first fix of D-088) gave 1 %
+    for 3s rc_1 (0.2120 against 0.2099 eV/Bohr).
     """
     struct = _si_diamond()
     cfg = SCFConfig(

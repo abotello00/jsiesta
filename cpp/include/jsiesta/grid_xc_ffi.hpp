@@ -23,7 +23,30 @@
 
 #include "xla/ffi/api/c_api.h"
 
+#include <cstdint>
+
 extern "C" {
+
+/**
+ * @brief Revision of the host grid-plan implementation, for tests that need a given behaviour.
+ *
+ * @par Theory
+ * Not physics: a capability marker of the compiled library.
+ *
+ * @par Algorithm
+ * Returns a constant. 2: plan built without per-entry records, owner-computes \c vmat and \c dfscf (results
+ * independent of the thread count), hashed atom-pair table above \c JSIESTA_GRID_DENSE_BLOCK_LIMIT,
+ * \c JSIESTA_GRID_FORCE_GENERIC. Libraries without the symbol are revision 1.
+ *
+ * @return The revision.
+ *
+ * @par Invariants
+ * Constant for a build.
+ *
+ * @par SIESTA Mapping
+ * None.
+ */
+std::int32_t jsiesta_grid_plan_revision();
 
 /**
  * @brief XLA FFI handler scattering sparse density matrix onto the 3D real-space mesh.

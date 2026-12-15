@@ -319,14 +319,21 @@ _SUPPORTED_SCALAR_LABELS = (
     "WriteMullikenPop", "Charge.Mulliken", "Charge.Mulliken.Format", "WriteHirshfeldPop", "Charge.Hirshfeld",
     "SaveRho", "SaveDeltaRho", "SaveElectrostaticPotential", "SaveTotalPotential", "SaveNeutralAtomPotential",
     "PDOS.kgrid.MonkhorstPack", "DOS.kgrid.MonkhorstPack", "JSiesta.ForcesAndStress",
+    # electrostatics of slabs (jax_siesta.grid.electrostatics); "vacuum" mode of Slab.DipoleCorrection in _UNSUPPORTED
+    "Slab.DipoleCorrection", "SlabDipoleCorrection",
     # interpreted when they hold SIESTA's default; a non-default value is in _UNSUPPORTED
     "SCF.DM.Converge", "SCF.H.Converge", "SCF.FreeE.Converge",
+    # Kerker preconditioner of Hamiltonian mixing (jax_siesta.scf.preconditioner)
+    "JSiesta.Mix.Kerker.q0sq", "JSiesta.Mix.Kerker.Floor",
+    # grid-cell sampling: list form Grid.CellSampling [n1 n2 n3] (the block form is below); averaging inside the SCF
+    "Grid.CellSampling", "JSiesta.Grid.CellSampling.SCF",
 )
 # Block labels this reader interprets.
 _SUPPORTED_BLOCK_LABELS = (
     "LatticeVectors", "LatticeParameters", "ChemicalSpeciesLabel", "AtomicCoordinatesAndAtomicSpecies",
     "DM.InitSpin", "kgrid.MonkhorstPack", "Mesh.Sizes", "PAO.Basis", "BandLines", "Downfold.Orbitals",
-    "ProjectedDensityOfStates", "PDOS.kgrid.MonkhorstPack", "DOS.kgrid.MonkhorstPack",
+    "ProjectedDensityOfStates", "PDOS.kgrid.MonkhorstPack", "DOS.kgrid.MonkhorstPack", "ExternalElectricField",
+    "Grid.CellSampling",
 )
 
 # Print-control and performance options that cannot change the results: accepted and ignored without a message.
@@ -383,9 +390,17 @@ _UNSUPPORTED: dict[str, tuple[Callable[[list[str]], bool], str]] = {
         "only diagonalisation (SolutionMethod diagon) is implemented",
     ),
     "PAO.BasisType": (lambda t: bool(t) and t[0].lower() != "split", "only the split-norm basis (split) is generated"),
-    "ExternalElectricField": (_when_given, "external electric fields are not implemented"),
-    "Slab.DipoleCorrection": (_when_true, "dipole corrections are not implemented"),
-    "SlabDipoleCorrection": (_when_true, "dipole corrections are not implemented"),
+    "Slab.DipoleCorrection": (
+        lambda t: bool(t) and t[0].lower() == "vacuum",
+        "the 'vacuum' mode (dipole field from the potential in a vacuum region) is not implemented; "
+        "Slab.DipoleCorrection T (or charge) computes it from the charge density",
+    ),
+    "Slab.DipoleCorrection.Origin": (
+        _when_given, "the dipole origin is not read: jsiesta places the cut of the slab correction in the vacuum itself"
+    ),
+    "Slab.DipoleCorrection.Vacuum": (
+        _when_given, "the 'vacuum' mode of Slab.DipoleCorrection is not implemented, so its block is not read"
+    ),
     "Geometry.Hartree": (_when_given, "charge confinement / added Hartree potentials are not implemented"),
     "Geometry.Charge": (_when_given, "charge confinement / added charge distributions are not implemented"),
     "kgrid.Cutoff": (_when_given, "give the k-grid as %block kgrid.MonkhorstPack or kgrid.MonkhorstPack [n1 n2 n3]"),
@@ -930,6 +945,85 @@ def _occupation_options(
     return out
 
 
+#: Units of ``%block ExternalElectricField`` (lower case) and their value in V/Ang.
+_EFIELD_UNITS_V_ANG: dict[str, float] = {
+    "v/ang": 1.0, "v/a": 1.0, "v/nm": 0.1, "v/m": 1e-10, "v/cm": 1e-8, "v/um": 1e-4,
+    "v/bohr": 1.0 / BOHR_TO_ANGSTROM,
+    "ry/bohr/e": 0.5 * HARTREE_TO_EV / BOHR_TO_ANGSTROM,
+    "ha/bohr/e": HARTREE_TO_EV / BOHR_TO_ANGSTROM, "har/bohr/e": HARTREE_TO_EV / BOHR_TO_ANGSTROM,
+    "ev/ang/e": 1.0,
+}
+
+
+def _grid_cell_sampling_options(
+    scalars: dict[str, list[str]], names: dict[str, str], rows: _Rows | None, flag: Callable[[str, bool], bool]
+) -> dict[str, Any]:
+    """``grid_cell_sampling`` from ``Grid.CellSampling`` (list ``[n1 n2 n3]`` first, as SIESTA, then the block),
+    and ``grid_cell_sampling_scf`` from ``JSiesta.Grid.CellSampling.SCF``; empty when neither is given."""
+    from jax_siesta.grid.mesh import grid_cell_sampling_list
+
+    out: dict[str, Any] = {}
+    if "gridcellsampling" in scalars and scalars["gridcellsampling"]:
+        label = names["gridcellsampling"]
+        toks = " ".join(scalars["gridcellsampling"]).replace("[", " ").replace("]", " ").replace(",", " ").split()
+        if len(toks) != 3:
+            raise InputError(
+                f"{label}: the list form needs three integers, e.g. {label} [2 2 2]; or give %block {label} with one "
+                "displacement (three fractions of the mesh cell vectors) per line."
+            )
+        out["grid_cell_sampling"] = grid_cell_sampling_list(
+            (fdf_int(toks[0], label), fdf_int(toks[1], label), fdf_int(toks[2], label))
+        )
+    elif rows is not None:
+        # SIESTA skips (with a message) lines with fewer than three numbers; jsiesta stops at them.
+        out["grid_cell_sampling"] = tuple(
+            tuple(rows.floats(i, 3, "f1 f2 f3 (fractions of the mesh cell vectors)")) for i in range(len(rows.rows))
+        )
+    if "jsiestagridcellsamplingscf" in scalars:
+        out["grid_cell_sampling_scf"] = flag("jsiestagridcellsamplingscf", False)
+    return out
+
+
+def _slab_options(scalars: dict[str, list[str]], names: dict[str, str], field_rows: _Rows | None) -> dict[str, Any]:
+    """``slab_dipole_correction`` and ``external_field_v_ang`` from ``Slab.DipoleCorrection`` and the field block.
+
+    SIESTA 5: ``Slab.DipoleCorrection`` (old name ``SlabDipoleCorrection``) takes ``T``/``charge`` (on), ``F``/
+    ``none`` (off) or ``vacuum`` (not implemented: listed in ``_UNSUPPORTED``, taken as ``charge`` with
+    ``--ignore-unsupported``); its default is on when ``%block ExternalElectricField`` gives a field, off otherwise.
+    The block holds one line ``Ex Ey Ez unit``.
+    """
+    out: dict[str, Any] = {}
+    e_field = None
+    if field_rows is not None:
+        if len(field_rows.rows) != 1:
+            raise InputError(
+                f"%block ExternalElectricField must have one line `Ex Ey Ez unit`; it has {len(field_rows.rows)}."
+            )
+        row = field_rows.need(0, 4, "Ex Ey Ez unit")
+        unit = row[3].lower()
+        if unit not in _EFIELD_UNITS_V_ANG:
+            raise InputError(
+                f"{field_rows.where(0)}: unknown field unit {row[3]!r}; use one of V/Ang, V/nm, V/m, V/Bohr, Ry/Bohr/e, "
+                "Ha/Bohr/e."
+            )
+        vec = [x * _EFIELD_UNITS_V_ANG[unit] for x in field_rows.floats(0, 3, "Ex Ey Ez unit")]
+        if any(vec):
+            e_field = tuple(vec)
+            out["external_field_v_ang"] = e_field
+    key = "slabdipolecorrection"
+    if key in scalars:
+        tok = scalars[key][0].lower() if scalars[key] else "t"
+        if tok in _FDF_TRUE or tok in ("charge", "vacuum"):
+            out["slab_dipole_correction"] = True
+        elif tok in _FDF_FALSE or tok == "none":
+            out["slab_dipole_correction"] = False
+        else:
+            raise InputError(f"{names.get(key, key)} {scalars[key][0]!r}: expected T, F, charge, vacuum or none.")
+    elif e_field is not None:
+        out["slab_dipole_correction"] = True  # SIESTA's default with a field acting
+    return out
+
+
 # Option names of the "options in effect" report, and the labels that set each of them.
 _OPTION_LABELS: dict[str, tuple[str, ...]] = {
     "basis": ("paobasissize", "paobasis"),
@@ -943,6 +1037,8 @@ _OPTION_LABELS: dict[str, tuple[str, ...]] = {
     "nspin": ("spin", "spinpolarized", "noncollinearspin", "spinorbit"),
     "initial_moments": ("dminitspin",),
     "net_charge": ("netcharge",),
+    "slab_dipole_correction": ("slabdipolecorrection", "externalelectricfield"),
+    "external_field_v_ang": ("externalelectricfield",),
     "electronic_temperature_k": ("electronictemperature",),
     "occupation_function": ("occupationfunction",),
     "mp_order": ("occupationmporder",),
@@ -951,6 +1047,10 @@ _OPTION_LABELS: dict[str, tuple[str, ...]] = {
     "mix_target": ("scfmix",),
     "mix_weight": ("scfmixerweight", "dmmixingweight"),
     "mix_history": ("scfmixerhistory", "dmnumberpulay"),
+    "kerker_q0sq_ry": ("jsiestamixkerkerq0sq",),
+    "kerker_floor": ("jsiestamixkerkerfloor",),
+    "grid_cell_sampling": ("gridcellsampling",),
+    "grid_cell_sampling_scf": ("jsiestagridcellsamplingscf",),
     "d_tol": ("scfdmtolerance", "dmtolerance"),
     "h_tol_ha": ("scfhtolerance",),
     "e_tol_ha": ("scffreeetolerance",),
@@ -1172,6 +1272,12 @@ def parse_fdf(fdf_path: str | Path, ignore_unsupported: bool = False) -> dict[st
             raise InputError(f"SCF.Mix {target!r} is not supported (use 'hamiltonian' or 'density').")
         # jsiesta mixes the density matrix, the closest of its two targets to SIESTA's "density".
         extra["mix_target"] = "Hamiltonian" if target == "hamiltonian" else "DM"
+    kerker_q0sq = _physical("jsiestamixkerkerq0sq", "energy", "ry")
+    if kerker_q0sq is not None:
+        extra["kerker_q0sq_ry"] = kerker_q0sq / RY_TO_HARTREE
+    if "jsiestamixkerkerfloor" in scalars:
+        extra["kerker_floor"] = _number("jsiestamixkerkerfloor")
+    extra.update(_grid_cell_sampling_options(scalars, names, _rows("gridcellsampling"), _flag))
     for key in ("scfdmtolerance", "dmtolerance"):
         if key in scalars:
             extra["d_tol"] = _number(key)
@@ -1186,6 +1292,7 @@ def parse_fdf(fdf_path: str | Path, ignore_unsupported: bool = False) -> dict[st
         extra["max_scf_iterations"] = _integer("maxscfiterations")
     if "netcharge" in scalars:
         extra["net_charge"] = _number("netcharge")
+    extra.update(_slab_options(scalars, names, _rows("externalelectricfield")))
     if "jsiestadispersion" in scalars:
         extra["dispersion"] = scalars["jsiestadispersion"][0] if scalars["jsiestadispersion"] else "none"
     elif _flag("dftd3", False):
@@ -1370,6 +1477,8 @@ def load_case_json(case_json_path: str | Path) -> dict[str, Any]:
         ("mix_history", int),
         ("mix_target", str),
         ("mixer_variant", str),
+        ("kerker_q0sq_ry", float),
+        ("kerker_floor", float),
     ):
         if key in data and data[key] is not None:
             scf_kwargs[key] = caster(data[key])

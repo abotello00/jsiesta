@@ -339,7 +339,186 @@ def _eval_st_subset(
     )
     if rc != 0:
         raise RuntimeError(f"jsiesta_eval_two_center_st failed with code {rc}")
+    _replace_onsite_kinetic(pao_r_max, pao_rcut, pao_l, pao_vals, edge_sh1, edge_m1, edge_sh2, edge_m2, edge_vec, out_t)
     return out_s, out_t, out_ds, out_dt
+
+
+_GL_X, _GL_W = np.polynomial.legendre.leggauss(5)
+_ONSITE_T_CACHE: dict[tuple[Any, ...], float | None] = {}
+_ONSITE_T_CACHE_MAX = 4096  # values only; an optimisation of the basis makes new radial functions at every evaluation
+_Piece = tuple[CubicSpline | None, float, float]
+
+
+def _table_key(r_max: float, rcut: float, vals: np.ndarray, vanishes: bool) -> tuple[str, float, float, bool]:
+    """Identity of one radial function: hash of its table, its last node, its cut radius and its end condition."""
+    return (
+        hashlib.sha1(np.ascontiguousarray(vals, dtype=np.float64).tobytes()).hexdigest(), float(r_max), float(rcut),
+        bool(vanishes),
+    )  # fmt: skip
+
+
+# A node closer than this fraction of the spacing below a cut radius is dropped in favour of the zero at the radius
+# (the slope from a nearly coincident pair of points would carry the rounding error of the table divided by the gap).
+_NODE_GAP = 1.0e-2
+
+
+def _radial_piece(r_max: float, rcut: float, vals: np.ndarray, vanishes: bool = True) -> _Piece:
+    """Spline of one table on its support, end of the support, and the value there from the inside (left limit)."""
+    vals = np.asarray(vals, dtype=np.float64)
+    n = int(vals.shape[0])
+    r = np.linspace(0.0, r_max, n)
+    dr = r_max / max(n - 1, 1)
+    cut = min(float(rcut), float(r_max))
+    if np.any(vals[r > cut + 1.0e-9 * dr] != 0.0):  # not zero beyond the radius: the table itself ends the function
+        cut, xs, ys = float(r_max), r, vals
+        vanishes = vanishes and vals[-1] == 0.0
+    elif vanishes:
+        keep = r < cut - _NODE_GAP * dr
+        xs, ys = np.append(r[keep], cut), np.append(vals[keep], 0.0)
+    else:
+        keep = r < cut - 1.0e-9 * dr
+        xs, ys = r[keep], vals[keep]
+    if xs.size < 5:
+        return None, cut, 0.0
+    spline = CubicSpline(xs, ys)
+    return spline, cut, 0.0 if vanishes else float(spline(cut))
+
+
+def _onsite_kinetic(n: int, r_max: float, l_val: int, piece_a: _Piece, piece_b: _Piece) -> float | None:
+    """Quadrature and end terms of :func:`onsite_kinetic_radial` for two prepared radial functions."""
+    sa, ca, va = piece_a
+    sb, cb, vb = piece_b
+    if sa is None or sb is None:
+        return None
+    dr = r_max / max(n - 1, 1)
+    cut = min(ca, cb)
+    lo = np.linspace(0.0, r_max, n)
+    lo = lo[lo < cut - 1.0e-9 * dr]
+    hi = np.append(lo[1:], cut)
+    half = 0.5 * (hi - lo)
+    rr = (0.5 * (hi + lo))[:, None] + half[:, None] * _GL_X[None, :]
+    ww = half[:, None] * _GL_W[None, :]
+    value = 0.5 * float(np.sum(ww * (sa(rr, 1) * sb(rr, 1) * rr**2 + l_val * (l_val + 1) * sa(rr) * sb(rr))))
+    same = abs(ca - cb) <= 1.0e-12 * max(ca, cb, 1.0)
+    if va != 0.0 and (ca <= cb or same):  # delta of R_a' at c_a against R_b' (mean of the one-sided values if R_b ends there)
+        value -= 0.5 * va * float(sb(ca, 1)) * (0.5 if same else 1.0) * ca**2
+    if vb != 0.0 and (cb <= ca or same):
+        value -= 0.5 * vb * float(sa(cb, 1)) * (0.5 if same else 1.0) * cb**2
+    return value
+
+
+def onsite_kinetic_radial(
+    r_max: float, rcut_a: float, rcut_b: float, l_val: int, vals_a: np.ndarray, vals_b: np.ndarray,
+    vanishes_a: bool = True, vanishes_b: bool = True,
+) -> float | None:  # fmt: skip
+    r"""On-site kinetic matrix element of two radial functions of the same :math:`(l, m)`, by radial quadrature.
+
+    Theory:
+        For :math:`\phi_a = R_a(r) Y_{lm}` and :math:`\phi_b = R_b(r) Y_{lm}` on one atom,
+        :math:`T_{ab} = \tfrac12\langle\nabla\phi_a|\nabla\phi_b\rangle
+        = \tfrac12\int_0^{c} \left[R_a' R_b' r^2 + l(l+1) R_a R_b\right] dr + B_{ab}`,
+        :math:`c = \min(c_a, c_b)` with :math:`c_a` the end of the support of :math:`R_a`. A confined orbital is
+        zero at its radius and has a kink there, so its Fourier transform decays as :math:`k^{-3}` and the
+        Fourier-Bessel integrand :math:`\tfrac12 k^4 \tilde R_a \tilde R_b` of ``jsiesta_eval_two_center_st`` only
+        as :math:`k^{-2}`: the cut at :math:`k_{\max} = 60` inverse Bohr misses -0.30 meV of the V 3s element
+        (D-088). :math:`B_{ab}` is the term of the distributional gradient of a function that does not vanish at the
+        end of its support, :math:`R_a' \ni -R_a(c_a^-)\,\delta(r - c_a)`, which gives
+        :math:`B_{ab} = -\tfrac12 R_a(c_a^-)\, \bar R_b'(c_a)\, c_a^2` (and the same with ``a`` and ``b``
+        exchanged), with :math:`\bar R_b'` the mean of the one-sided derivatives when :math:`c_b = c_a`. For an
+        orbital :math:`R_a(c_a^-) = 0` and :math:`B = 0`. For the tangent :math:`\partial_p R_a` of the basis
+        gradient (``species/basis_grad.py``) :math:`\partial_p R_a(c_a^-) = -R_a'(c_a^-)\, \partial_p c_a`, and the two
+        terms :math:`B` of :math:`T_{\partial a, a}` and :math:`T_{a, \partial a}` add up to
+        :math:`\tfrac12 R_a'(c_a^-)^2 c_a^2\, \partial_p c_a`, the derivative of the upper limit of :math:`T_{aa}`
+        (Si 3s at 5.4 Bohr: 4.5e-5 Ha). With :math:`B` the element is the limit :math:`k_{\max}\to\infty` of the
+        Fourier-Bessel one.
+
+    Algorithm:
+        Each table is splined (not-a-knot) through its uniform nodes inside its support. A function that vanishes at
+        its radius (an orbital, the default) is splined through the zero at the radius as well and has no term
+        :math:`B`. For one that does not (``vanishes_a=False``: a tangent) the spline through the inner nodes is
+        continued to the radius, which gives :math:`R_a(c_a^-)`. The orbital tables of the generator of
+        ``species/pao_generator.py`` continue to 1e-6 to 5e-6 there instead of zero, which as a left limit moved
+        the O 3d element by 5e-7 Ha between table spacings of 0.005 and 0.00125 Bohr; with the zero imposed the
+        change is 1e-7. A table that is not zero beyond ``rcut`` is taken up to ``r_max``. Five-point
+        Gauss-Legendre quadrature on every table interval up to :math:`c`, exact for the product of the two cubic
+        pieces. The values are cached per pair of tables (most recent 4096).
+
+    Parameters:
+        r_max: Last node of both tables (Bohr).
+        rcut_a: Cut radius of the first function (Bohr).
+        rcut_b: Cut radius of the second function (Bohr).
+        l_val: Angular momentum of both.
+        vals_a: Table of :math:`R_a` on ``linspace(0, r_max, n)``.
+        vals_b: Table of :math:`R_b` on the same nodes.
+        vanishes_a: ``R_a`` is zero at ``rcut_a`` (an orbital); ``False`` for a tangent of the basis gradient.
+        vanishes_b: The same for ``R_b``.
+
+    Returns:
+        :math:`T_{ab}` in Hartree, or ``None`` when a support holds fewer than four nodes (the caller keeps the
+        Fourier-Bessel value).
+
+    Invariants:
+        - Symmetric in ``a`` and ``b``; bilinear in the tables at fixed radii.
+        - Particle in a sphere (s, p, d; radius 2.7003 Bohr between nodes 0.001 Bohr apart): :math:`\tfrac12
+          (x_l/r_c)^2` to 2e-14 relative; SIESTA's V, Sr, O, C tables against quintic splines on SIESTA's grids within
+          0.017 meV (``tests/test_onsite_kinetic.py``).
+
+    SIESTA Mapping:
+        SIESTA's ``kinefsm`` takes the element from its ``matel`` table at :math:`R = 0` (radial FFT on 0.0314 Bohr,
+        :math:`q \le 100` inverse Bohr), +0.29 meV above this value for its V 3s orbital (emulated, D-088).
+    """
+    n = int(np.asarray(vals_a).shape[0])
+    key_a, key_b = _table_key(r_max, rcut_a, vals_a, vanishes_a), _table_key(r_max, rcut_b, vals_b, vanishes_b)
+    pair_key = (min(key_a, key_b), max(key_a, key_b), int(l_val), n)
+    if pair_key not in _ONSITE_T_CACHE:
+        pieces = {key_a: _radial_piece(r_max, rcut_a, vals_a, vanishes_a)}
+        if key_b not in pieces:
+            pieces[key_b] = _radial_piece(r_max, rcut_b, vals_b, vanishes_b)
+        _store_onsite(pair_key, _onsite_kinetic(n, r_max, int(l_val), pieces[key_a], pieces[key_b]))
+    return _ONSITE_T_CACHE[pair_key]
+
+
+def _store_onsite(key: tuple[Any, ...], value: float | None) -> None:
+    """Keep one on-site value (``None``: no quadrature possible) among the most recent ``_ONSITE_T_CACHE_MAX``."""
+    if len(_ONSITE_T_CACHE) >= _ONSITE_T_CACHE_MAX:
+        _ONSITE_T_CACHE.pop(next(iter(_ONSITE_T_CACHE)))
+    _ONSITE_T_CACHE[key] = value
+
+
+def _replace_onsite_kinetic(
+    pao_r_max: np.ndarray, pao_rcut: np.ndarray, pao_l: np.ndarray, pao_vals: np.ndarray, edge_sh1: np.ndarray,
+    edge_m1: np.ndarray, edge_sh2: np.ndarray, edge_m2: np.ndarray, edge_vec: np.ndarray, out_t: np.ndarray,
+) -> None:  # fmt: skip
+    """Overwrite the on-site (R = 0) kinetic elements by :func:`onsite_kinetic_radial` of orbitals (zero across (l, m))."""
+    vec = np.asarray(edge_vec, dtype=np.float64).reshape(-1, 3)
+    onsite = np.nonzero(np.einsum("ea,ea->e", vec, vec) == 0.0)[0]
+    if onsite.size == 0:
+        return
+    sh1 = np.asarray(edge_sh1, dtype=np.int64)[onsite]
+    sh2 = np.asarray(edge_sh2, dtype=np.int64)[onsite]
+    pl = np.asarray(pao_l, dtype=np.int64)
+    same = (pl[sh1] == pl[sh2]) & (np.asarray(edge_m1, dtype=np.int64)[onsite] == np.asarray(edge_m2, dtype=np.int64)[onsite])
+    out_t[onsite[~same]] = 0.0
+    if not np.any(same):
+        return
+    pairs, inverse = np.unique(np.stack([sh1[same], sh2[same]], axis=1), axis=0, return_inverse=True)
+    n = int(pao_vals.shape[1])
+    keys = {int(s): _table_key(float(pao_r_max[s]), float(pao_rcut[s]), pao_vals[s], True) for s in np.unique(pairs)}
+    pieces: dict[int, _Piece] = {}
+    values = np.full(len(pairs), np.nan)
+    for i_pair, (a, b) in enumerate(pairs.tolist()):
+        pair_key = (min(keys[a], keys[b]), max(keys[a], keys[b]), int(pl[a]), n)
+        if pair_key not in _ONSITE_T_CACHE:
+            for s in (a, b):
+                if s not in pieces:
+                    pieces[s] = _radial_piece(float(pao_r_max[s]), float(pao_rcut[s]), pao_vals[s])
+            _store_onsite(pair_key, _onsite_kinetic(n, float(pao_r_max[a]), int(pl[a]), pieces[a], pieces[b]))
+        value = _ONSITE_T_CACHE[pair_key]
+        if value is not None:  # fewer than four nodes in a support: the Fourier-Bessel value stays
+            values[i_pair] = value
+    new = values[np.asarray(inverse).reshape(-1)]
+    keep = np.isfinite(new)
+    out_t[onsite[same][keep]] = new[keep]
 
 
 class TwoCenterEvaluator:

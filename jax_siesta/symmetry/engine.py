@@ -174,13 +174,18 @@ class NativeSymmetryEngine:
         Algorithm:
             A compiled function that takes the engine as a static argument and uses its arrays directly gets them
             baked in as constants: one private copy of the projection table and of the grid permutations per compiled
-            function. Passing them as arguments keeps a single copy.
+            function. Passing them as arguments keeps a single copy. Every array that a method of the engine reads
+            is in the result (also the small ones: the signs of the operations with time reversal, the axial
+            rotations of the magnetisation, the Cartesian rotations and the atom map), so that a compiled function
+            holds no array of a particular geometry and one compilation serves every engine with the same
+            ``compile_key`` and the same array shapes.
 
         Parameters:
             nspin: Spin mode ``1, 2, 4, 8`` of the matrices to project.
 
         Returns:
-            Dict with ``perm_inv`` (``(n_ops, n_grid)``) and ``proj`` (``ProjectionTable.arrays()``).
+            Dict with ``perm_inv`` (``(n_ops, n_grid)``), ``proj`` (``ProjectionTable.arrays()``), ``trev_sign``
+            (``(n_ops,)``), ``axial_rot`` and ``rot_cart`` (``(n_ops, 3, 3)``) and ``atom_map`` (``(n_ops, n_atoms)``).
 
         Invariants:
             ``self.bound(self.jit_arrays(nspin), nspin)`` acts exactly as ``self``.
@@ -188,16 +193,26 @@ class NativeSymmetryEngine:
         SIESTA Mapping:
             None (set-up of compiled code).
         """
-        return {"perm_inv": self._perm_inv_jax, "proj": self._table_for(nspin).arrays()}
+        return {
+            "perm_inv": self._perm_inv_jax,
+            "proj": self._table_for(nspin).arrays(),
+            "trev_sign": self._trev_sign_jax,
+            "axial_rot": self._axial_rot_jax,
+            "rot_cart": self._rot_cart_jax,
+            "atom_map": self._atom_map_jax,
+        }
 
     def bound(self, arrays: dict[str, Any], nspin: int) -> "NativeSymmetryEngine":
-        """A view of this engine that reads its large arrays from ``arrays`` (the traced ``jit_arrays``).
+        """A view of this engine that reads its arrays from ``arrays`` (the traced ``jit_arrays``).
 
         Theory:
-            Same symmetry operations and the same linear maps as this engine.
+            Same symmetry operations and the same linear maps as the engine the arrays were taken from.
 
         Algorithm:
-            Shallow copy with the grid permutations and the projection table of spin mode ``nspin`` replaced.
+            Shallow copy with every array of ``jit_arrays`` replaced (grid permutations, projection table of spin
+            mode ``nspin``, time-reversal signs, axial and Cartesian rotations, atom map). Inside a compiled
+            function this engine may be the one of another geometry with the same ``compile_key``: only its scalar
+            fields are read, and those are part of the key.
 
         Parameters:
             arrays: Result of ``jit_arrays(nspin)``, possibly traced.
@@ -207,13 +222,56 @@ class NativeSymmetryEngine:
             ``NativeSymmetryEngine`` sharing every other field with this one.
 
         Invariants:
-            ``project_matrix(., nspin)`` and ``symmetrize_grid`` give the results of this engine.
+            ``project_matrix(., nspin)``, ``symmetrize_grid``, ``project_forces`` and ``project_stress`` give the
+            results of the engine that ``arrays`` came from when the two engines have the same ``compile_key``.
 
         SIESTA Mapping:
             None (set-up of compiled code).
         """
         return replace(
-            self, _perm_inv_jax=arrays["perm_inv"], proj_table=self._table_for(nspin).with_arrays(arrays["proj"])
+            self,
+            _perm_inv_jax=arrays["perm_inv"],
+            proj_table=self._table_for(nspin).with_arrays(arrays["proj"]),
+            _trev_sign_jax=arrays["trev_sign"],
+            _axial_rot_jax=arrays["axial_rot"],
+            _rot_cart_jax=arrays["rot_cart"],
+            _atom_map_jax=arrays["atom_map"],
+        )
+
+    def compile_key(self) -> tuple[object, ...]:
+        """What a compiled function reads from this engine besides the arrays of ``jit_arrays``.
+
+        Theory:
+            The program of a compiled function that projects through ``bound(jit_arrays(nspin), nspin)`` depends
+            on the engine only through the number of operations (the identity group skips the projection; the
+            average carries ``1 / n_ops``), whether the grid is symmetrised, the mesh and the scalar fields of the
+            projection table. Everything else is data passed as arguments, whose shapes JAX checks by itself.
+
+        Algorithm:
+            Tuple of those scalars. A static ``jit`` argument that compares engines by this key (instead of by
+            identity) lets a new geometry with the same group order and the same shapes (strained cell, atoms
+            displaced within the group) reuse the compiled functions; a different group order or table layout gives
+            a different key or different shapes and compiles again.
+
+        Returns:
+            Hashable tuple.
+
+        Invariants:
+            Two engines with equal keys and equal ``jit_arrays`` shapes compile to the same program.
+
+        SIESTA Mapping:
+            None (set-up of compiled code).
+        """
+        table = self.proj_table
+        return (
+            type(self).__name__,
+            int(self.sg.n_ops),
+            bool(self.grid_symmetrization),
+            tuple(int(n) for n in self.mesh_shape),
+            int(self.nspin),
+            int(table.nspin),
+            int(table.n_edges),
+            int(table.n_segments),
         )
 
     def symmetrize_grid(self, grid_field: jax.Array) -> jax.Array:

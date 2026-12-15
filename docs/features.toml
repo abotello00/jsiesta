@@ -9,6 +9,10 @@
 #   planned          on the roadmap (`phase`, `workaround`)
 #   not-planned      not implemented, no plan (`workaround`)
 #
+# Optional for validated entries: `frozen_reference = true` (or a short text naming the frozen cases) when a cited
+# test is marked `@pytest.mark.frozen_reference(...)`: its reference runs are stored in tests/fixtures/references and the
+# comparison runs without the reference program (CI included); see jax_siesta/testing/frozen_refs.py.
+#
 # The authority for status, reference, tolerance and test is MEMORY.md ("Validation status (external references)").
 # Tests are `tests/<file>.py` or `tests/<file>.py::<test_name>`; docs are Sphinx document names under docs/;
 # fdf labels are checked against jax_siesta/io/fdf.py and Python names against the sources of jax_siesta.
@@ -82,11 +86,13 @@ category = "calculations"
 summary = "Kohn-Sham total energy, electronic free energy and its components for molecules, slabs and crystals."
 status = "validated"
 reference = "SIESTA 5.4.2 and siesta_spglib_full_impl"
-tolerance = "≤ 2 meV/cell (Si, 3 geometries); Phase 0 matrix ≤ 5 meV except triclinic Si 52 meV"
+tolerance = "≤ 2 meV/cell (Si, 3 geometries); Phase 0 matrix ≤ 5 meV except triclinic Si 52 meV; with SIESTA's basis bcc V 1.2, fcc Sr 0.6, O2 triplet 1.2, SrO 0.4, diamond 4.7 meV/cell (components and eigenvalues in the test)"
+frozen_reference = "Si, 3 geometries; V, Sr, O2, SrO, diamond"
 tests = [
   "tests/test_siesta_parity.py::test_siesta_total_and_free_energy_parity",
   "tests/test_siesta_parity.py::test_siesta_bulk_and_symmetry_parity",
   "tests/test_siesta_parity.py::test_phase0_matrix_parity_against_siesta",
+  "tests/test_siesta_parity_cases.py::test_siesta_parity_with_siesta_basis",
 ]
 python = ["Calculation.run", "Results.energy_ev", "Results.free_energy_ev", "Results.energies_ev"]
 spin = [1, 2, 4, 8]
@@ -106,10 +112,12 @@ category = "calculations"
 summary = "Atomic forces and the stress tensor as derivatives of the discrete energy at fixed density and energy-density matrices."
 status = "validated"
 reference = "SIESTA 5.4.2 and siesta_spglib_full_impl"
-tolerance = "forces ≤ 1e-4 eV/Å (Co hcp), ≤ 3e-4 eV/Å in the Phase 0 matrix (H2O 0.06, triclinic Si 0.1: SIESTA's neutral-atom table); stress within 3e-3 eV/Å³ (Co hcp)"
+tolerance = "forces ≤ 1e-4 eV/Å (Co hcp), ≤ 3e-4 eV/Å in the Phase 0 matrix (H2O 0.06, triclinic Si 0.1: SIESTA's neutral-atom table); stress within 3e-3 eV/Å³ (Co hcp); with SIESTA's basis forces ≤ 4.9e-5 (Sr), 4.4e-4 (SrO), 1.3e-3 (V), 1.8e-3 (diamond), 1.4e-2 eV/Å (O2: SIESTA's neutral-atom table) and stress ≤ 1e-5 to 7e-4 eV/Å³"
+frozen_reference = "V, Sr, O2, SrO, diamond"
 tests = [
   "tests/test_siesta_parity.py::test_siesta_co_hcp_collinear_symmetry_parity",
   "tests/test_siesta_parity.py::test_phase0_matrix_parity_against_siesta",
+  "tests/test_siesta_parity_cases.py::test_siesta_parity_with_siesta_basis",
   "tests/test_stress_components.py::test_stress_terms_match_fixed_dm_finite_differences",
   "tests/test_stress_components.py::test_forces_match_fixed_dm_finite_differences",
   "tests/test_phase1_scf_and_forces.py::test_h2o_scf_forces_and_stress_vs_finite_differences",
@@ -120,8 +128,9 @@ python = ["Results.forces_ev_ang", "Results.stress_ev_ang3", "Results.pressure_g
 docs = ["tutorials/03_lattice_constant", "tutorials/05_molecular_geometry", "_generated/theory_variational_forces_stress"]
 limitations = [
   "σ_zz of Co hcp differs from SIESTA by 2.8 %: the neutral-atom pair term (D-025).",
+  "bcc V: of the force (1.3e-3 eV/Å) and diagonal stress (3.2e-4 eV/Å³) differences from SIESTA the neutral-atom pair term explains 2.4e-4 and 1.0e-4; the rest depends on the mesh and is open (strict xfail).",
   "With non-collinear spin and a GGA the stress is not the strain derivative of the energy (3e-4 eV/Å³ for an H3 triangle, D-058).",
-  "Forces include the egg-box ripple of the mesh; grid-cell sampling is not implemented.",
+  "Forces include the egg-box ripple of the mesh unless grid-cell sampling is on (``Grid.CellSampling``).",
 ]
 since = "0.1.0"
 
@@ -145,6 +154,7 @@ summary = "The mesh is the smallest one that reaches the requested cutoff, chose
 status = "validated"
 reference = "SIESTA 5.4.2"
 tolerance = "same mesh as SIESTA for 15 cells"
+frozen_reference = true
 tests = [
   "tests/test_siesta_parity.py::test_siesta_mesh_selection_matches_siesta",
   "tests/test_phase1_grid_xc.py::test_siesta_mesh_criterion_values_and_invariants",
@@ -164,6 +174,7 @@ tolerance = "eigenvalues equal a dense SciPy solution to 1e-8 eV; electron count
 tests = [
   "tests/test_app_interface.py::test_band_energies_match_dense_solution_and_electron_count",
   "tests/test_dos.py::test_si_frontier_levels_and_report_line",
+  "tests/test_siesta_parity_cases.py::test_siesta_parity_with_siesta_basis",
 ]
 fdf = ["%block BandLines", "BandLinesScale"]
 python = ["Results.band_structure", "Results.eigenvalues_ev", "BandStructure.band_gap_ev", "Results.frontier_levels"]
@@ -174,6 +185,7 @@ glance = true
 docs = ["tutorials/04_bands_and_dos", "user_guide/running"]
 limitations = [
   "``BandPoints`` is not supported.",
+  "Compared with SIESTA (its basis and mesh, five cases) up to 5 eV above the Fermi level: ≤ 7.1e-4 eV (bcc V semicore), ≤ 1.6e-4 eV otherwise; the highest bands of the basis (100+ eV) differ by up to 0.12 eV.",
   "The frontier levels are searched on the SCF k-points only; a band extremum between them is missed.",
 ]
 since = "0.1.0"
@@ -185,10 +197,12 @@ category = "calculations"
 summary = "Total spin moment and Mulliken spin moment of each atom, as vectors for non-collinear spin."
 status = "validated"
 reference = "SIESTA 5.4.2 and the pr_mgga branch of SIESTA (total moment)"
-tolerance = "total moment ≤ 1e-3 μB (Co hcp), 5e-3 μB (nspin 4), 1e-4 μB (nspin 8)"
+tolerance = "total moment ≤ 1e-3 μB (Co hcp), 5e-3 μB (nspin 4), 1e-4 μB (nspin 8); O2 triplet 2 μB to 1e-6 μB"
+frozen_reference = "O2 triplet"
 tests = [
   "tests/test_siesta_parity.py::test_siesta_co_hcp_collinear_symmetry_parity",
   "tests/test_mgga_soc.py::test_pr_mgga_si_bulk_noncol_and_soc_parity",
+  "tests/test_siesta_parity_cases.py::test_siesta_parity_with_siesta_basis",
 ]
 python = ["Results.spin_moment", "Results.atomic_spin_moments"]
 docs = ["tutorials/06_magnetism"]
@@ -201,15 +215,26 @@ since = "0.1.0"
 id = "net-charge"
 name = "Charged cells"
 category = "calculations"
-summary = "Electrons added or removed with ``NetCharge``."
-status = "experimental"
-tests = ["tests/test_app_interface.py::test_fdf_front_end_keywords_units_includes_and_unused_labels"]
+summary = "Electrons added or removed with ``NetCharge``, with a uniform compensating background (stated in the output) and, for an isolated ion, the Madelung correction q²α/(2L) of any cell (Ewald sum)."
+status = "validated"
+reference = "SIESTA 5.4.2 (``Emadel``, H3O+ in an SC cell, same basis and mesh) and the Madelung constants of Makov and Payne"
+tolerance = "Madelung term ≤ 1e-5 eV of SIESTA (measured 1.1e-7), total ≤ 5e-3 eV (1.5 meV); α_SC, α_BCC, α_FCC to 1e-6; 1/L slope of the uncorrected energy within 1 % of −q²α/2 (0.19 %)"
+frozen_reference = true
+tests = [
+  "tests/test_charged_cells.py::test_charged_molecule_against_siesta",
+  "tests/test_charged_cells.py::test_madelung_constants_of_cubic_lattices",
+  "tests/test_charged_cells.py::test_madelung_slope_and_corrected_energy_of_an_ion",
+  "tests/test_charged_cells.py::test_ionisation_potential_converges_faster_with_the_correction",
+  "tests/test_charged_cells.py::test_background_is_reported_and_bulk_gets_a_warning_and_no_correction",
+]
 fdf = ["NetCharge"]
-python = ["net_charge"]
-docs = ["user_guide/fdf_reference"]
+python = ["net_charge", "ewald_madelung_energy"]
+spin = [1, 2]
+forces_stress = true
+docs = ["user_guide/slabs_molecules_charged", "user_guide/fdf_reference"]
 limitations = [
-  "Only the reading of the keyword is tested; no charged system is compared with SIESTA.",
-  "No correction for the interaction of a charged cell with its images (planned, phase 2).",
+  "The correction is the leading 1/L term only (no quadrupole term, no eigenvalue shift); it is a constant for a fixed cell, so the forces are unchanged and the stress does not contain its strain derivative.",
+  "Applied only when the cell has vacuum along all three lattice vectors; a charged solid (defect) or slab gets a warning and no correction (no dielectric screening, no charged-slab correction).",
 ]
 since = "0.1.0"
 
@@ -382,6 +407,7 @@ summary = "Grimme's D3 correction with Becke-Johnson damping, parameters chosen 
 status = "validated"
 reference = "simple-dftd3 1.7 and SIESTA 5.4.2"
 tolerance = "energy = simple-dftd3 to 1e-14 Ha; energy and stress against SIESTA ≤ 2e-6 eV"
+frozen_reference = true
 tests = [
   "tests/test_dispersion.py::test_d3_equals_reference_library",
   "tests/test_dispersion.py::test_d3_matches_siesta",
@@ -452,6 +478,7 @@ summary = "Reads the orbitals SIESTA wrote, so both codes use identical basis fu
 status = "validated"
 reference = "SIESTA 5.4.2"
 tolerance = "the configuration of the parity tests: Si total energy ≤ 2 meV/cell, Co hcp forces ≤ 1e-4 eV/Å"
+frozen_reference = true
 tests = [
   "tests/test_siesta_parity.py::test_siesta_total_and_free_energy_parity",
   "tests/test_siesta_parity.py::test_siesta_bulk_and_symmetry_parity",
@@ -472,9 +499,11 @@ category = "basis"
 summary = "Numerical atomic orbitals generated from the pseudopotential with SIESTA 5's recipe and defaults."
 status = "experimental"
 reference = "SIESTA 5.4.2 (Si only)"
-tolerance = "radii equal to SIESTA's; Si total energy 4.0–6.4 meV/cell below SIESTA for six bases (D-080)"
+tolerance = "radii equal to SIESTA's; Si default DZP total energy 5.0 meV/cell below SIESTA (D-083); tables converged to 0.1 meV/atom"
 tests = [
   "tests/test_basis_enthalpy.py::test_si_default_sz_dz_dzp_validation_against_siesta",
+  "tests/test_radial_tabulation.py::test_generated_si_dzp_against_siesta",
+  "tests/test_radial_tabulation.py::test_neutral_atom_tables_are_converged",
   "tests/test_app_interface.py::test_forces_of_generated_basis_run_are_derivatives_of_its_energy",
   "tests/test_basis_enthalpy.py::test_pao_generator_explicit_rc_v0_ri_q_invariants",
 ]
@@ -486,10 +515,10 @@ gpu = "SCF only"
 glance = true
 docs = ["user_guide/pseudos_and_basis", "tutorials/07_basis_sets"]
 limitations = [
-  "Only Si was compared with SIESTA; 5.2 meV of the energy difference is there with SIESTA's own tables too (not traced).",
+  "Only Si was compared with SIESTA; the 5 meV/cell difference is there with SIESTA's own tables too: SIESTA's neutral-atom terms use a local charge not exactly consistent with its V_NA table (D-083).",
   "The automatic polarisation shell may differ from SIESTA's for elements with d or semicore valence states (not compared).",
   "Hydrogen needs ``PAO.SplitNormH 0.5``.",
-  "Against ABINIT with the same PSML files, all Si bases including TZ2P give a lattice constant 0.008–0.040 Å too short and a bulk modulus 6–15 % too large (D-078, measured before D-080).",
+  "Against ABINIT with the same PSML file, the default Si DZP gives a lattice constant 0.0095 Å too long and a bulk modulus 1.5 % too large (8x8x8 k, 300 Ry, D-083); the other bases were last compared before D-080 (D-078).",
 ]
 since = "0.1.0"
 
@@ -670,7 +699,7 @@ fdf = ["SCF.Mix", "SCF.Mixer.Weight", "SCF.Mixer.History", "SCF.DM.Tolerance", "
 python = ["mix_target", "mix_weight", "mix_history", "d_tol", "h_tol_ha", "e_tol_ha"]
 docs = ["_generated/theory_symmetry_and_scf", "user_guide/siesta_differences"]
 limitations = [
-  "No Kerker-type preconditioner (planned).",
+  "The Kerker preconditioner (``JSiesta.Mix.Kerker.q0sq``) is off by default.",
   "Not covariant under a rotation of the spin axes after the second iteration (D-058).",
 ]
 since = "0.1.0"
@@ -716,6 +745,7 @@ summary = "Fermi-Dirac occupations at an electronic temperature, with the electr
 status = "validated"
 reference = "SIESTA 5.4.2"
 tolerance = "free energy ≤ 2 meV/cell (Si, 3 geometries)"
+frozen_reference = true
 tests = [
   "tests/test_siesta_parity.py::test_siesta_total_and_free_energy_parity",
   "tests/test_phase1_scf_and_forces.py::test_no_convergence_on_dm_built_at_annealed_temperature",
@@ -745,7 +775,7 @@ tests = [
 fdf = ["SystemLabel", "LatticeConstant", "%block LatticeVectors", "%block AtomicCoordinatesAndAtomicSpecies", "AtomicCoordinatesFormat"]
 docs = ["user_guide/running", "user_guide/fdf_reference", "getting_started/quickstart"]
 limitations = [
-  "``test_same_fdf_input_in_siesta_and_jsiesta`` (same input in both codes) needs a SIESTA binary and has never run.",
+  "``test_same_fdf_input_in_siesta_and_jsiesta`` (same input in both codes: Si DZP, energy 4.5 meV, forces 3.2e-3 eV/Å from SIESTA) runs from a frozen SIESTA run.",
   "``MD.TypeOfRun`` with steps gives a warning and a single point.",
   "The text output resembles SIESTA's but is not a drop-in replacement for its parsers.",
 ]
@@ -967,10 +997,11 @@ name = "Threaded CPU kernels"
 category = "hardware"
 summary = "C++ kernels for integrals, grid plans and Libxc run on ``OMP_NUM_THREADS`` threads (at most 8 by default)."
 status = "self-consistent"
-tolerance = "kernels equal NumPy references; threaded builds bitwise identical to the serial ones (D-047)"
+tolerance = "kernels equal NumPy references; threaded builds bitwise identical to the serial ones (D-047); mesh kernels (density, potential matrix, density-matrix gradient) bitwise independent of the thread count"
 tests = [
   "tests/test_phase1_species_and_two_center.py::test_native_kb_kernel_matches_numpy_reference",
   "tests/test_phase1_species_and_two_center.py::test_vectorised_neighbour_searches_match_scalar_reference",
+  "tests/test_setup_scaling.py::test_mesh_kernels_do_not_depend_on_the_thread_count",
 ]
 docs = ["user_guide/performance"]
 limitations = ["No MPI: one node."]
@@ -1034,7 +1065,7 @@ since = "0.1.0"
 id = "ase-calculator"
 name = "ASE calculator and structure import/export"
 category = "files"
-summary = "The ``JSiesta`` ASE calculator (energy, free energy, forces, stress, spin moments) for ASE's relaxations, cell filters, equations of state, NEB and vibrations, and conversions between ``ase.Atoms`` and jsiesta structures and results (every ASE file format)."
+summary = "The ``JSiesta`` ASE calculator (energy, free energy, forces, stress, spin moments, dipole) for ASE's relaxations, cell filters, equations of state, NEB and vibrations, and conversions between ``ase.Atoms`` and jsiesta structures and results (every ASE file format)."
 status = "self-consistent"
 tolerance = "stress vs ASE's numerical stress ≤ 1e-4 eV/Å³ (measured 1.7e-5, Si); forces vs ASE's numerical forces ≤ 5e-5 eV/Å (H2); BFGS bond length of H2 within 3e-3 Å of a scan; calculator = ``Calculation.run`` to 1e-8"
 tests = [
@@ -1052,7 +1083,7 @@ docs = ["user_guide/ase", "tutorials/05_molecular_geometry"]
 limitations = [
   "Needs ASE (``pip install jsiesta[ase]``); tested with ASE 3.30.0.",
   "Energy, forces and stress are always computed together; ``kpts`` only as Monkhorst-Pack divisions (no dictionary or density form).",
-  "Non-periodic directions are a periodic box with vacuum (the stress is then withheld); per-atom initial charges are refused.",
+  "Non-periodic directions are a periodic box with vacuum, checked for overlapping images (the stress is then withheld); per-atom initial charges are refused.",
   "The density-matrix warm start between steps is not used with ``use_symmetry=True``; ``nspin`` 4 and 8 are passed through to jsiesta but not tested with the calculator.",
 ]
 since = "0.1.0"
@@ -1065,6 +1096,7 @@ summary = "Gaussian, Methfessel-Paxton (any order) and cold (Marzari-Vanderbilt)
 status = "validated"
 reference = "SIESTA 5.4.2 (same basis via ``User.Basis``)"
 tolerance = "Total and Fermi level ≤ 0.1 meV, FreeEng − Total ≤ 0.01 meV (sc H, MP and Cold); forces and stress against finite differences of F ≤ 3e-5 eV/Å, 5e-5 eV/Å³"
+frozen_reference = true
 tests = [
   "tests/test_occupations.py::test_occupation_functions_against_siesta",
   "tests/test_occupations.py::test_forces_and_stress_are_derivatives_of_the_free_energy",
@@ -1094,6 +1126,7 @@ summary = "Collinear calculations at a fixed total moment N↑ − N↓: one Fer
 status = "validated"
 reference = "SIESTA 5.4.2 (same basis via ``User.Basis``)"
 tolerance = "Total, FreeEng, Fermi_up and Fermi_dn ≤ 0.1 meV (sc H, m = 0.6, MP); dF/dm against (μ↑ − μ↓)/2 ≤ 0.2 meV"
+frozen_reference = true
 tests = [
   "tests/test_fixed_spin.py::test_fixed_spin_moment_against_siesta",
   "tests/test_fixed_spin.py::test_two_fermi_levels_give_the_channel_counts",
@@ -1120,7 +1153,7 @@ category = "calculations"
 summary = "Mulliken populations, net charges and spin moments per orbital, shell and atom, bond overlap populations, and Hirshfeld charges."
 status = "self-consistent"
 tolerance = "orbital populations equal the occupied eigenvectors projected with S(k) to 1e-6; sum to N to 1e-6; moments equal the spin-moment code to 1e-10"
-tests = ["tests/test_populations.py"]
+tests = ["tests/test_populations.py", "tests/test_siesta_parity_cases.py::test_siesta_parity_with_siesta_basis"]
 fdf = ["WriteMullikenPop", "Charge.Mulliken", "Charge.Mulliken.Format", "WriteHirshfeldPop", "Charge.Hirshfeld"]
 python = ["Results.mulliken", "Results.overlap_populations", "Results.hirshfeld", "MullikenPopulations.to_dict"]
 spin = [1, 2, 4, 8]
@@ -1129,9 +1162,35 @@ gpu = true
 glance = true
 docs = ["user_guide/analysis"]
 limitations = [
-  "Not compared with SIESTA's numbers; the report layout is not SIESTA's.",
+  "Atomic Mulliken populations are compared with SIESTA's (SIESTA's basis: V, Sr, SrO, diamond ≤ 7e-6 e, ``test_siesta_parity_cases``); orbital and spin populations are not; the report layout is not SIESTA's.",
   "``WriteMullikenPop 3`` (orbital overlap populations) is not produced; level 2 gives atom-pair overlap populations.",
   "Hirshfeld uses the free-atom valence densities of the pseudopotential files (SIESTA builds them from the basis orbitals), so the charges differ from SIESTA's.",
+]
+since = "0.1.0"
+
+[[feature]]
+id = "dipole-moment"
+name = "Electric dipole moment"
+category = "calculations"
+summary = "Dipole of the cell from the density on the mesh, along the directions with vacuum (all three for a molecule, the normal for a slab), in the report, ``<label>.json`` and ASE's ``dipole``."
+status = "validated"
+reference = "SIESTA 5.4.2 (water, same basis and mesh)"
+tolerance = "≤ 2e-4 e·Bohr of SIESTA (measured 2.0e-5); invariant under translation across the cell boundary to 1e-3 D (2.9e-4); zero for H2 and a symmetric slab to 1e-8 D"
+frozen_reference = true
+tests = [
+  "tests/test_dipole.py::test_water_dipole_against_siesta",
+  "tests/test_dipole.py::test_water_dipole_direction_magnitude_and_basis_convergence",
+  "tests/test_dipole.py::test_dipole_is_invariant_under_translation_across_the_cell_boundary",
+  "tests/test_dipole.py::test_mulliken_point_charges_give_the_same_sign",
+  "tests/test_dipole.py::test_zero_for_h2_and_a_symmetric_slab_and_undefined_in_bulk",
+]
+python = ["Results.dipole_e_ang", "Results.dipole_debye", "Results.dipole", "dipole_moment"]
+spin = [1]
+forces_stress = "n/a"
+docs = ["user_guide/slabs_molecules_charged", "user_guide/analysis"]
+limitations = [
+  "Undefined (NaN) along periodic directions; for a charged cell it depends on the origin (taken at the mean atomic position).",
+  "The default DZP basis gives 1.43 D for water (SIESTA the same), against 1.80 D for PBE in a complete basis: the dipole needs a large basis.",
 ]
 since = "0.1.0"
 
@@ -1232,22 +1291,63 @@ since = "0.1.0"
 
 [[feature]]
 id = "slab-corrections"
-name = "Slab dipole and charged-cell corrections"
+name = "Slab dipole correction"
 category = "calculations"
-summary = "Dipole correction for asymmetric slabs and a correction for charged cells."
-status = "planned"
-phase = 2
-workaround = "Symmetric slabs, and a vacuum converged for the quantity of interest."
+summary = "SIESTA's ``Slab.DipoleCorrection``: a saw-tooth potential across the vacuum cancels the field of the periodic images of a polar slab; variational, with its forces and stress."
+status = "validated"
+reference = "SIESTA 5.4.2 (water layer, same basis and mesh, correction on and off)"
+tolerance = "``DUext`` ≤ 1e-5 eV (measured 1.7e-7), dipole ≤ 1e-4 e·Bohr (1.2e-6), change of the energy ≤ 1e-4 eV (5e-7) and of the forces ≤ 1e-3 eV/Å (4.5e-6); forces and stress against finite differences (changes 3e-6 eV/Å, 2.4e-7 eV/Å³); corrected energy independent of the vacuum to 1e-5 eV (7.8e-7)"
+frozen_reference = true
+tests = [
+  "tests/test_slab_dipole_correction.py::test_dipole_correction_against_siesta",
+  "tests/test_slab_dipole_correction.py::test_vacuum_convergence_flat_potential_and_step",
+  "tests/test_slab_dipole_correction.py::test_forces_and_stress_against_finite_differences",
+  "tests/test_slab_dipole_correction.py::test_symmetric_slab_is_unchanged_and_symmetry_route_agrees",
+  "tests/test_slab_dipole_correction.py::test_inputs_the_correction_cannot_honour_are_errors",
+  "tests/test_slab_dipole_correction.py::test_fdf_keywords_follow_siesta",
+]
+fdf = ["Slab.DipoleCorrection", "SlabDipoleCorrection"]
+python = ["slab_dipole_correction", "slab_dipole_terms"]
+spin = [1]
+forces_stress = true
+docs = ["user_guide/slabs_molecules_charged", "user_guide/fdf_reference"]
+limitations = [
+  "Vacuum along exactly one lattice vector, orthogonal to the other two; neutral slabs only (no charged-slab correction).",
+  "``Slab.DipoleCorrection vacuum`` and ``Slab.DipoleCorrection.Origin`` are not implemented; the cut is placed in the widest vacuum gap of the neutral-atom density.",
+  "Tested with ``nspin`` 1 and diagonal cells; the term enters through the Hartree potential and does not depend on the spin.",
+]
+since = "0.1.0"
 
 [[feature]]
 id = "grid-cell-sampling"
 name = "Grid-cell sampling"
 category = "calculations"
-summary = "Averaging over displacements of the mesh to remove the egg-box effect, as SIESTA's ``GridCellSampling``."
-status = "planned"
-phase = 2
-workaround = "Raise ``MeshCutoff`` until the forces of interest are converged (tutorial 2)."
-docs = ["tutorials/02_convergence"]
+summary = "Averaging of the mesh terms over rigid displacements of the atoms by fractions of a mesh cell, against the egg-box effect (SIESTA's ``Grid.CellSampling``); by default inside the SCF, so that forces and stress stay derivatives of the energy; off unless given."
+status = "validated"
+reference = "SIESTA 5.4.2 (``grdsam``), in SIESTA's mode (after the SCF)"
+tolerance = "change of the forces by the sampling within 1e-3 eV/Å (measured 1.7e-4) and of the total energy within 2e-5 eV (measured 2e-8) for H2O with SIESTA's basis; in jsiesta's default mode forces within 2e-5 eV/Å and stress within 5e-6 eV/Å³ of central differences of the energy"
+frozen_reference = "H2O"
+tests = [
+  "tests/test_grid_cell_sampling.py::test_post_scf_sampling_changes_energy_and_forces_as_siesta",
+  "tests/test_grid_cell_sampling.py::test_egg_box_amplitude_is_reduced",
+  "tests/test_grid_cell_sampling.py::test_sampled_forces_are_derivatives_of_the_sampled_energy",
+  "tests/test_grid_cell_sampling.py::test_spin_polarised_force_is_a_derivative",
+  "tests/test_grid_cell_sampling.py::test_sampled_stress_is_the_strain_derivative_with_k_points",
+  "tests/test_grid_cell_sampling.py::test_off_is_the_default_and_a_whole_mesh_cell_changes_nothing",
+]
+fdf = ["Grid.CellSampling", "JSiesta.Grid.CellSampling.SCF"]
+python = ["grid_cell_sampling", "grid_cell_sampling_scf"]
+spin = [1, 2]
+forces_stress = true
+docs = ["user_guide/performance", "user_guide/fdf_reference", "user_guide/siesta_differences"]
+limitations = [
+  "One point (the centre of the mesh cell) reduces the egg-box ripple of an O atom at 150 Ry 30 times (energy 2.6 to 0.085 meV, force 0.12 to 0.004 eV/Å peak to peak); each point costs one more mesh pass per SCF iteration in jsiesta's mode, and one more mesh evaluation after the SCF in SIESTA's.",
+  "SIESTA's mode (``JSiesta.Grid.CellSampling.SCF F``) gives forces and stress that are not derivatives of the reported energy (2.6e-3 eV/Å for H2O at 100 Ry); the output says so.",
+  "Not with ``JSiesta.UseSymmetry``, non-collinear spin or spin-orbit, hybrid or meta-GGA functionals, rVV10, a slab dipole correction or an external field, nor with the Kerker preconditioner in jsiesta's mode: these stop with an input error.",
+  "The dipole is that of the undisplaced mesh (SIESTA averages it); a malformed line of the block is an error (SIESTA skips it).",
+  "More than three points in jsiesta's mode exceed the cache of mesh plans of the C++ kernels: 7 points cost 13 instead of 8 times the mesh work per iteration.",
+]
+since = "0.1.0"
 
 [[feature]]
 id = "validation-ci"
@@ -1261,12 +1361,23 @@ docs = ["development/index"]
 
 [[feature]]
 id = "kerker"
-name = "Kerker-type preconditioner"
+name = "Kerker preconditioner"
 category = "scf"
-summary = "A preconditioner of the mixing against charge sloshing in large cells and metals."
-status = "planned"
-phase = 2
-workaround = "The adaptive controller; a smaller ``SCF.Mixer.Weight`` by hand."
+summary = "Hamiltonian mixing of the mesh potential with a Kerker filter on the long-wavelength part of the residual, against charge sloshing in metals and slabs in long cells; off by default."
+status = "self-consistent"
+tolerance = "same energy, forces and stress as the default mixer to the SCF tolerances; fewer iterations on a bare Si(001) slab; bit for bit the default when off"
+tests = [
+  "tests/test_scf_mixing_preconditioner.py",
+]
+fdf = ["JSiesta.Mix.Kerker.q0sq", "JSiesta.Mix.Kerker.Floor"]
+python = ["kerker_q0sq_ry", "kerker_floor"]
+docs = ["user_guide/troubleshooting", "user_guide/fdf_reference"]
+limitations = [
+  "Off by default: it saves a few iterations on long metallic cells and slabs (Si(001) 16 layers 24 to 16, V 1x8 9 to 6) and costs one or two on bulk Si and a water layer; no gain on a 32-layer slab beyond 36 to 33.",
+  "``nspin`` 1 and 2, LDA and GGA without exact exchange, ``SCF.Mix Hamiltonian`` only; one more mesh pass per iteration.",
+  "No external reference: SIESTA has no preconditioner for Hamiltonian or density-matrix mixing.",
+]
+since = "0.1.0"
 
 [[feature]]
 id = "iterative-eigensolver"
@@ -1343,9 +1454,24 @@ workaround = "rVV10 or DFT-D3(BJ)."
 id = "electric-field"
 name = "External electric field"
 category = "calculations"
-summary = "No external field."
-status = "not-planned"
-workaround = "None."
+summary = "A uniform field along the normal of a slab (``%block ExternalElectricField``), as a saw-tooth potential with the cut in the vacuum, with the dipole correction by default as in SIESTA."
+status = "self-consistent"
+tolerance = "forces and stress against finite differences: change caused by a 0.5 V/Å field 5.6e-6 eV/Å and 4.9e-7 eV/Å³ from the differences"
+tests = [
+  "tests/test_slab_dipole_correction.py::test_forces_and_stress_against_finite_differences",
+  "tests/test_slab_dipole_correction.py::test_inputs_the_correction_cannot_honour_are_errors",
+  "tests/test_slab_dipole_correction.py::test_fdf_keywords_follow_siesta",
+]
+fdf = ["ExternalElectricField"]
+python = ["external_field_v_ang"]
+spin = [1]
+forces_stress = true
+docs = ["user_guide/slabs_molecules_charged", "user_guide/fdf_reference"]
+limitations = [
+  "Slabs only, and only along the normal of the slab: a field on a molecule or solid, or an in-plane component, is an error (SIESTA allows a field on molecules).",
+  "Not with ``use_symmetry=True``. Not compared with SIESTA's numbers with a field.",
+]
+since = "0.1.0"
 
 [[feature]]
 id = "mpi"

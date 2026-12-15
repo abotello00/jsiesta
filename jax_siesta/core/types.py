@@ -35,6 +35,7 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 BOHR_TO_ANGSTROM: float = 0.529177210903
 ANGSTROM_TO_BOHR: float = 1.0 / BOHR_TO_ANGSTROM
@@ -104,6 +105,11 @@ class Structure:
         - ``cell`` shape is ``(3, 3)``; volume ``abs(det(cell)) > 0``.
         - ``positions`` shape is ``(n_atoms, 3)``.
         - ``species_indices`` tuple length equals ``n_atoms``.
+        - ``pbc[i] == False`` declares the lattice direction ``a_i`` a vacuum direction: the sparse pattern, the
+          Kleinman-Bylander and neutral-atom pair terms and DFT-D3 omit the images along it. The mesh and the
+          Poisson solver stay periodic, so the two treatments agree only if nothing reaches across that boundary;
+          ``run_scf`` raises otherwise (``jax_siesta.grid.electrostatics.check_open_boundaries``). A declared vacuum
+          direction is also a vacuum direction for the dipole and the charged-cell analysis.
 
     SIESTA Mapping:
         Replaces ``ucell``, ``xa``, ``isa``, ``iza``, and ``na_u`` in ``siesta_geom.F90``.
@@ -430,6 +436,12 @@ class SCFConfig:
         - ``hfx_n_gauss`` (Gaussians per orbital shell) and ``hfx_screen_tol`` (screening of the four-centre
           integrals, Hartree) are used only when ``xc_functional`` is a hybrid. ``hfx_pattern_scale >= 1`` extends
           the sparse pattern to orbital pairs within that multiple of the sum of their radii.
+        - ``net_charge`` is the charge of the cell in units of ``e`` (positive: electrons removed); the periodic
+          Hartree term then implies a uniform compensating background (``jax_siesta.grid.electrostatics``).
+        - ``slab_dipole_correction`` (SIESTA ``Slab.DipoleCorrection``) and ``external_field_v_ang`` (Cartesian,
+          V/Ang, SIESTA ``ExternalElectricField``; ``None`` or an all-zero vector means no field) act only on a slab:
+          vacuum along exactly one lattice vector, which must be normal to the other two, and a field along that
+          normal. Both default to off; then the electrostatics is the periodic one.
         - ``occupation_function`` is stored in canonical form (``"fd"``, ``"gaussian"``, ``"mp"``, ``"cold"``; any
           spelling of ``OCCUPATION_ALIASES`` is accepted); ``mp_order`` in ``0..MAX_MP_ORDER`` is used by ``"mp"``
           only (order 0 is Gaussian smearing). The smearing width of every function is ``electronic_temp_ha``
@@ -439,6 +451,22 @@ class SCFConfig:
         - ``mixer_variant in ("tikhonov", "pulay", "broyden", "adiis")``; ``"adiis"`` requires
           ``mix_target == "Hamiltonian"``. (Until D-022 ``"adiis"``/``"broyden"`` were Pulay with a different diagonal
           shift and raised ``NotImplementedError``.)
+        - ``kerker_q0sq_ry`` (:math:`q_0^2` in Bohr\\ :sup:`-2`, i.e. Ry; ``JSiesta.Mix.Kerker.q0sq``) switches on the
+          Kerker preconditioner of ``jax_siesta.scf.preconditioner`` when positive: the mesh potential is mixed and
+          the charge part of the residual step is multiplied by :math:`(q^2 + p_{\\min} q_0^2)/(q^2 + q_0^2)` with
+          :math:`p_{\\min}` = ``kerker_floor`` in ``[0, 1)``. It needs ``mix_target == "Hamiltonian"``, a mixer other
+          than ``"adiis"`` and ``nspin`` 1 or 2 (and, checked by ``run_scf``, an LDA or GGA functional without exact
+          exchange). The default 0 is the unpreconditioned mixing, bit for bit.
+        - ``grid_cell_sampling`` (SIESTA ``%block Grid.CellSampling``) lists rigid displacements of the atoms in
+          units of the mesh cell vectors, the origin excluded (it is always part of the average); the mesh terms of
+          the energy, forces and stress are averaged over the origin and these points at the final density matrix
+          (``jax_siesta.grid.mesh.grid_cell_displacements``). With ``grid_cell_sampling_scf`` (default) the
+          Hamiltonian of every SCF iteration is that average too, so the forces and stress remain derivatives of the
+          reported energy; with ``False`` (SIESTA's way, ``JSiesta.Grid.CellSampling.SCF F``) they are averages at a
+          density matrix that is self-consistent for the undisplaced mesh only, and not derivatives of the reported
+          energy. The empty default of ``grid_cell_sampling`` is no sampling, bit for bit. Refused with ``use_symmetry``,
+          ``nspin`` 4 and 8, the slab dipole correction or a field, rVV10, and (in the SCF) the Kerker
+          preconditioner; ``run_scf`` also refuses hybrid and meta-GGA functionals.
         - The field defaults (``mesh_cutoff_ry`` 150 Ry, ``xc_functional`` PBE) are low-level defaults of the
           developer API and its tests. They are not the user-facing defaults. ``Calculation.from_fdf`` and
           ``Calculation.from_structure`` take theirs from ``jax_siesta.app.defaults.USER_DEFAULTS`` (300 Ry, LDA,
@@ -479,9 +507,47 @@ class SCFConfig:
     hfx_n_gauss: int = 5
     hfx_screen_tol: float = 1e-7
     hfx_pattern_scale: float = 1.0
+    slab_dipole_correction: bool = False
+    external_field_v_ang: tuple[float, float, float] | None = None
+    kerker_q0sq_ry: float = 0.0
+    kerker_floor: float = 0.0
+    grid_cell_sampling: tuple[tuple[float, float, float], ...] = ()
+    grid_cell_sampling_scf: bool = True
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        self._check_grid_cell_sampling()
+        for name in ("kerker_q0sq_ry", "kerker_floor"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not np.isfinite(float(value)):
+                raise ValueError(f"{name}={value!r} must be a finite number.")
+            object.__setattr__(self, name, float(value))
+        if self.kerker_q0sq_ry < 0.0:
+            raise ValueError(f"kerker_q0sq_ry={self.kerker_q0sq_ry!r} must be >= 0 (0 switches the preconditioner off).")
+        if not 0.0 <= self.kerker_floor < 1.0:
+            raise ValueError(f"kerker_floor={self.kerker_floor!r} must be in [0, 1).")
+        if self.kerker_q0sq_ry > 0.0:
+            if self.mix_target != "Hamiltonian":
+                raise ValueError(
+                    "The Kerker preconditioner (kerker_q0sq_ry > 0) acts on the mesh potential of Hamiltonian mixing; "
+                    f"mix_target={self.mix_target!r} is not supported with it."
+                )
+            if self.mixer_variant == "adiis":
+                raise ValueError("The Kerker preconditioner (kerker_q0sq_ry > 0) is not available with mixer_variant='adiis'.")
+            if self.nspin not in (1, 2):
+                raise ValueError(
+                    f"The Kerker preconditioner (kerker_q0sq_ry > 0) is implemented for nspin 1 and 2, not nspin={self.nspin}."
+                )
+        if not isinstance(self.slab_dipole_correction, (bool, np.bool_)):
+            raise ValueError(f"slab_dipole_correction={self.slab_dipole_correction!r} must be True or False.")
+        object.__setattr__(self, "slab_dipole_correction", bool(self.slab_dipole_correction))
+        if self.external_field_v_ang is not None:
+            vec = tuple(float(x) for x in np.asarray(self.external_field_v_ang, dtype=np.float64).reshape(-1))
+            if len(vec) != 3 or not all(np.isfinite(vec)):
+                raise ValueError(
+                    f"external_field_v_ang={self.external_field_v_ang!r} must be three finite numbers (V/Ang, Cartesian)."
+                )
+            object.__setattr__(self, "external_field_v_ang", vec if any(vec) else None)
         if self.nspin not in (1, 2, 4, 8):
             raise ValueError(f"Unsupported nspin={self.nspin}; expected one of (1, 2, 4, 8).")
         if self.mesh_criterion not in ("jsiesta", "siesta"):
@@ -513,6 +579,49 @@ class SCFConfig:
                     f"this one has nspin={self.nspin}. SIESTA likewise fixes the spin only for collinear spin."
                 )
             object.__setattr__(self, "fixed_spin_moment", float(self.fixed_spin_moment))
+
+    def _check_grid_cell_sampling(self) -> None:
+        """Normalise ``grid_cell_sampling`` to float triples and refuse the combinations it does not support."""
+        try:
+            pts = tuple(
+                tuple(float(x) for x in np.asarray(p, dtype=np.float64).reshape(-1)) for p in self.grid_cell_sampling
+            )
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"grid_cell_sampling={self.grid_cell_sampling!r} must be a sequence of (f1, f2, f3) fractions of the "
+                "mesh cell vectors."
+            ) from None
+        if any(len(p) != 3 or not all(np.isfinite(p)) for p in pts):
+            raise ValueError(
+                f"grid_cell_sampling={self.grid_cell_sampling!r} must be a sequence of three finite numbers per point "
+                "(fractions of the mesh cell vectors)."
+            )
+        object.__setattr__(self, "grid_cell_sampling", pts)
+        if not isinstance(self.grid_cell_sampling_scf, (bool, np.bool_)):
+            raise ValueError(f"grid_cell_sampling_scf={self.grid_cell_sampling_scf!r} must be True or False.")
+        object.__setattr__(self, "grid_cell_sampling_scf", bool(self.grid_cell_sampling_scf))
+        if not pts:
+            return
+        what = "Grid-cell sampling (grid_cell_sampling, %block Grid.CellSampling)"
+        if self.use_symmetry:
+            raise ValueError(
+                f"{what} cannot be combined with use_symmetry: a displaced mesh is not mapped onto itself by the "
+                "operations with fractional translations, so the symmetrised mesh quantities would be wrong. Switch "
+                "the symmetry off (JSiesta.UseSymmetry F)."
+            )
+        if self.nspin not in (1, 2):
+            raise ValueError(f"{what} is implemented and tested for nspin 1 and 2, not nspin={self.nspin}.")
+        if self.slab_dipole_correction or self.external_field_v_ang is not None:
+            raise ValueError(
+                f"{what} is not available with the slab dipole correction or an external field (not tested)."
+            )
+        if str(self.dispersion).upper() == "RVV10":
+            raise ValueError(f"{what} is not available with the rVV10 dispersion (not tested).")
+        if self.grid_cell_sampling_scf and float(self.kerker_q0sq_ry) > 0.0:
+            raise ValueError(
+                f"{what} inside the SCF (grid_cell_sampling_scf) cannot be combined with the Kerker preconditioner: "
+                "it mixes one mesh potential, and the sampled Hamiltonian is an average over displaced meshes."
+            )
 
 
 @_register_dataclass_pytree
@@ -624,6 +733,21 @@ class Observables:
           the estimate of :math:`E` at zero smearing width (``jax_siesta.scf.occupations.extrapolation_weights``;
           ``None`` for observables built by hand).
         - ``fermi_levels_spin_ha`` is ``(mu_up, mu_down)`` for a fixed spin moment, else ``None``.
+        - ``e_dipole_ha`` is the energy of the slab dipole correction and of an external field
+          (``jax_siesta.grid.electrostatics.slab_dipole_terms``); it is part of ``total_energy_ha`` and of the
+          energy the forces and stress derive from, and not of ``e_hartree_ha``. ``slab_dipole_e_bohr`` is the dipole
+          of the cell along the slab normal that it was computed from (``None`` without correction or field).
+        - ``e_madelung_ha`` is the Madelung correction :math:`-q^2 E_M` of a charged isolated system. It is added
+          to ``total_energy_ha``, ``final_post_scf_free_e_ha``, ``harris_energy_ha`` and
+          ``energy_extrapolated_ha`` only when ``madelung_applied``; it depends on the cell only, so it has no force,
+          and its strain derivative is not in the stress.
+        - With grid-cell sampling (``SCFConfig.grid_cell_sampling``) ``grid_cell_samples`` is the number of mesh
+          positions averaged (the origin included) and ``grid_cell_sampling_mode`` is ``"scf"`` (the SCF used the
+          averaged Hamiltonian: forces and stress are derivatives of the averaged energy) or ``"post_scf"``
+          (SIESTA's way: energy, forces and stress are averages at the density matrix of the undisplaced mesh, and
+          the forces are not derivatives of the reported energy); ``"off"`` without sampling.
+          ``grid_cell_force_spread_ha_per_bohr`` is the largest deviation of a sampled mesh force component from
+          the average (SIESTA prints it as "Max (sampled force - avg. force)"); ``None`` without sampling.
 
     SIESTA Mapping:
         Consolidates ``m_energies``, ``post_scf_work``, ``compute_energies``,
@@ -663,6 +787,13 @@ class Observables:
     metadata: dict[str, Any] = field(default_factory=dict)
     energy_extrapolated_ha: jax.Array | None = None
     fermi_levels_spin_ha: jax.Array | None = None
+    e_dipole_ha: float = 0.0
+    slab_dipole_e_bohr: float | None = None
+    e_madelung_ha: float = 0.0
+    madelung_applied: bool = False
+    grid_cell_samples: int = 1
+    grid_cell_sampling_mode: str = "off"
+    grid_cell_force_spread_ha_per_bohr: float | None = None
 
     _pytree_children = (
         "last_scf_free_e_ha",

@@ -483,7 +483,7 @@ SCF.H.Tolerance 1e-6 eV
 """
 
 
-@pytest.mark.external_refs("siesta_bin")
+@pytest.mark.frozen_reference("h_sc_occupations")
 @pytest.mark.parametrize("occ", ["FD", "MP", "Cold"])
 def test_occupation_functions_against_siesta(occ: str, tmp_path: Path, record_residuals) -> None:
     """Simple cubic H (2.4 Ang, SZ, LDA, k 12^3, 0.2 eV, ``OccupationFunction`` FD / MP / Cold) in SIESTA 5.4.2 and in
@@ -502,7 +502,7 @@ def test_occupation_functions_against_siesta(occ: str, tmp_path: Path, record_re
     fdf = _SC_H_FDF + f"OccupationFunction {occ}\n"
     (tmp_path / "h.fdf").write_text(fdf)
     (tmp_path / "H.psml").write_bytes((PSEUDOS / "H.psml").read_bytes())
-    out = run_siesta_directory(tmp_path, "h.fdf", timeout=600).read_text()
+    out = run_siesta_directory(tmp_path, "h.fdf", timeout=600, reference=f"h_sc_occupations/{occ}").read_text()
     num = r"([-+0-9.eE]+)"
     e_s = float(re.findall(r"siesta:\s+Total =\s+" + num, out)[-1])
     f_s = float(re.findall(r"siesta: FreeEng =\s+" + num, out)[-1])

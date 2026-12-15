@@ -770,3 +770,29 @@
 - Open: recompilation per geometry with
   symmetry; tutorials and quickstart output to be executed again; knowledge graph; licence.
 
+## 2026-12-14: Phase 2 of the review plan, first part (D-083)
+
+- Radial tables of generated species: measured, then spline tables at fixed spacing and the neutral-atom
+  construction on the logarithmic grid. Energies of generated bases move (H2O +22 meV, V +96 meV per atom, Si
+  +0.14 meV per atom). The Si offset against SIESTA is SIESTA's local charge against its V_NA table.
+- Dipole moment, slab dipole correction, field along a slab normal, Madelung correction for isolated ions,
+  `pbc=False` checked. New tests `test_radial_tabulation.py`, `test_dipole.py`, `test_slab_dipole_correction.py`,
+  `test_charged_cells.py`; example `examples/water_layer`.
+- Open: V forces against finite differences; tutorials and example outputs to be executed again.
+- Force discrepancy of V traced to the mesh cut of the orbitals between table nodes and fixed (D-084).
+- Kerker preconditioner (off by default) with a benchmark of iterations against cell length; no recompilation
+  per geometry with symmetry (D-085).
+- SIESTA references frozen in the repository; new comparisons for V, Sr, O2, SrO, diamond (D-086).
+- Grid-plan build without the memory peak, pattern builder, threads, `make bench` (D-087). `cpp/build` rebuilt
+  (Release); the previous library is not kept.
+- Open: diamond pair term under strain; V forces against SIESTA at 200 Ry; SCF memory of Si216 DZP; tutorials.
+- Differences with SIESTA traced (D-088): pair term through SIESTA's `chlocal`; on-site kinetic integrals cut
+  at k = 60 here and mis-tabulated in SIESTA; SIESTA's V forces not variational. No code changed.
+- Open: on-site kinetic integral with the boundary term in the basis gradient; the m sign in `io/siesta_files.py`;
+  grid-cell sampling; tutorials.
+- Sign (-1)^m of SIESTA's harmonics applied in the DM and NetCDF readers and writers (D-089); files
+  exchanged with SIESTA before this were wrong for p and d orbitals.
+- Grid-cell sampling (D-090), averaged in the SCF by default, SIESTA's post-SCF average as an option.
+- On-site kinetic elements from the radial integral, with the end term in the basis gradient (D-091).
+- Full suite on the tree with D-083 to D-091: 575 passed, 46 skipped, 1 expected failure; Sphinx, ruff, mypy clean.
+  Not committed. Open: tutorials and example outputs, knowledge graph, GPU, CI job, licence.

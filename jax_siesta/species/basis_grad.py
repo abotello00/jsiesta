@@ -20,7 +20,12 @@ Algorithm:
     functions of the cut-off radii, of the soft-confinement depth and of its inner radius, and their tangents
     are a forward-mode Jacobian. Each tangent is added to the species as an extra radial function. The
     Hamiltonian and the overlap are built once in this extended basis with the existing two-centre and grid
-    kernels, and their blocks between tangents and orbitals are contracted with :math:`D` and :math:`E`.
+    kernels, and their blocks between tangents and orbitals are contracted with :math:`D` and :math:`E`. The on-site
+    kinetic elements are radial integrals up to the cut-off radius (``integrals/two_center.onsite_kinetic_radial``,
+    D-088), which the evaluator takes for orbitals, zero at their radius. A tangent along a radius is not,
+    :math:`\partial_{r_c} R(r_c^-) = -R'(r_c^-)`, so its on-site elements are taken again with that end open; the end
+    term of the integral then supplies the derivative of the upper limit, :math:`\tfrac12 R'(r_c)^2 r_c^2` per
+    orbital (Si 3s: 4.5e-5 Ha), which the elements of a tangent forced to zero at the radius get wrong by as much.
 
 Invariants:
     - Every shell has soft confinement, :math:`V_0 > 0` (D-074).
@@ -54,10 +59,23 @@ from jax_siesta.grid.mesh import (
     neutral_atom_grid_differentiable,
     rhoofd_differentiable,
 )
-from jax_siesta.integrals.two_center import TwoCenterEvaluator, _neutral_atom_pair_terms, neutral_atom_density_two_center
+from jax_siesta.integrals.two_center import (
+    TwoCenterEvaluator,
+    _neutral_atom_pair_terms,
+    neutral_atom_density_two_center,
+    onsite_kinetic_radial,
+)
 from jax_siesta.observables.forces import StaticObservableEvaluator
 from jax_siesta.scf.driver import _grid_hamiltonian_and_energies, build_h0_sparse, run_scf
-from jax_siesta.species.pao_generator import ShellBasisSpec, SpeciesBasisSpec, generate_species_from_psml
+from jax_siesta.species.pao_generator import (
+    NA_TABLE_SPACING_BOHR,
+    PAO_TABLE_SPACING_BOHR,
+    ShellBasisSpec,
+    SpeciesBasisSpec,
+    _spline_on_support,
+    _uniform_table_grid,
+    generate_species_from_psml,
+)
 from jax_siesta.species.psml import PSMLBasisLoader, build_sparse_pattern
 from jax_siesta.xc.functional import LibxcFFIEvaluator, exact_exchange_spec
 
@@ -67,6 +85,7 @@ _EV_PER_BOHR3_PER_GPA: float = 6.79786184348648780e-5 / 7.34986443513115789e-2
 # Scaled radial grid x_i = beta (exp(a i) - 1), i = 0..N, with x_N = 1; a shell uses r_i = r_c x_i. With N = 400 and
 # beta = 2.5e-4 the first spacing at r_c = 5.5 Bohr is that of the generator's logarithmic grid (1.4e-3 Bohr, a = 0.021).
 _NA_TAPER_BOHR = 0.2  # width of the taper that ends V_NA at the largest cut-off radius
+_NA_SUBDIVISION = 4  # points of the Hartree quadrature per interval of the neutral-atom table (even)
 _N_SCALED = 400
 _BETA = 2.5e-4
 _A_SCALED = float(np.log(1.0 + 1.0 / _BETA) / _N_SCALED)
@@ -150,7 +169,7 @@ class AtomReference:
     kb_rcut_max: float
     param_names: tuple[str, ...]
     table_radius: float = 8.0
-    n_table: int = 481
+    n_table: int = 1601
 
 
 def atom_reference(
@@ -160,7 +179,7 @@ def atom_reference(
     ionic_charge: float = 0.0,
     symbol: str | None = None,
     table_radius: float = 8.0,
-    n_table: int = 481,
+    n_table: int | None = None,
 ) -> AtomReference:
     r"""Free-atom potentials of a species as splines, for the continuous generator.
 
@@ -180,7 +199,8 @@ def atom_reference(
         symbol: Species label; the element symbol of the file by default.
         table_radius: End of the orbital tables in Bohr, an upper bound of every cut-off radius. It is fixed so
             that the radii of the table points do not move with the parameters.
-        n_table: Points of the orbital tables.
+        n_table: Points of the orbital tables; by default the spacing is at most ``PAO_TABLE_SPACING_BOHR``, as in
+            ``generate_species_from_psml`` (D-083; it was 481 points, 1/60 Bohr).
 
     Returns:
         The :class:`AtomReference` of the species.
@@ -271,7 +291,7 @@ def atom_reference(
         kb_rcut_max=float(max(template.kb_rcut, default=4.0)),
         param_names=tuple(names),
         table_radius=float(table_radius),
-        n_table=int(n_table),
+        n_table=int(n_table) if n_table is not None else _uniform_table_grid(table_radius, PAO_TABLE_SPACING_BOHR, 2).size,
     )
 
 
@@ -367,14 +387,18 @@ def _polarization(
 
 
 def _species_tables_impl(
-    theta: jax.Array, consts: dict[str, Any], r_pao: jax.Array, r_unif: jax.Array, v_loc_u: jax.Array,
+    theta: jax.Array, consts: dict[str, Any], r_pao: jax.Array, r_unif: jax.Array, r_aux: jax.Array, v_loc_u: jax.Array,
     static: tuple[tuple[int, int, int, int, float, int, int, int], ...],
 ) -> tuple[jax.Array, jax.Array, jax.Array]:  # fmt: skip
-    """Orbital tables on ``r_pao`` and neutral-atom density and potential on ``r_unif`` for the parameters ``theta``."""
+    """Orbital tables on ``r_pao`` and neutral-atom density and potential on ``r_unif`` for the parameters ``theta``.
+
+    ``r_aux`` is ``r_unif`` with ``_NA_SUBDIVISION`` intervals per interval (for the Hartree potential).
+    """
     x = consts["x"]
     rows = []
     pol_rows = []
     rho_atm = jnp.zeros_like(r_unif)
+    rho_aux = jnp.zeros_like(r_aux)
     max_rc = jnp.zeros(())
     pos = 0
     for i_sh, (_, l_q, n_zeta, node, occ, n_kb, n_pol, n_kb_pol) in enumerate(static):
@@ -397,6 +421,7 @@ def _species_tables_impl(
         rows.append(phi1(r_pao))
         if occ > 0.0:
             rho_atm = rho_atm + (occ / (4.0 * jnp.pi)) * phi1(r_unif) ** 2
+            rho_aux = rho_aux + (occ / (4.0 * jnp.pi)) * phi1(r_aux) ** 2
         for z in range(1, n_zeta):
             # split zeta: phi_1 minus the parabola r^l (c1 r^2 + c2) that matches its value and slope at rc_z (fit_parabola)
             rcz = rcs[z]
@@ -411,17 +436,32 @@ def _species_tables_impl(
             wz = rcz * _A_SCALED * (x + _BETA)
             norm2 = jnp.sum((phi_z(rz[1:-1]) * rz[1:-1]) ** 2 * wz[1:-1])
             rows.append(phi_z(r_pao) / jnp.sqrt(norm2))
-    # neutral-atom density of the first-zeta orbitals with the occupations of the neutral atom, and its potential
-    dr = jnp.diff(r_unif)
+    # Neutral-atom density of the first-zeta orbitals with the occupations of the neutral atom, and its potential. The
+    # trapezoid rule on the table itself carried an error of order h^2 in V_H (21 meV for H2O, D-083); it is evaluated
+    # on four times finer points, with Richardson's extrapolation of the trapezoid rule at h and 2 h (order h^4), and
+    # read at the table points.
+    n_sub = (r_aux.shape[0] - 1) // (r_unif.shape[0] - 1)
 
     def _trapz(fv: jax.Array) -> jax.Array:
-        return 0.5 * (fv[:-1] + fv[1:]) * dr
+        return 0.5 * (fv[:-1] + fv[1:]) * jnp.diff(r_unif)
 
-    q_atm = jnp.sum(_trapz(4.0 * jnp.pi * r_unif**2 * rho_atm))
-    rho_na = rho_atm * (consts["z_val"] / q_atm)
-    q_in = jnp.concatenate([jnp.zeros(1), jnp.cumsum(_trapz(4.0 * jnp.pi * r_unif**2 * rho_na))])
-    t_out = jnp.concatenate([jnp.cumsum(_trapz(4.0 * jnp.pi * r_unif * rho_na)[::-1])[::-1], jnp.zeros(1)])
-    vh = jnp.concatenate([t_out[:1], q_in[1:] / r_unif[1:] + t_out[1:]])
+    def _cumulative(fv: jax.Array, x: jax.Array) -> jax.Array:
+        return jnp.concatenate([jnp.zeros(1), jnp.cumsum(0.5 * (fv[:-1] + fv[1:]) * jnp.diff(x))])
+
+    def _richardson(fv: jax.Array) -> jax.Array:
+        fine = _cumulative(fv, r_aux)[::2]
+        return (4.0 * fine - _cumulative(fv[::2], r_aux[::2])) / 3.0
+
+    q_unif = jnp.sum(_trapz(4.0 * jnp.pi * r_unif**2 * rho_atm))
+    rho_na = rho_atm * (consts["z_val"] / q_unif)
+    q_in = _richardson(4.0 * jnp.pi * r_aux**2 * rho_aux)
+    rho_scale = consts["z_val"] / q_in[-1]
+    q_in = q_in * rho_scale
+    p_out = _richardson(4.0 * jnp.pi * r_aux * rho_aux) * rho_scale
+    t_out = p_out[-1] - p_out
+    r_half = r_aux[::2]
+    vh_half = jnp.concatenate([t_out[:1], q_in[1:] / r_half[1:] + t_out[1:]])
+    vh = vh_half[:: n_sub // 2]
     # V_NA ends at the largest cut-off radius. Beyond it V_H = Z / r exactly, and what is cut is the remainder
     # V_loc + Z / r. A cut at a table point makes the energy jump whenever the radius passes a point (1 meV for the
     # Si fixture, whose remainder is 1e-4 Ha there), so the cut is a taper of fixed width. It is the cubic step
@@ -433,15 +473,15 @@ def _species_tables_impl(
 
 
 @partial(jax.jit, static_argnames=("static",))
-def _species_tables(theta, consts, r_pao, r_unif, v_loc_u, *, static):  # type: ignore[no-untyped-def]
+def _species_tables(theta, consts, r_pao, r_unif, r_aux, v_loc_u, *, static):  # type: ignore[no-untyped-def]
     """Compiled :func:`_species_tables_impl`."""
-    return _species_tables_impl(theta, consts, r_pao, r_unif, v_loc_u, static)
+    return _species_tables_impl(theta, consts, r_pao, r_unif, r_aux, v_loc_u, static)
 
 
 @partial(jax.jit, static_argnames=("static",))
-def _species_tables_jac(theta, consts, r_pao, r_unif, v_loc_u, *, static):  # type: ignore[no-untyped-def]
+def _species_tables_jac(theta, consts, r_pao, r_unif, r_aux, v_loc_u, *, static):  # type: ignore[no-untyped-def]
     """Forward-mode Jacobian of the tables in ``theta`` at fixed radial grids (last axis is the parameter)."""
-    return jax.jacfwd(lambda t: _species_tables_impl(t, consts, r_pao, r_unif, v_loc_u, static))(theta)
+    return jax.jacfwd(lambda t: _species_tables_impl(t, consts, r_pao, r_unif, r_aux, v_loc_u, static))(theta)
 
 
 def _radial_grids(atom: AtomReference, theta: np.ndarray) -> tuple[Any, ...]:
@@ -463,13 +503,14 @@ def _radial_grids(atom: AtomReference, theta: np.ndarray) -> tuple[Any, ...]:
     rcuts += pol_rcuts
     if max_rc > atom.table_radius:
         raise ValueError(f"{atom.symbol}: cut-off radius {max_rc:.3f} Bohr exceeds the table radius {atom.table_radius} Bohr.")
-    # both grids are independent of the parameters
+    # the grids are independent of the parameters; spacings as in generate_species_from_psml (D-083)
     r_pao = np.linspace(0.0, atom.table_radius, atom.n_table)
-    r_unif = np.linspace(0.0, max(max(atom.table_radius, atom.kb_rcut_max) + 0.5, 8.0), 401)
+    r_unif = _uniform_table_grid(max(max(atom.table_radius, atom.kb_rcut_max) + 0.5, 8.0), NA_TABLE_SPACING_BOHR, 401)
+    r_aux = np.linspace(0.0, float(r_unif[-1]), _NA_SUBDIVISION * (r_unif.size - 1) + 1)
     r_log = atom.log_r
-    v_loc_u = np.where(r_unif <= r_log[-1], np.interp(r_unif, r_log, atom.v_loc), -atom.z_val / np.maximum(r_unif, 1e-12))
-    rho_core_u = np.maximum(np.interp(r_unif, r_log, atom.rho_core, right=0.0), 0.0)
-    return rcuts, max_rc, r_pao, r_unif, v_loc_u, rho_core_u
+    v_loc_u = np.where(r_unif <= r_log[-1], _spline_on_support(r_log, atom.v_loc, r_unif), -atom.z_val / np.maximum(r_unif, 1e-12))
+    rho_core_u = np.maximum(_spline_on_support(r_log, atom.rho_core, r_unif), 0.0)
+    return rcuts, max_rc, r_pao, r_unif, r_aux, v_loc_u, rho_core_u
 
 
 def continuous_species(
@@ -512,8 +553,8 @@ def continuous_species(
     cached = _SPECIES_CACHE.get(key)
     if cached is not None and cached[0] is atom:
         return cached[1], cached[2]
-    rcuts, max_rc, r_pao, r_unif, v_loc_u, rho_core_u = _radial_grids(atom, theta)
-    args = (jnp.asarray(theta), atom.consts, jnp.asarray(r_pao), jnp.asarray(r_unif), jnp.asarray(v_loc_u))
+    rcuts, max_rc, r_pao, r_unif, r_aux, v_loc_u, rho_core_u = _radial_grids(atom, theta)
+    args = (jnp.asarray(theta), atom.consts, jnp.asarray(r_pao), jnp.asarray(r_unif), jnp.asarray(r_aux), jnp.asarray(v_loc_u))
     pao, rho_na, v_na = _species_tables(*args, static=atom.static)
     pol = [s for s in atom.shells if s.n_polarization]
     pao_l = tuple(s.l for s in atom.shells for _ in range(s.n_zeta)) + tuple(s.l + 1 for s in pol)
@@ -632,6 +673,42 @@ class _NeutralAtomDensityPairs:
             total += dv_hat * self.n_hat[b] * self.structure_factor[(i_sp, b)]
             total += self.v_hat[b] * dn_hat * self.structure_factor[(b, i_sp)]
         return float(np.trapezoid(self.k**2 * total, self.k) / (2.0 * np.pi**2))
+
+
+def _tangent_onsite_kinetic(tc_x: Any, basis_x: Any, pat_x: Any, n_radial: tuple[int, ...]) -> Any:
+    """On-site kinetic elements between a tangent and an orbital with the tangent's open end (``vanishes=False``).
+
+    The evaluator treats every radial function as an orbital, zero at its radius. A tangent along that radius is
+    :math:`-R'(r_c)` there; :func:`onsite_kinetic_radial` with ``vanishes=False`` for it adds the end term that carries
+    the derivative of the upper limit of the on-site integral. ``n_radial[s]`` is the number of orbitals (not tangents)
+    of species ``s``; radial functions from that index on are tangents.
+    """
+    src, dst = np.asarray(pat_x.src_orb), np.asarray(pat_x.dst_unit_orb)
+    vec = np.asarray(pat_x.edge_vectors, dtype=np.float64)
+    o_sp, o_sh, o_l, o_m, o_atom = (np.asarray(getattr(basis_x, a)) for a in ("orb_species", "orb_shell", "orb_l", "orb_m", "orb_atom"))
+    tan = o_sh >= np.asarray(n_radial)[o_sp]
+    sel = np.nonzero(
+        (np.einsum("ea,ea->e", vec, vec) == 0.0) & (o_atom[src] == o_atom[dst]) & (tan[src] ^ tan[dst])
+        & (o_l[src] == o_l[dst]) & (o_m[src] == o_m[dst])
+    )[0]  # fmt: skip
+    if sel.size == 0:
+        return tc_x
+    kinetic = np.array(tc_x.kinetic, dtype=np.float64)
+    values: dict[tuple[int, int, int], float | None] = {}
+    for e in sel:
+        i, j = int(src[e]), int(dst[e])
+        key = (int(o_sp[i]), int(o_sh[i]), int(o_sh[j]))
+        if key not in values:
+            sp = basis_x.species[key[0]]
+            vals = np.asarray(sp.pao_values, dtype=np.float64)
+            values[key] = onsite_kinetic_radial(
+                float(sp.pao_r[-1]), float(sp.pao_rcut[key[1]]), float(sp.pao_rcut[key[2]]), int(o_l[i]), vals[key[1]],
+                vals[key[2]], vanishes_a=not bool(tan[i]), vanishes_b=not bool(tan[j]),
+            )  # fmt: skip
+        value = values[key]
+        if value is not None:
+            kinetic[e] = value
+    return dataclasses.replace(tc_x, kinetic=jnp.asarray(kinetic))
 
 
 def _edge_keys(src: np.ndarray, dst: np.ndarray, shifts: np.ndarray, n_orb: int) -> np.ndarray:
@@ -769,6 +846,7 @@ def basis_enthalpy_and_gradient(
     basis_x = loader.build_basis(structure, sp_ext, include_soc_projectors=False)
     pat_x = build_sparse_pattern(structure, basis_x)
     tc_x = tc_eval.evaluate(structure, basis_x, pat_x, config)
+    tc_x = _tangent_onsite_kinetic(tc_x, basis_x, pat_x, tuple(len(sp_ref[lbl].pao_l) for lbl in labels))
 
     # parent orbital and parameter of every orbital of the extended basis
     orb_index = {(a, s, m): i for i, (a, s, m) in enumerate(zip(basis.orb_atom, basis.orb_shell, basis.orb_m, strict=True))}

@@ -48,11 +48,19 @@ from jax_siesta.core.types import (
     Structure,
     TwoCenterMatrices,
 )
+from jax_siesta.grid.electrostatics import (
+    ElectrostaticSetup,
+    check_open_boundaries,
+    electrostatic_setup,
+    slab_dipole_terms,
+)
 from jax_siesta.grid.mesh import (
     GridOps,
     _pack_basis_grid_buffers,
     _pack_na_buffers,
+    check_grid_cell_sampling,
     choose_mesh_dimensions,
+    grid_cell_displacements,
     neutral_atom_grid_differentiable,
     rhoofd_differentiable,
     tau_core_grid_differentiable,
@@ -77,6 +85,7 @@ from jax_siesta.scf.eigensolver import (
 )
 from jax_siesta.scf.mixer import TikhonovPulayMixer
 from jax_siesta.scf.occupations import COUNT_TOLERANCE_RELATIVE, occupation_kind, occupation_label, signed_occupations
+from jax_siesta.scf.preconditioner import KERKER_MIX_WEIGHT, kerker_filter
 from jax_siesta.xc.dispersion import RVV10Dispersion
 from jax_siesta.xc.functional import LibxcFFIEvaluator, exact_exchange_spec
 
@@ -363,7 +372,7 @@ def _seed_grids_and_hamiltonian(
     seed_functional: str,
     with_tau_core: bool,
     n_edges: int,
-    sym: _StaticByIdentity | None,
+    sym: _StaticSymmetry | None,
     sym_arrays: Any = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array | None]:
     """Neutral-atom grids, core densities and the seed Hamiltonian ``H0 + V[rho_NA]``, in one compiled call.
@@ -418,6 +427,25 @@ def _zeeman_seed(
     return out
 
 
+#: Longest lattice vector (Bohr) above which a run that hits the iteration cap gets the Kerker recipe as a hint.
+SLOSHING_HINT_LENGTH_BOHR = 30.0
+
+
+def _sloshing_hint(config: SCFConfig, longest_bohr: float, kerker_on: bool) -> str | None:
+    """Advice for an SCF that did not converge in a long cell without the Kerker preconditioner, or ``None``."""
+    if kerker_on or config.mix_target != "Hamiltonian" or config.nspin not in (1, 2):
+        return None
+    if longest_bohr < SLOSHING_HINT_LENGTH_BOHR:
+        return None
+    return (
+        f"The SCF did not converge in {config.max_scf_iterations} iterations in a cell {longest_bohr * 0.529177:.1f} "
+        "Ang long. For a metal or a slab, long-wavelength charge sloshing is a common cause: try the Kerker "
+        "preconditioner (JSiesta.Mix.Kerker.q0sq 0.3 Ry; Python kerker_q0sq_ry=0.3), then SCF.Mixer.Method broyden "
+        "or a larger SCF.Mixer.History "
+        "(see 'The SCF does not converge' in the troubleshooting guide)."
+    )
+
+
 def _bands_to_keep(band_max_occ: jax.Array, n_keep: int) -> int:
     """``n_keep``, or all bands when a band left out has ``|f|`` above ``DROPPED_OCCUPATION_TOL`` somewhere.
 
@@ -429,25 +457,34 @@ def _bands_to_keep(band_max_occ: jax.Array, n_keep: int) -> int:
     return int(n_keep)
 
 
-class _StaticByIdentity:
-    """Hashable-by-identity wrapper so an unhashable object (the symmetry engine) can be a static ``jit`` argument."""
+class _StaticSymmetry:
+    """Static ``jit`` argument for the symmetry engine: equal for engines that compile to the same program.
 
-    __slots__ = ("obj",)
+    A projector with ``compile_key`` (``NativeSymmetryEngine``) compares by that key, so a new geometry with the same
+    group order and shapes reuses the compiled functions (its arrays travel in ``sym_arrays``); any other projector
+    compares by identity. The compiled function reads only the key's scalars from ``obj``, which may be the engine of
+    the first geometry that compiled it.
+    """
+
+    __slots__ = ("key", "obj")
 
     def __init__(self, obj: Any) -> None:
         self.obj = obj
+        key_fn = getattr(obj, "compile_key", None)
+        self.key: tuple[object, ...] = ("key", key_fn()) if callable(key_fn) else ("id", id(obj))
 
     def __hash__(self) -> int:
-        return id(self.obj)
+        return hash(self.key)
 
     def __eq__(self, other: object) -> bool:
-        return isinstance(other, _StaticByIdentity) and other.obj is self.obj
+        return isinstance(other, _StaticSymmetry) and other.key == self.key
 
 
 # The SCF's compiled functions live at module level and take everything that depends on the geometry as arguments,
 # so a new geometry with the same array shapes reuses the compiled code (and the persistent compilation cache can hit).
-# Only shapes, spin mode, functional, dispersion choice and the symmetry engine (by identity) are static; the engine's
-# large arrays are passed as the argument ``sym_arrays`` so that they are not baked into every compiled function.
+# Only shapes, spin mode, functional, dispersion choice and the symmetry engine's compile key are static; the engine's
+# arrays are passed as the argument ``sym_arrays`` so that they are neither baked into every compiled function nor
+# tied to one geometry (D-082 measured six recompilations per geometry while the engine was static by identity).
 
 
 @partial(jax.jit, static_argnames=("nspin", "real_k", "k_batch"))
@@ -537,7 +574,10 @@ def _density_from_states_compiled(
     return out
 
 
-@partial(jax.jit, static_argnames=("mesh_shape", "nspin", "xc_functional", "use_rvv10", "n_edges", "sym"))
+@partial(
+    jax.jit,
+    static_argnames=("mesh_shape", "nspin", "xc_functional", "use_rvv10", "n_edges", "sym", "slab_axis", "with_potential"),
+)
 def _grid_hamiltonian_and_energies(
     dm_mat: jax.Array,
     positions: jax.Array,
@@ -554,10 +594,20 @@ def _grid_hamiltonian_and_energies(
     xc_functional: str,
     use_rvv10: bool,
     n_edges: int,
-    sym: _StaticByIdentity | None,
+    sym: _StaticSymmetry | None,
     sym_arrays: Any = None,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Grid Hamiltonian and grid energies of a density matrix: ``(h_grid, e_h, e_xc, e_disp, e_v_na, Tr[rho V_eff])``."""
+    slab_axis: int | None = None,
+    slab_params: jax.Array | None = None,
+    with_potential: bool = False,
+) -> tuple[jax.Array, ...]:
+    """Grid Hamiltonian and grid energies of a density matrix: ``(h_grid, e_h, e_xc, e_disp, e_v_na, Tr[rho V_eff])``.
+
+    With ``slab_axis`` (the slab dipole correction or an external field, ``ElectrostaticSetup.slab_args``) the
+    saw-tooth potential joins the Hartree potential and its energy joins ``e_h``; without it nothing is added.
+    With ``with_potential`` a seventh entry is the (symmetrised) effective potential ``V_eff`` on the mesh, flattened
+    to ``(n_spin_channels, n1 * n2 * n3)``, whose matrix elements are ``h_grid`` (Kerker-preconditioned mixing);
+    without it the compiled function is the one of the default mixing.
+    """
     grid_ops = GridOps()
     xc_eval = LibxcFFIEvaluator(xc_functional)
     rvv10 = RVV10Dispersion() if use_rvv10 else None
@@ -569,6 +619,11 @@ def _grid_hamiltonian_and_energies(
     rho_tot = rho[0] if nspin == 1 else (rho[0] + rho[1])
     delta_rho = rho_tot - rho_na
     v_h, e_h, _ = grid_ops.hartree_potential(delta_rho, cell)
+    if slab_axis is not None:
+        assert slab_params is not None
+        e_dip, v_dip, _ = slab_dipole_terms(delta_rho, cell, slab_axis, slab_params)
+        v_h = v_h + v_dip
+        e_h = e_h + e_dip
     h_tau = None
     if xc_eval.is_mgga:
         tau = tauofd_differentiable(dm_real, positions, cell, packed_basis, mesh_shape, nspin)
@@ -608,7 +663,39 @@ def _grid_hamiltonian_and_energies(
             + (2.0 * jnp.sum(rho[2:4] * v_eff[2:4]) if nspin in (4, 8) else 0.0)
         )
     )
+    if with_potential:
+        return h_grid, e_h, e_xc, e_disp, e_v_na, e_v_eff_rho, v_eff.reshape((v_eff.shape[0], -1))
     return h_grid, e_h, e_xc, e_disp, e_v_na, e_v_eff_rho
+
+
+@partial(jax.jit, static_argnames=("mesh_shape", "nspin", "n_edges", "sym"))
+def _hamiltonian_from_potential(
+    v_flat: jax.Array,
+    h0: jax.Array,
+    positions: jax.Array,
+    cell: jax.Array,
+    packed_basis: dict[str, jax.Array],
+    *,
+    mesh_shape: tuple[int, int, int],
+    nspin: int,
+    n_edges: int,
+    sym: _StaticSymmetry | None,
+    sym_arrays: Any = None,
+) -> jax.Array:
+    """Input Hamiltonian ``H0 + V_mat[v]`` (symmetry-projected) of a mixed mesh potential ``v`` (Kerker mixing)."""
+    v = v_flat.reshape((v_flat.shape[0], *mesh_shape))
+    h = h0 + vmat_differentiable(v, positions, cell, packed_basis, n_edges, nspin).astype(h0.dtype)
+    if sym is not None:
+        h = bind_symmetry(sym.obj, sym_arrays, nspin).project_matrix(h, nspin)
+    return h
+
+
+@partial(jax.jit, static_argnames=("mesh_shape",))
+def _kerker_filter_compiled(
+    cell: jax.Array, q0sq: jax.Array, floor: jax.Array, *, mesh_shape: tuple[int, int, int]
+) -> jax.Array:
+    """``kerker_filter`` compiled once per mesh shape (the cell and the parameters are arguments)."""
+    return kerker_filter(cell, mesh_shape, q0sq, floor)
 
 
 @partial(jax.jit, static_argnames=("nspin", "sym"))
@@ -628,7 +715,7 @@ def _iteration_update(
     e_na_pair: jax.Array,
     *,
     nspin: int,
-    sym: _StaticByIdentity | None,
+    sym: _StaticSymmetry | None,
     sym_arrays: Any = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Bookkeeping of one SCF iteration: ``(h_out, free_e_scf, harris_e, d_max, h_max)``.
@@ -663,6 +750,7 @@ def run_scf(
     callback: Callable[[dict[str, float]], None] | None = None,
     exact_exchange: ExactExchange | None = None,
     dm_correction: jax.Array | None = None,
+    electrostatics: ElectrostaticSetup | None = None,
 ) -> tuple[SCFState, tuple[int, int, int]]:
     r"""Execute the adaptive static SCF cycle until convergence or iteration cap.
 
@@ -695,6 +783,17 @@ def run_scf(
         only consumed after the SCF (forces, stress, restart files), so it is built once, from the states of the
         last iteration (and symmetry-projected), at every exit of the loop.
 
+        Grid-cell sampling. With ``config.grid_cell_sampling`` and ``config.grid_cell_sampling_scf`` the mesh part
+        of the Hamiltonian and of the energies of every iteration (density, Hartree, exchange-correlation,
+        neutral-atom potential, ``vmat``) is the average over the atoms displaced rigidly by the sampled fractions of
+        a mesh cell (``jax_siesta.grid.mesh.grid_cell_displacements``); the two-centre terms do not change under a
+        rigid displacement. The SCF then minimises the averaged energy, of which the forces and stress of
+        ``StaticObservableEvaluator`` are derivatives. Each displacement costs one more evaluation of the mesh
+        terms per iteration and keeps its own neutral-atom grids; the compiled function takes the positions as an
+        argument, so it is compiled once. Without ``grid_cell_sampling_scf`` the SCF is the usual one and only
+        ``StaticObservableEvaluator`` averages (SIESTA's ``grdsam``). Hybrid and meta-GGA functionals are refused
+        (``check_grid_cell_sampling``), and so are the combinations ``SCFConfig`` refuses.
+
         Warm start. ``initial_dm`` (e.g. from ``jax_siesta.io.read_dm``) replaces the cold-start density matrix;
         it is rescaled to the electron count and symmetry-projected, and the first Hamiltonian is ``H[D]`` as in
         a SIESTA restart. ``initial_h`` (e.g. from ``jax_siesta.io.read_nc_restart``) is used as the first input
@@ -725,6 +824,10 @@ def run_scf(
             subspace given by a many-body solver (``jax_siesta.downfold.density_matrix_correction``). The cycle
             then converges the Kohn-Sham potential of the corrected density. The energy-weighted density matrix
             is not corrected, so forces and stress of such a run are not derivatives of its energy.
+        electrostatics: Optional ``jax_siesta.grid.electrostatics.ElectrostaticSetup`` of this geometry and mesh
+            (slab dipole correction, external field). Built here when ``config.slab_dipole_correction`` or
+            ``config.external_field_v_ang`` asks for it and it is not given; pass the same one to
+            ``StaticObservableEvaluator.evaluate`` so that both use the same cut plane.
 
     Returns:
         Tuple ``(final_scf_state, mesh_shape)``.
@@ -732,6 +835,9 @@ def run_scf(
     Invariants:
         - Never returns ``converged=True`` with ``active_temp_ha != config.electronic_temp_ha``.
         - Enforces iteration >= 2 before convergence.
+        - Raises ``ValueError`` when ``structure.pbc`` declares a direction non-periodic and orbitals, projectors
+          or neutral-atom potentials reach across it (``check_open_boundaries``).
+        - Without the slab correction and field the compiled grid function is the periodic one, unchanged.
 
     SIESTA Mapping:
         Replaces the main SCF loop in ``siesta_forces.F``.
@@ -751,6 +857,8 @@ def run_scf(
             "This k-mesh has k / -k pairs folded (build_monkhorst_pack_mesh(..., time_reversal=True)); that is only "
             f"valid for nspin 1 and 2: with nspin={config.nspin} time reversal also flips the spin. Use the full mesh."
         )
+    if config.grid_cell_sampling:
+        check_grid_cell_sampling(config.xc_functional, exact_exchange is not None)
     if exact_exchange is None and exact_exchange_spec(config.xc_functional).is_hybrid:
         from jax_siesta.hfx import build_exact_exchange
 
@@ -760,6 +868,12 @@ def run_scf(
         mesh_shape = choose_mesh_dimensions(
             structure.cell, config.mesh_cutoff_ry, criterion=config.mesh_criterion, mesh_subdivisions=config.mesh_subdivisions
         )
+    if not all(structure.pbc):
+        check_open_boundaries(structure, basis)
+    if electrostatics is None and (config.slab_dipole_correction or config.external_field_v_ang is not None):
+        mesh3 = (int(mesh_shape[0]), int(mesh_shape[1]), int(mesh_shape[2]))
+        electrostatics = electrostatic_setup(structure, basis, mesh3, config)
+    slab_axis, slab_params = electrostatics.slab_args() if electrostatics is not None else (None, None)
 
     rec = recommend_scf_defaults(structure, basis, config)
     # The recommended Tikhonov lambda was computed but never reached the mixer (review M2).
@@ -767,6 +881,13 @@ def run_scf(
     xc_eval = LibxcFFIEvaluator(config.xc_functional)
     rvv10 = RVV10Dispersion() if config.dispersion.upper() == "RVV10" else None
     mixer = TikhonovPulayMixer()
+    kerker_on = config.kerker_q0sq_ry > 0.0
+    if kerker_on and (exact_exchange is not None or xc_eval.is_mgga):
+        raise ValueError(
+            "The Kerker preconditioner (kerker_q0sq_ry > 0) mixes the mesh potential, which is all of the "
+            "density-dependent Hamiltonian only for LDA and GGA functionals without exact exchange; it is not available "
+            f"with {config.xc_functional!r}."
+        )
 
     # S is fixed during the SCF, so its orthogonalising transform is computed once and passed to every solve. The
     # assembly tables and the real-arithmetic flag come from the concrete pattern, once (see bloch_assembly_plan).
@@ -828,24 +949,44 @@ def run_scf(
     n_spin_mat = h0.shape[0]
     n_edges = pattern.n_edges
     packed_basis = _pack_basis_grid_buffers(basis, pattern)
-    sym_static = _StaticByIdentity(sym_proj) if sym_proj is not None else None
+    sym_static = _StaticSymmetry(sym_proj) if sym_proj is not None else None
     sym_arrays = symmetry_jit_arrays(sym_proj, config.nspin)
 
     # Neutral-atom grids and the cold-start seed H0 + V_xc[rho_NA] + V_NA (the grids are needed by warm starts too).
-    h_init, rho_na, v_na, rho_core, tau_core = _seed_grids_and_hamiltonian(
-        structure.positions,
-        structure.cell,
-        packed_basis,
-        _pack_na_buffers(structure, basis),
-        h0,
-        mesh_shape=tuple(int(x) for x in mesh_shape),
-        nspin=config.nspin,
-        seed_functional="PBE" if xc_eval.is_mgga else config.xc_functional,
-        with_tau_core=xc_eval.is_mgga,
-        n_edges=n_edges,
-        sym=sym_static,
-        sym_arrays=sym_arrays,
-    )
+    na_packed = _pack_na_buffers(structure, basis)
+
+    def _seed(positions: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array | None]:
+        return _seed_grids_and_hamiltonian(  # type: ignore[no-any-return]
+            positions,
+            structure.cell,
+            packed_basis,
+            na_packed,
+            h0,
+            mesh_shape=tuple(int(x) for x in mesh_shape),
+            nspin=config.nspin,
+            seed_functional="PBE" if xc_eval.is_mgga else config.xc_functional,
+            with_tau_core=xc_eval.is_mgga,
+            n_edges=n_edges,
+            sym=sym_static,
+            sym_arrays=sym_arrays,
+        )
+
+    h_init, rho_na, v_na, rho_core, tau_core = _seed(structure.positions)
+    # Grid-cell sampling inside the SCF (config.grid_cell_sampling_scf): the mesh part of every Hamiltonian and of every
+    # energy is the average over the atoms displaced rigidly by the sampled fractions of a mesh cell. Each displacement
+    # keeps its own neutral-atom grids; the compiled grid function takes the positions as an argument, so the
+    # displacements reuse one compilation. Without sampling the list stays empty and nothing below changes.
+    sampled_grids: list[tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array | None]] = []
+    if config.grid_cell_sampling and config.grid_cell_sampling_scf:
+        shifts = grid_cell_displacements(structure.cell, tuple(int(x) for x in mesh_shape), config.grid_cell_sampling)  # type: ignore[arg-type]
+        sampled_grids.append((structure.positions, rho_na, v_na, rho_core, tau_core))
+        h_sum = h_init
+        for shift in shifts[1:]:
+            pos_s = structure.positions + jnp.asarray(shift)
+            h_s, rna_s, vna_s, rc_s, tc_s = _seed(pos_s)
+            h_sum = h_sum + h_s
+            sampled_grids.append((pos_s, rna_s, vna_s, rc_s, tc_s))
+        h_init = h_sum / float(len(sampled_grids))
     if initial_h is not None:
         initial_h = _as_restart_matrix(initial_h, pattern, config.nspin, "h")
         if sym_proj is not None:
@@ -877,6 +1018,14 @@ def run_scf(
     cell_static = structure.cell
 
     dvol_arr = jnp.asarray(dvol, dtype=jnp.float64)
+    # Slab dipole correction / external field: only passed when on, so the periodic run compiles as before.
+    slab_kwargs: dict[str, Any] = {} if slab_axis is None else {"slab_axis": slab_axis, "slab_params": slab_params}
+
+    # Kerker-preconditioned mixing (config.kerker_q0sq_ry > 0) mixes the effective mesh potential: the grid pass then
+    # also returns V_eff, kept here; without it the grid function is compiled exactly as for the default mixing.
+    mesh3 = (int(mesh_shape[0]), int(mesh_shape[1]), int(mesh_shape[2]))
+    last_potential: list[jax.Array | None] = [None]
+    kerker_kwargs: dict[str, Any] = {"with_potential": True} if kerker_on else {}
 
     def _eval_h_grid_and_energy(dm_mat: jax.Array):  # type: ignore[no-untyped-def]
         h_g, e_h_g, e_xc_g, e_disp_g, e_v_na_g, e_veff_g = _eval_grid_only(dm_mat)
@@ -894,7 +1043,22 @@ def run_scf(
         return h_g, e_h_g, e_xc_g, e_disp_g, e_v_na_g, e_veff_g
 
     def _eval_grid_only(dm_mat: jax.Array):  # type: ignore[no-untyped-def]
-        return _grid_hamiltonian_and_energies(
+        if sampled_grids:
+            # Grid-cell sampling: average of h_grid and of the grid energies over the displaced atoms (no Kerker,
+            # no slab terms: SCFConfig refuses both with the sampling).
+            acc: tuple[jax.Array, ...] | None = None
+            for pos_s, rna_s, vna_s, rc_s, tc_s in sampled_grids:
+                out_s = _grid_hamiltonian_and_energies(
+                    dm_mat, pos_s, cell_static, packed_basis, rna_s, vna_s, rc_s, tc_s, dvol_arr,
+                    mesh_shape=tuple(int(x) for x in mesh_shape), nspin=config.nspin,
+                    xc_functional=config.xc_functional, use_rvv10=rvv10 is not None, n_edges=n_edges,
+                    sym=sym_static, sym_arrays=sym_arrays,
+                )  # fmt: skip
+                acc = out_s if acc is None else tuple(a + b for a, b in zip(acc, out_s, strict=True))
+            assert acc is not None
+            inv_n = 1.0 / float(len(sampled_grids))
+            return tuple(a * inv_n for a in acc)
+        out = _grid_hamiltonian_and_energies(
             dm_mat,
             positions_static,
             cell_static,
@@ -911,9 +1075,27 @@ def run_scf(
             n_edges=n_edges,
             sym=sym_static,
             sym_arrays=sym_arrays,
+            **slab_kwargs,
+            **kerker_kwargs,
         )
+        if kerker_on:
+            last_potential[0] = out[6]
+            return out[:6]
+        return out
 
     h_grid_0, e_h_0, e_xc_0, e_disp_0, e_v_na_0, _ = _eval_h_grid_and_energy(dm_init)
+    # Kerker mixing: the first input potential is that of D_in (with initial_h it differs from H_in for the first step).
+    v_in = last_potential[0]
+    kerker_filt = (
+        _kerker_filter_compiled(
+            structure.cell,
+            jnp.asarray(config.kerker_q0sq_ry, dtype=jnp.float64),
+            jnp.asarray(config.kerker_floor, dtype=jnp.float64),
+            mesh_shape=mesh3,
+        )
+        if kerker_on
+        else None
+    )
     # Grid energy terms at the density D_in that built H_in: they enter the Harris-Foulkes energy (D-023).
     e_grid_in = e_h_0 + e_xc_0 + e_disp_0 + e_v_na_0
     harris_provenance = "exact_dm_mixing" if config.mix_target == "DM" else "siesta_h_mixing"
@@ -930,6 +1112,10 @@ def run_scf(
     h_so_imag = jnp.imag(h0[:2]) if (jnp.iscomplexobj(h0) and not mix_h_imag) else None
 
     n_mix_ch = 6 if (config.nspin in (4, 8) and (config.mix_target == "DM" or mix_h_imag)) else n_spin_mat
+    n_mix_len = mesh3[0] * mesh3[1] * mesh3[2] if kerker_on else n_edges
+    # The automatic weight damps every wavelength for the longest one; behind the Kerker filter that damping is done
+    # by the filter, and a weight given by the user is kept as it is.
+    w_base = KERKER_MIX_WEIGHT if (kerker_on and config.mix_weight is None) else rec.w_base
     state = SCFState(
         iteration=0,
         h_sparse=h_in,
@@ -939,14 +1125,14 @@ def run_scf(
         fermi_level_ha=jnp.array(0.0, dtype=jnp.float64),
         entropy_ha=jnp.array(0.0, dtype=jnp.float64),
         last_scf_free_e_ha=jnp.array(0.0, dtype=jnp.float64),
-        w_cur=jnp.asarray(rec.w_base, dtype=jnp.float64),
-        w_base=jnp.asarray(rec.w_base, dtype=jnp.float64),
+        w_cur=jnp.asarray(w_base, dtype=jnp.float64),
+        w_base=jnp.asarray(w_base, dtype=jnp.float64),
         active_temp_ha=jnp.asarray(config.electronic_temp_ha, dtype=jnp.float64),
         streak_bad=0,
         prev_d_max=jnp.array(1.0, dtype=jnp.float64),
         prev_h_max=jnp.array(1.0, dtype=jnp.float64),
-        history_x=jnp.zeros((rec.n_hist, n_mix_ch, n_edges), dtype=jnp.float64),
-        history_f=jnp.zeros((rec.n_hist, n_mix_ch, n_edges), dtype=jnp.float64),
+        history_x=jnp.zeros((rec.n_hist, n_mix_ch, n_mix_len), dtype=jnp.float64),
+        history_f=jnp.zeros((rec.n_hist, n_mix_ch, n_mix_len), dtype=jnp.float64),
         history_count=0,
         converged=False,
         outcome="running",
@@ -1045,6 +1231,18 @@ def run_scf(
             h_cur = h_next
             dm_in = dm_out
             e_grid_in = e_h + e_xc + e_disp + e_v_na
+        elif config.mix_target == "Hamiltonian" and kerker_on:
+            # Kerker-preconditioned mixing of the mesh potential; H_in = H0 + V_mat[v_next] (jax_siesta.scf.preconditioner).
+            v_out = last_potential[0]
+            assert v_in is not None and v_out is not None and kerker_filt is not None
+            v_next, state = mixer.step(v_in, v_out, state, mix_config, kerker=(kerker_filt, mesh3))
+            h_cur = _hamiltonian_from_potential(
+                v_next, h0, positions_static, cell_static, packed_basis,
+                mesh_shape=mesh3, nspin=config.nspin, n_edges=n_edges, sym=sym_static, sym_arrays=sym_arrays,
+            )  # fmt: skip
+            v_in = v_next
+            dm_in = dm_out
+            e_grid_in = e_h + e_xc + e_disp + e_v_na
         elif config.mix_target == "Hamiltonian":
             x_in_real = jnp.real(h_cur)
             x_out_real = jnp.real(h_out)
@@ -1079,5 +1277,8 @@ def run_scf(
     _check_electron_count(state.dm_out, two_center.overlap, n_target_dm, config.nspin)
     _check_occupation_count(states, n_electrons, occupation)
     _check_spin_moment(state.dm_out, two_center.overlap, spin_moment, dm_correction is not None)
+    hint = _sloshing_hint(config, rec.descriptors.l_eff_bohr if rec.descriptors is not None else 0.0, kerker_on)
+    if hint is not None:
+        warnings.warn(hint, RuntimeWarning, stacklevel=2)
     edm_final = final_edm(states, state.dm_out)
     return replace(state, edm_out=edm_final, converged=False, outcome="iteration_cap_exhausted"), mesh_shape

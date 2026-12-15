@@ -1,0 +1,47 @@
+# Polar layer of water molecules (one per 3.6 x 3.6 Ang cell, dipole along -z) with 8 Ang of vacuum,
+# with the slab dipole correction. LDA, single-zeta basis, 2x2x1 k-points (a few seconds).
+# Run:  jsiesta layer.fdf --pseudo-dir ../pseudos > layer.out
+# Without the correction (Slab.DipoleCorrection F) the vacuum potential has a slope and the total energy is
+# 0.102 eV lower: the spurious interaction of the periodic dipoles, which decays only as 1/(vacuum length).
+
+SystemName   Water layer, dipole correction
+SystemLabel  layer
+
+%block ChemicalSpeciesLabel
+  1  8  O
+  2  1  H
+%endblock ChemicalSpeciesLabel
+
+LatticeConstant  1.0 Ang
+%block LatticeVectors
+  3.6  0.0   0.0
+  0.0  3.6   0.0
+  0.0  0.0  12.0
+%endblock LatticeVectors
+
+AtomicCoordinatesFormat  Ang
+%block AtomicCoordinatesAndAtomicSpecies
+  1.800  1.800  2.000  1
+  2.557  1.800  1.414  2
+  1.043  1.800  1.414  2
+%endblock AtomicCoordinatesAndAtomicSpecies
+
+PAO.BasisSize  SZ
+XC.Functional  LDA
+XC.Authors     PZ
+MeshCutoff     100 Ry
+%block kgrid.MonkhorstPack
+  2  0  0  0.0
+  0  2  0  0.0
+  0  0  1  0.0
+%endblock kgrid.MonkhorstPack
+
+# The correction: a saw-tooth potential across the vacuum that cancels the field of the periodic dipoles.
+Slab.DipoleCorrection  T
+# An external field along the normal would be:
+# %block ExternalElectricField
+#   0.0  0.0  0.5  V/Ang
+# %endblock ExternalElectricField
+
+# Planar average of this file shows the flat vacuum levels and the step at the cut.
+SaveElectrostaticPotential  T

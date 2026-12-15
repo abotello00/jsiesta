@@ -33,6 +33,7 @@
 #include "xla/ffi/api/ffi.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cmath>
@@ -111,6 +112,83 @@ struct UninitAllocator : std::allocator<T> {
 template <typename T>
 using PlanVec = std::vector<T, UninitAllocator<T>>;
 
+// Radial cubic splines of R_s(r) / r^l per shell (no 0/0 at r = 0); l_max_out is the largest l.
+std::vector<jsiesta::math::UniformCubicSpline> build_radial_splines(
+    const double* pao_r_max, const double* pao_rcut, const int32_t* pao_l, const double* pao_values,
+    int32_t n_shells, int32_t n_pao_pts, int& l_max_out) {
+    std::vector<jsiesta::math::UniformCubicSpline> rad_splines(n_shells);
+    l_max_out = 0;
+    for (int s = 0; s < n_shells; ++s) {
+        const int l = pao_l[s];
+        l_max_out = std::max(l_max_out, l);
+        const double r_max = pao_r_max[s];
+        const double dr = r_max / static_cast<double>(n_pao_pts - 1);
+        const double* src = pao_values + static_cast<size_t>(s) * n_pao_pts;
+        std::vector<double> f_over_rl(n_pao_pts, 0.0);
+        if (l == 0) {
+            f_over_rl.assign(src, src + n_pao_pts);
+        } else {
+            for (int ir = 1; ir < n_pao_pts; ++ir) {
+                const double r = static_cast<double>(ir) * dr;
+                f_over_rl[ir] = src[ir] / std::pow(r, l);
+            }
+            // Quadratic extrapolation at r = 0 (since R_l(r)/r^l is even in r): f(0) = (4 f(dr) - f(2dr))/3
+            if (n_pao_pts >= 3) {
+                f_over_rl[0] = (4.0 * f_over_rl[1] - f_over_rl[2]) / 3.0;
+            }
+        }
+        rad_splines[s].build(f_over_rl.data(), n_pao_pts, r_max, pao_rcut[s]);
+    }
+    return rad_splines;
+}
+
+// Value, gradient and Hessian (wrt d = r_p - R_I - A T) of one orbital at one point; the same arithmetic as the
+// per-entry sweep of build_active_grid_cache, so both representations hold bitwise equal values.
+struct OrbitalPointValue {
+    double val = 0.0, gx = 0.0, gy = 0.0, gz = 0.0;
+    double hxx = 0.0, hxy = 0.0, hxz = 0.0, hyy = 0.0, hyz = 0.0, hzz = 0.0;
+};
+
+inline OrbitalPointValue eval_orbital_at_point(
+    const jsiesta::math::UniformCubicSpline& spline, int lm_idx, double r, double dx, double dy, double dz,
+    const double* c_lm, const double* dc_lm, const double* hc_lm, bool need_grad, bool need_hess) {
+    OrbitalPointValue o;
+    double dfdr = 0.0, d2fdr2 = 0.0;
+    const double g_val = spline.eval(r, (need_grad || need_hess) ? &dfdr : nullptr, need_hess ? &d2fdr2 : nullptr);
+    const double y_poly = c_lm[lm_idx];
+    o.val = g_val * y_poly;
+    if (need_grad || need_hess) {
+        double g_over_r = 0.0;
+        if (r > 1e-8) {
+            g_over_r = dfdr / r;
+        } else {
+            double df_eps = 0.0;
+            spline.eval(1e-4, &df_eps);
+            g_over_r = df_eps / 1e-4;
+        }
+        const double dcx = dc_lm[3 * lm_idx + 0];
+        const double dcy = dc_lm[3 * lm_idx + 1];
+        const double dcz = dc_lm[3 * lm_idx + 2];
+        o.gx = g_over_r * dx * y_poly + g_val * dcx;
+        o.gy = g_over_r * dy * y_poly + g_val * dcy;
+        o.gz = g_over_r * dz * y_poly + g_val * dcz;
+        if (need_hess) {
+            double s_r = 0.0;
+            if (r > 1e-5) {
+                s_r = (d2fdr2 - g_over_r) / (r * r);
+            }
+            const double* hlm = hc_lm + 9 * lm_idx;
+            o.hxx = s_r * dx * dx * y_poly + g_over_r * (y_poly + 2.0 * dx * dcx) + g_val * hlm[0];
+            o.hxy = s_r * dx * dy * y_poly + g_over_r * (dx * dcy + dy * dcx) + g_val * hlm[1];
+            o.hxz = s_r * dx * dz * y_poly + g_over_r * (dx * dcz + dz * dcx) + g_val * hlm[2];
+            o.hyy = s_r * dy * dy * y_poly + g_over_r * (y_poly + 2.0 * dy * dcy) + g_val * hlm[4];
+            o.hyz = s_r * dy * dz * y_poly + g_over_r * (dy * dcz + dz * dcy) + g_val * hlm[5];
+            o.hzz = s_r * dz * dz * y_poly + g_over_r * (y_poly + 2.0 * dz * dcz) + g_val * hlm[8];
+        }
+    }
+    return o;
+}
+
 struct ActiveOrbEntry {
     int32_t orb;
     int32_t s0;
@@ -163,30 +241,9 @@ ActiveGridCache build_active_grid_cache(
     mat3_inv(cell, inv_cell, det);
     cache.dvol = std::abs(det) / static_cast<double>(n_grid);
 
-    // Build radial cubic splines for R_s(r) / r^l to avoid 0/0 singularities at r = 0
-    std::vector<jsiesta::math::UniformCubicSpline> rad_splines(n_shells);
     int l_max_all = 0;
-    for (int s = 0; s < n_shells; ++s) {
-        const int l = pao_l[s];
-        l_max_all = std::max(l_max_all, l);
-        const double r_max = pao_r_max[s];
-        const double dr = r_max / static_cast<double>(n_pao_pts - 1);
-        const double* src = pao_values + static_cast<size_t>(s) * n_pao_pts;
-        std::vector<double> f_over_rl(n_pao_pts, 0.0);
-        if (l == 0) {
-            f_over_rl.assign(src, src + n_pao_pts);
-        } else {
-            for (int ir = 1; ir < n_pao_pts; ++ir) {
-                const double r = static_cast<double>(ir) * dr;
-                f_over_rl[ir] = src[ir] / std::pow(r, l);
-            }
-            // Quadratic extrapolation at r = 0 (since R_l(r)/r^l is even in r): f(0) = (4 f(dr) - f(2dr))/3
-            if (n_pao_pts >= 3) {
-                f_over_rl[0] = (4.0 * f_over_rl[1] - f_over_rl[2]) / 3.0;
-            }
-        }
-        rad_splines[s].build(f_over_rl.data(), n_pao_pts, r_max, pao_rcut[s]);
-    }
+    const std::vector<jsiesta::math::UniformCubicSpline> rad_splines =
+        build_radial_splines(pao_r_max, pao_rcut, pao_l, pao_values, n_shells, n_pao_pts, l_max_all);
 
     // Group orbitals by atom
     std::vector<std::vector<int32_t>> atom_orbs(n_atoms);
@@ -349,18 +406,23 @@ ActiveGridCache build_active_grid_cache(
     return cache;
 }
 
+// Edge lookup (mu, nu, T) -> edge index for the generic path. The key is two words, (mu, nu) and the three shift
+// components (21 bits each), so it is injective for any orbital count and any shift within +-2^20. (Before, mu and nu
+// were packed into overlapping 16- and 14-bit fields: keys collided beyond 16384 orbitals.)
 struct EdgeHashMap {
-    std::vector<uint64_t> keys;
-    std::vector<int32_t> vals;
-    uint32_t mask = 0;
+    std::vector<uint64_t> keys;   // (mu, nu)
+    std::vector<uint64_t> keys2;  // shift components
+    std::vector<int32_t> vals;    // -1: empty slot
+    uint64_t mask = 0;
 
-    static inline uint64_t pack_key(int32_t mu, int32_t nu, int32_t dt0, int32_t dt1, int32_t dt2) {
-        uint64_t h = static_cast<uint64_t>(static_cast<uint16_t>(mu));
-        h = (h << 14) ^ static_cast<uint64_t>(static_cast<uint16_t>(nu));
-        h = (h << 12) ^ static_cast<uint64_t>(dt0 + 512);
-        h = (h << 12) ^ static_cast<uint64_t>(dt1 + 512);
-        h = (h << 12) ^ static_cast<uint64_t>(dt2 + 512);
-        return h + 1ULL;  // never 0 (0 is empty sentinel)
+    static inline uint64_t pack_pair(int32_t mu, int32_t nu) {
+        return (static_cast<uint64_t>(static_cast<uint32_t>(mu)) << 32) | static_cast<uint32_t>(nu);
+    }
+    static inline uint64_t pack_shift(int32_t dt0, int32_t dt1, int32_t dt2) {
+        constexpr int64_t off = 1 << 20;
+        constexpr uint64_t m21 = (1ULL << 21) - 1ULL;
+        return ((static_cast<uint64_t>(dt0 + off) & m21) << 42) | ((static_cast<uint64_t>(dt1 + off) & m21) << 21) |
+               (static_cast<uint64_t>(dt2 + off) & m21);
     }
 
     static inline uint64_t mix64(uint64_t x) {
@@ -379,33 +441,135 @@ struct EdgeHashMap {
         const int32_t* edge_cell_idx,
         const int32_t* cell_shifts) {
         const int32_t n_edges = row_ptr[n_orb];
-        uint32_t cap = 16;
-        while (cap < static_cast<uint32_t>(n_edges) * 2U + 16U) cap <<= 1;
+        uint64_t cap = 16;
+        while (cap < static_cast<uint64_t>(n_edges) * 2ULL + 16ULL) cap <<= 1;
         mask = cap - 1;
         keys.assign(cap, 0ULL);
+        keys2.assign(cap, 0ULL);
         vals.assign(cap, -1);
         for (int32_t mu = 0; mu < n_orb; ++mu) {
             for (int32_t e = row_ptr[mu]; e < row_ptr[mu + 1]; ++e) {
                 const int32_t nu = dst_unit_orb[e];
                 const int32_t c = edge_cell_idx[e];
-                const uint64_t k = pack_key(
-                    mu, nu, cell_shifts[3 * c + 0], cell_shifts[3 * c + 1], cell_shifts[3 * c + 2]);
-                uint32_t slot = static_cast<uint32_t>(mix64(k)) & mask;
-                while (keys[slot] != 0ULL) slot = (slot + 1U) & mask;
+                const uint64_t k = pack_pair(mu, nu);
+                const uint64_t k2 = pack_shift(cell_shifts[3 * c + 0], cell_shifts[3 * c + 1], cell_shifts[3 * c + 2]);
+                uint64_t slot = mix64(k ^ mix64(k2)) & mask;
+                while (vals[slot] >= 0) slot = (slot + 1U) & mask;
                 keys[slot] = k;
+                keys2[slot] = k2;
                 vals[slot] = e;
             }
         }
     }
 
     inline int32_t find(int32_t mu, int32_t nu, int32_t dt0, int32_t dt1, int32_t dt2) const {
-        const uint64_t k = pack_key(mu, nu, dt0, dt1, dt2);
-        uint32_t slot = static_cast<uint32_t>(mix64(k)) & mask;
-        while (keys[slot] != 0ULL) {
-            if (keys[slot] == k) return vals[slot];
+        const uint64_t k = pack_pair(mu, nu);
+        const uint64_t k2 = pack_shift(dt0, dt1, dt2);
+        uint64_t slot = mix64(k ^ mix64(k2)) & mask;
+        while (vals[slot] >= 0) {
+            if (keys[slot] == k && keys2[slot] == k2) return vals[slot];
             slot = (slot + 1U) & mask;
         }
         return -1;
+    }
+};
+
+// Atom-pair block lookup (atom_a, atom_b, shift index) -> block id. Dense table of n_atoms^2 n_shifts int32 while it
+// stays below a budget (JSIESTA_GRID_DENSE_BLOCK_LIMIT entries, default 64 M = 256 MB; the CUDA path and the plane-wave
+// gather read the dense table), else an open-addressing hash with one slot per block (twice the blocks, rounded up to
+// a power of two). Both give the same ids, so the kernels give the same results on either side of the limit.
+struct BlockTable {
+    bool dense = true;
+    int32_t n_atoms = 0, n_shifts = 0;
+    std::vector<int32_t> dense_ids;   // ((a * n_atoms + b) * n_shifts + c) -> id or -1
+    std::vector<uint64_t> hash_keys;  // slot key + 1 (0: empty)
+    std::vector<int32_t> hash_vals;
+    uint64_t hash_mask = 0;
+    size_t hash_used = 0;
+
+    static int64_t dense_limit() {
+        const char* env = std::getenv("JSIESTA_GRID_DENSE_BLOCK_LIMIT");
+        if (env != nullptr && env[0] != '\0') {
+            const long long v = std::atoll(env);
+            if (v >= 0) return static_cast<int64_t>(v);
+        }
+        return 64000000LL;
+    }
+
+    void init(int32_t na, int32_t ns, size_t expected_blocks) {
+        n_atoms = na;
+        n_shifts = ns;
+        dense = static_cast<int64_t>(na) * na * ns <= dense_limit();
+        if (dense) {
+            dense_ids.assign(static_cast<size_t>(na) * na * ns, -1);
+        } else {
+            rehash(std::max<size_t>(expected_blocks, 1024));
+        }
+    }
+
+    inline uint64_t slot_key(int32_t a, int32_t b, int32_t c) const {
+        return (static_cast<uint64_t>(a) * static_cast<uint64_t>(n_atoms) + static_cast<uint64_t>(b)) *
+                   static_cast<uint64_t>(n_shifts) + static_cast<uint64_t>(c) + 1ULL;
+    }
+
+    void rehash(size_t n_blocks) {
+        uint64_t cap = 16;
+        while (cap < 2ULL * n_blocks + 16ULL) cap <<= 1;
+        std::vector<uint64_t> old_k;
+        std::vector<int32_t> old_v;
+        old_k.swap(hash_keys);
+        old_v.swap(hash_vals);
+        hash_keys.assign(cap, 0ULL);
+        hash_vals.assign(cap, -1);
+        hash_mask = cap - 1;
+        for (size_t i = 0; i < old_k.size(); ++i) {
+            if (old_k[i] == 0ULL) continue;
+            uint64_t s = EdgeHashMap::mix64(old_k[i]) & hash_mask;
+            while (hash_keys[s] != 0ULL) s = (s + 1U) & hash_mask;
+            hash_keys[s] = old_k[i];
+            hash_vals[s] = old_v[i];
+        }
+    }
+
+    inline int32_t find(int32_t a, int32_t b, int32_t c) const {
+        if (dense) return dense_ids[(static_cast<size_t>(a) * n_atoms + b) * n_shifts + c];
+        const uint64_t k = slot_key(a, b, c);
+        uint64_t s = EdgeHashMap::mix64(k) & hash_mask;
+        while (hash_keys[s] != 0ULL) {
+            if (hash_keys[s] == k) return hash_vals[s];
+            s = (s + 1U) & hash_mask;
+        }
+        return -1;
+    }
+
+    // id of (a, b, c), or next_id after inserting it (then *inserted is true)
+    int32_t find_or_insert(int32_t a, int32_t b, int32_t c, int32_t next_id, bool* inserted) {
+        *inserted = false;
+        if (dense) {
+            int32_t& slot = dense_ids[(static_cast<size_t>(a) * n_atoms + b) * n_shifts + c];
+            if (slot < 0) {
+                slot = next_id;
+                *inserted = true;
+            }
+            return slot;
+        }
+        if (2 * (hash_used + 1) > hash_keys.size()) rehash(2 * (hash_used + 1));
+        const uint64_t k = slot_key(a, b, c);
+        uint64_t s = EdgeHashMap::mix64(k) & hash_mask;
+        while (hash_keys[s] != 0ULL) {
+            if (hash_keys[s] == k) return hash_vals[s];
+            s = (s + 1U) & hash_mask;
+        }
+        hash_keys[s] = k;
+        hash_vals[s] = next_id;
+        ++hash_used;
+        *inserted = true;
+        return next_id;
+    }
+
+    size_t bytes() const {
+        return dense_ids.capacity() * sizeof(int32_t) + hash_keys.capacity() * sizeof(uint64_t) +
+               hash_vals.capacity() * sizeof(int32_t);
     }
 };
 
@@ -453,10 +617,14 @@ struct GridKernelPlan {
     int32_t s_min[3] = {0, 0, 0}, s_max[3] = {0, 0, 0};
     int32_t s_dim[3] = {1, 1, 1};
     std::vector<int32_t> shift_box;       // (s_dim[0]*s_dim[1]*s_dim[2]) -> c_idx or -1
-    std::vector<int32_t> pair_block_id;   // ((atom_a*n_atoms + atom_b)*n_shifts + c_idx) -> block_id or -1
+    BlockTable block_table;               // (atom_a, atom_b, c_idx) -> block_id or -1 (dense or hashed)
     std::vector<AtomPairBlock> blocks;
     std::vector<BlockEdgeMapEntry> active_block_edges;
     size_t total_blk_scalars = 0;
+    // Estimated work of the pair loops per atom a (sum over its images of n_orb(a) times the orbital values at the
+    // point), for splitting the atoms of the owner-computes kernels (vmat, dfscf) into balanced ranges.
+    std::vector<double> atom_work;
+    bool edge_map_built = false;
 
     std::vector<int32_t> grid_img_offsets;
     PlanVec<GridAtomImage> img_groups;
@@ -477,7 +645,33 @@ struct GridKernelPlan {
     }
 
     inline int32_t lookup_block(int32_t atom_a, int32_t atom_b, int32_t c_idx) const {
-        return pair_block_id[(static_cast<size_t>(atom_a) * n_atoms + atom_b) * n_shifts + c_idx];
+        return block_table.find(atom_a, atom_b, c_idx);
+    }
+
+    // Split [0, n_atoms) into n_parts contiguous ranges of about equal atom_work; bounds has n_parts + 1 entries.
+    std::vector<int32_t> atom_ranges(int n_parts) const {
+        std::vector<int32_t> bounds(static_cast<size_t>(n_parts) + 1, n_atoms);
+        bounds[0] = 0;
+        double total = 0.0;
+        for (const double w : atom_work) total += w;
+        if (atom_work.size() != static_cast<size_t>(n_atoms) || total <= 0.0) {
+            for (int k = 0; k <= n_parts; ++k) {
+                bounds[static_cast<size_t>(k)] =
+                    static_cast<int32_t>(static_cast<int64_t>(n_atoms) * k / std::max(1, n_parts));
+            }
+            return bounds;
+        }
+        double acc = 0.0;
+        int k = 1;
+        for (int32_t a = 0; a < n_atoms && k < n_parts; ++a) {
+            acc += atom_work[static_cast<size_t>(a)];
+            while (k < n_parts && acc >= total * static_cast<double>(k) / n_parts) {
+                bounds[static_cast<size_t>(k)] = a + 1;
+                ++k;
+            }
+        }
+        for (; k < n_parts; ++k) bounds[static_cast<size_t>(k)] = n_atoms;
+        return bounds;
     }
 
     template <typename T>
@@ -575,6 +769,202 @@ struct GridKernelPlan {
     }
 };
 
+// Fills the atom images of every grid point and their orbital values (gradients, Hessians) of a plan whose atom_n_orbs
+// and orb_local are set, straight from the atom sweep: a counting sweep gives, per thread and point, the images and
+// values, whose prefix sums are the write positions of a second sweep. The loops run downwards, so the images of an atom
+// at a point come in ascending (s0, s1, s2) order and the threads (contiguous atom ranges) in ascending atom order:
+// the same arrays as grouping the per-entry records of build_active_grid_cache by (atom, s0, s1, s2), without the
+// records (112 bytes per orbital value at a point). Extra memory during the build: two int32 counters per thread and
+// mesh point. Returns false, with the image arrays empty, when image or value offsets would not fit in int32.
+bool build_atom_images_direct(
+    GridKernelPlan& plan,
+    const double* positions, const double* cell,
+    const double* pao_r_max, const double* pao_rcut, const int32_t* pao_l, const double* pao_values,
+    const int32_t* orb_atom, const int32_t* orb_g_shell, const int32_t* orb_m, const double* orb_rcut,
+    int32_t n_atoms, int32_t n_orb, int32_t n_shells, int32_t n_pao_pts,
+    int64_t n1_64, int64_t n2_64, int64_t n3_64, bool need_grad, bool need_hess) {
+    const int32_t n1 = static_cast<int32_t>(n1_64), n2 = static_cast<int32_t>(n2_64), n3 = static_cast<int32_t>(n3_64);
+    const int64_t n_grid = static_cast<int64_t>(n1) * n2 * n3;
+    double inv_cell[9], det = 0.0;
+    mat3_inv(cell, inv_cell, det);
+    plan.active.n_grid = n_grid;
+    plan.active.dvol = std::abs(det) / static_cast<double>(n_grid);
+
+    int l_max_all = 0;
+    const std::vector<jsiesta::math::UniformCubicSpline> rad_splines =
+        build_radial_splines(pao_r_max, pao_rcut, pao_l, pao_values, n_shells, n_pao_pts, l_max_all);
+    std::vector<std::vector<int32_t>> atom_orbs(n_atoms);
+    std::vector<double> atom_max_rc(n_atoms, 0.0);
+    for (int32_t mu = 0; mu < n_orb; ++mu) {
+        const int ia = orb_atom[mu];
+        atom_orbs[ia].push_back(mu);
+        atom_max_rc[ia] = std::max(atom_max_rc[ia], orb_rcut[mu]);
+    }
+    double b_norms[3];
+    for (int ax = 0; ax < 3; ++ax) {
+        b_norms[ax] = std::sqrt(
+            inv_cell[3 * ax + 0] * inv_cell[3 * ax + 0] +
+            inv_cell[3 * ax + 1] * inv_cell[3 * ax + 1] +
+            inv_cell[3 * ax + 2] * inv_cell[3 * ax + 2]);
+    }
+    const int n_sh_all = (l_max_all + 1) * (l_max_all + 1);
+    const int n_thr = std::max(1, std::min(resolve_num_threads(n_grid), static_cast<int>(n_atoms)));
+    std::vector<std::vector<int32_t>> pos_g(static_cast<size_t>(n_thr), std::vector<int32_t>(n_grid, 0));
+    std::vector<std::vector<int32_t>> pos_v(static_cast<size_t>(n_thr), std::vector<int32_t>(n_grid, 0));
+    std::vector<double*> val_arrays;
+
+    auto sweep = [&](const bool fill, const int t) {
+        int32_t* pg = pos_g[static_cast<size_t>(t)].data();
+        int32_t* pv = pos_v[static_cast<size_t>(t)].data();
+        std::vector<double> c_lm(n_sh_all);
+        std::vector<double> dc_lm((need_grad || need_hess) ? 3 * n_sh_all : 1);
+        std::vector<double> hc_lm(need_hess ? 9 * n_sh_all : 1);
+        const int32_t a_lo = static_cast<int32_t>(static_cast<int64_t>(n_atoms) * t / n_thr);
+        const int32_t a_hi = static_cast<int32_t>(static_cast<int64_t>(n_atoms) * (t + 1) / n_thr);
+        for (int32_t ia = a_lo; ia < a_hi; ++ia) {
+            const double rc_a = atom_max_rc[ia];
+            if (rc_a <= 0.0 || atom_orbs[ia].empty()) continue;
+            const int32_t noa = plan.atom_n_orbs[ia];
+            const double px = positions[3 * ia + 0];
+            const double py = positions[3 * ia + 1];
+            const double pz = positions[3 * ia + 2];
+            const double fc0 = inv_cell[0] * px + inv_cell[1] * py + inv_cell[2] * pz;
+            const double fc1 = inv_cell[3] * px + inv_cell[4] * py + inv_cell[5] * pz;
+            const double fc2 = inv_cell[6] * px + inv_cell[7] * py + inv_cell[8] * pz;
+            const int i0_min = static_cast<int>(std::ceil(n1 * (fc0 - rc_a * b_norms[0])));
+            const int i0_max = static_cast<int>(std::floor(n1 * (fc0 + rc_a * b_norms[0])));
+            const int i1_min = static_cast<int>(std::ceil(n2 * (fc1 - rc_a * b_norms[1])));
+            const int i1_max = static_cast<int>(std::floor(n2 * (fc1 + rc_a * b_norms[1])));
+            const int i2_min = static_cast<int>(std::ceil(n3 * (fc2 - rc_a * b_norms[2])));
+            const int i2_max = static_cast<int>(std::floor(n3 * (fc2 + rc_a * b_norms[2])));
+            for (int i0 = i0_max; i0 >= i0_min; --i0) {
+                const double f0 = static_cast<double>(i0) / static_cast<double>(n1);
+                const int g0 = floor_mod(i0, n1);
+                const int t0 = -floor_div(i0, n1);
+                for (int i1 = i1_max; i1 >= i1_min; --i1) {
+                    const double f1 = static_cast<double>(i1) / static_cast<double>(n2);
+                    const int g1 = floor_mod(i1, n2);
+                    const int t1 = -floor_div(i1, n2);
+                    for (int i2 = i2_max; i2 >= i2_min; --i2) {
+                        const double f2 = static_cast<double>(i2) / static_cast<double>(n3);
+                        const double rx = cell[0] * f0 + cell[1] * f1 + cell[2] * f2;
+                        const double ry = cell[3] * f0 + cell[4] * f1 + cell[5] * f2;
+                        const double rz = cell[6] * f0 + cell[7] * f1 + cell[8] * f2;
+                        const double dx = rx - px;
+                        const double dy = ry - py;
+                        const double dz = rz - pz;
+                        const double r2 = dx * dx + dy * dy + dz * dz;
+                        if (r2 >= rc_a * rc_a) continue;
+                        const double r = std::sqrt(r2);
+                        if (!(r < rc_a)) continue;  // no orbital of the atom reaches the point
+                        const int g2 = floor_mod(i2, n3);
+                        const int t2 = -floor_div(i2, n3);
+                        const int64_t p_idx = (static_cast<int64_t>(g0) * n2 + g1) * n3 + g2;
+                        if (!fill) {
+                            pg[p_idx] += 1;
+                            pv[p_idx] += noa;
+                            continue;
+                        }
+                        const int32_t gidx = pg[p_idx]++;
+                        const int32_t voff = pv[p_idx];
+                        pv[p_idx] += noa;
+                        plan.img_groups[static_cast<size_t>(gidx)] = {ia, t0, t1, t2, voff};
+                        for (double* arr : val_arrays) std::fill(arr + voff, arr + voff + noa, 0.0);
+                        jsiesta::math::real_solid_harmonics_and_grad(
+                            dx, dy, dz, l_max_all, c_lm.data(),
+                            (need_grad || need_hess) ? dc_lm.data() : nullptr,
+                            need_hess ? hc_lm.data() : nullptr);
+                        for (int32_t mu : atom_orbs[ia]) {
+                            if (r >= orb_rcut[mu]) continue;
+                            const int sh = orb_g_shell[mu];
+                            const int l = pao_l[sh];
+                            const int m = orb_m[mu];
+                            const int lm_idx = l * l + (m + l);
+                            const OrbitalPointValue o = eval_orbital_at_point(
+                                rad_splines[sh], lm_idx, r, dx, dy, dz, c_lm.data(), dc_lm.data(), hc_lm.data(),
+                                need_grad, need_hess);
+                            const size_t k = static_cast<size_t>(voff) + static_cast<size_t>(plan.orb_local[mu]);
+                            plan.img_vals[k] = o.val;
+                            if (need_grad) {
+                                plan.img_gx[k] = o.gx;
+                                plan.img_gy[k] = o.gy;
+                                plan.img_gz[k] = o.gz;
+                            }
+                            if (need_hess) {
+                                plan.img_hxx[k] = o.hxx;
+                                plan.img_hxy[k] = o.hxy;
+                                plan.img_hxz[k] = o.hxz;
+                                plan.img_hyy[k] = o.hyy;
+                                plan.img_hyz[k] = o.hyz;
+                                plan.img_hzz[k] = o.hzz;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+
+    run_threads(n_thr, [&](int t) { sweep(false, t); });
+    // counters -> write positions (thread t after threads 0 .. t - 1 at every point: ascending atoms)
+    constexpr int64_t kInt32Max = 2147483647;
+    plan.grid_img_offsets.assign(static_cast<size_t>(n_grid) + 1, 0);
+    int64_t run_g = 0, run_v = 0;
+    for (int64_t p = 0; p < n_grid; ++p) {
+        plan.grid_img_offsets[static_cast<size_t>(p)] = static_cast<int32_t>(run_g);
+        for (int t = 0; t < n_thr; ++t) {
+            const int32_t cg = pos_g[static_cast<size_t>(t)][p];
+            const int32_t cv = pos_v[static_cast<size_t>(t)][p];
+            pos_g[static_cast<size_t>(t)][p] = static_cast<int32_t>(run_g);
+            pos_v[static_cast<size_t>(t)][p] = static_cast<int32_t>(run_v);
+            run_g += cg;
+            run_v += cv;
+        }
+        if (run_g > kInt32Max || run_v > kInt32Max) {
+            std::vector<int32_t>().swap(plan.grid_img_offsets);
+            return false;
+        }
+    }
+    plan.grid_img_offsets[static_cast<size_t>(n_grid)] = static_cast<int32_t>(run_g);
+    plan.img_groups.resize(static_cast<size_t>(run_g));
+    const size_t nv = static_cast<size_t>(run_v);
+    std::vector<PlanVec<double>*> arrays{&plan.img_vals};
+    if (need_grad) arrays.insert(arrays.end(), {&plan.img_gx, &plan.img_gy, &plan.img_gz});
+    if (need_hess) {
+        arrays.insert(arrays.end(), {&plan.img_hxx, &plan.img_hxy, &plan.img_hxz, &plan.img_hyy, &plan.img_hyz,
+                                     &plan.img_hzz});
+    }
+    for (auto* arr : arrays) {
+        arr->resize(nv);  // uninitialised; each image's range is zeroed by the thread that writes it
+        val_arrays.push_back(arr->data());
+    }
+    run_threads(n_thr, [&](int t) { sweep(true, t); });
+    std::vector<std::vector<int32_t>>().swap(pos_g);
+    std::vector<std::vector<int32_t>>().swap(pos_v);
+
+    // Work per atom of the pair loops: n_orb(a) times the orbital values at the point, summed over a's images.
+    const int n_thr_pts = resolve_num_threads(n_grid);
+    std::vector<std::vector<double>> w_thr(static_cast<size_t>(n_thr_pts), std::vector<double>(n_atoms, 0.0));
+    jsiesta::threading::parallel_ranges(n_grid, n_thr_pts, [&](int t, int64_t p0, int64_t p1) {
+        double* w = w_thr[static_cast<size_t>(t)].data();
+        for (int64_t p = p0; p < p1; ++p) {
+            const int32_t beg = plan.grid_img_offsets[static_cast<size_t>(p)];
+            const int32_t end = plan.grid_img_offsets[static_cast<size_t>(p) + 1];
+            double v_p = 0.0;
+            for (int32_t g = beg; g < end; ++g) v_p += plan.atom_n_orbs[plan.img_groups[g].atom];
+            for (int32_t g = beg; g < end; ++g) {
+                const int32_t a = plan.img_groups[g].atom;
+                w[a] += plan.atom_n_orbs[a] * v_p;
+            }
+        }
+    });
+    plan.atom_work.assign(n_atoms, 0.0);
+    for (const auto& w : w_thr) {
+        for (int32_t a = 0; a < n_atoms; ++a) plan.atom_work[static_cast<size_t>(a)] += w[static_cast<size_t>(a)];
+    }
+    return true;
+}
+
 std::shared_ptr<const GridKernelPlan> get_or_build_grid_plan(
     const double* positions, const double* cell,
     const double* pao_r_max, const double* pao_rcut, const int32_t* pao_l, const double* pao_values,
@@ -671,15 +1061,14 @@ std::shared_ptr<const GridKernelPlan> get_or_build_grid_plan(
     plan->key_eci.assign(edge_cell_idx, edge_cell_idx + n_edges);
     plan->key_shifts.assign(cell_shifts, cell_shifts + static_cast<size_t>(n_shifts) * 3);
 
-    plan->active = build_active_grid_cache(
-        positions, cell, pao_r_max, pao_rcut, pao_l, pao_values,
-        orb_atom, orb_g_shell, orb_m, orb_rcut,
-        n_atoms, n_orb, n_shells, n_pao_pts, n1, n2, n3, need_grad, need_hess);
-    plan->edge_map.build(n_orb, row_ptr, dst_unit_orb, edge_cell_idx, cell_shifts);
-
-    // Build dense atom-image & atom-pair block representation for forward rhoofd/tauofd/vmat when compact
-    if (n_shifts > 0 && n_atoms > 0 &&
-        static_cast<int64_t>(n_atoms) * n_atoms * n_shifts <= 64000000LL) {
+    // Atom-block representation (atom images per grid point with their orbital values, dense atom-pair DM blocks),
+    // built straight from the atom sweep (build_atom_images_direct) without the per-entry records. The generic
+    // representation (per-entry records and an edge hash) is built only when the atom blocks cannot be used.
+    bool blocks_ok = false;
+    // JSIESTA_GRID_FORCE_GENERIC=1 keeps the generic representation (tests compare the two representations)
+    const char* force_generic_env = std::getenv("JSIESTA_GRID_FORCE_GENERIC");
+    const bool force_generic = force_generic_env != nullptr && force_generic_env[0] == '1';
+    if (n_shifts > 0 && n_atoms > 0 && !force_generic) {
         int32_t smin[3] = {cell_shifts[0], cell_shifts[1], cell_shifts[2]};
         int32_t smax[3] = {cell_shifts[0], cell_shifts[1], cell_shifts[2]};
         for (int32_t c = 1; c < n_shifts; ++c) {
@@ -695,7 +1084,6 @@ std::shared_ptr<const GridKernelPlan> get_or_build_grid_plan(
         if (b0 > 0 && b1 > 0 && b2 > 0 &&
             b0 <= 262144LL && b1 <= 262144LL && b2 <= 262144LL &&
             b0 * b1 <= 262144LL && b0 * b1 * b2 <= 262144LL) {
-            plan->use_atom_blocks = true;
             for (int ax = 0; ax < 3; ++ax) {
                 plan->s_min[ax] = smin[ax];
                 plan->s_max[ax] = smax[ax];
@@ -716,10 +1104,8 @@ std::shared_ptr<const GridKernelPlan> get_or_build_grid_plan(
                 plan->orb_local[mu] = plan->atom_n_orbs[ia]++;
             }
 
-            const size_t n_pair_slots = static_cast<size_t>(n_atoms) * n_atoms * n_shifts;
-            plan->pair_block_id.assign(n_pair_slots, -1);
-
-            // Partition CSR edges into (atom_a, atom_b, c_idx) blocks
+            // Partition CSR edges into (atom_a, atom_b, c_idx) blocks, ids in order of first appearance
+            plan->block_table.init(n_atoms, n_shifts, static_cast<size_t>(n_atoms) * 64);
             std::vector<std::vector<BlockEdgeMapEntry>> tmp_block_edges;
             for (int32_t mu = 0; mu < n_orb; ++mu) {
                 const int32_t ia = orb_atom[mu];
@@ -729,11 +1115,10 @@ std::shared_ptr<const GridKernelPlan> get_or_build_grid_plan(
                     const int32_t ib = orb_atom[nu];
                     const int32_t lb = plan->orb_local[nu];
                     const int32_t c = edge_cell_idx[e];
-                    const size_t slot = (static_cast<size_t>(ia) * n_atoms + ib) * n_shifts + c;
-                    int32_t bid = plan->pair_block_id[slot];
-                    if (bid < 0) {
-                        bid = static_cast<int32_t>(plan->blocks.size());
-                        plan->pair_block_id[slot] = bid;
+                    bool inserted = false;
+                    const int32_t bid = plan->block_table.find_or_insert(
+                        ia, ib, c, static_cast<int32_t>(plan->blocks.size()), &inserted);
+                    if (inserted) {
                         AtomPairBlock blk{};
                         blk.atom_a = ia;
                         blk.atom_b = ib;
@@ -748,134 +1133,55 @@ std::shared_ptr<const GridKernelPlan> get_or_build_grid_plan(
                     tmp_block_edges[bid].push_back({la * nob + lb, e});
                 }
             }
+            plan->active_block_edges.reserve(static_cast<size_t>(n_edges));
             for (size_t bid = 0; bid < plan->blocks.size(); ++bid) {
                 plan->blocks[bid].edge_list_off = static_cast<int32_t>(plan->active_block_edges.size());
                 plan->blocks[bid].n_valid_edges = static_cast<int32_t>(tmp_block_edges[bid].size());
                 plan->active_block_edges.insert(
                     plan->active_block_edges.end(),
                     tmp_block_edges[bid].begin(), tmp_block_edges[bid].end());
+                std::vector<BlockEdgeMapEntry>().swap(tmp_block_edges[bid]);
             }
-
-            // Group active orbital entries per grid point by (atom, s0, s1, s2). Two passes over the points, threaded
-            // over point ranges: the first counts the images and values of every point, so the per-image arrays are
-            // allocated once at their exact size; the second fills them at the prefix-sum offsets. Same output as a
-            // serial pass.
-            const int64_t n_pts = plan->active.n_grid;
-            struct TempRef {
-                int32_t atom;
-                int32_t s0, s1, s2;
-                int32_t entry_idx;
-            };
-            auto sorted_refs = [&](int64_t p, std::vector<TempRef>& refs) {
-                const int32_t beg = plan->active.grid_offsets[p];
-                const int32_t end = plan->active.grid_offsets[p + 1];
-                refs.clear();
-                for (int32_t idx = beg; idx < end; ++idx) {
-                    const auto& e = plan->active.entries[idx];
-                    refs.push_back({orb_atom[e.orb], e.s0, e.s1, e.s2, idx});
-                }
-                std::sort(refs.begin(), refs.end(), [](const TempRef& x, const TempRef& y) {
-                    if (x.atom != y.atom) return x.atom < y.atom;
-                    if (x.s0 != y.s0) return x.s0 < y.s0;
-                    if (x.s1 != y.s1) return x.s1 < y.s1;
-                    return x.s2 < y.s2;
-                });
-            };
-            auto same_image = [](const TempRef& x, const TempRef& y) {
-                return x.atom == y.atom && x.s0 == y.s0 && x.s1 == y.s1 && x.s2 == y.s2;
-            };
-            const int n_thr_pts = resolve_num_threads(n_pts);
-            auto point_range = [&](int t, int64_t& p0, int64_t& p1) {
-                p0 = n_pts * t / n_thr_pts;
-                p1 = n_pts * (t + 1) / n_thr_pts;
-            };
-            std::vector<int64_t> grp_off(static_cast<size_t>(n_pts) + 1, 0), val_off(static_cast<size_t>(n_pts) + 1, 0);
-            run_threads(n_thr_pts, [&](int t) {
-                std::vector<TempRef> refs;
-                int64_t p0 = 0, p1 = 0;
-                point_range(t, p0, p1);
-                for (int64_t p = p0; p < p1; ++p) {
-                    sorted_refs(p, refs);
-                    int64_t ng = 0, nv = 0;
-                    for (size_t k = 0; k < refs.size(); ++k) {
-                        if (k == 0 || !same_image(refs[k], refs[k - 1])) {
-                            ++ng;
-                            nv += plan->atom_n_orbs[refs[k].atom];
-                        }
-                    }
-                    grp_off[static_cast<size_t>(p) + 1] = ng;
-                    val_off[static_cast<size_t>(p) + 1] = nv;
-                }
-            });
-            for (int64_t p = 0; p < n_pts; ++p) {
-                grp_off[static_cast<size_t>(p) + 1] += grp_off[static_cast<size_t>(p)];
-                val_off[static_cast<size_t>(p) + 1] += val_off[static_cast<size_t>(p)];
+            blocks_ok = build_atom_images_direct(
+                *plan, positions, cell, pao_r_max, pao_rcut, pao_l, pao_values, orb_atom, orb_g_shell, orb_m,
+                orb_rcut, n_atoms, n_orb, n_shells, n_pao_pts, n1, n2, n3, need_grad, need_hess);
+            if (!blocks_ok) {
+                // image or value offsets beyond int32: drop the block structures, use the generic representation
+                plan->shift_box.clear();
+                plan->atom_n_orbs.clear();
+                plan->orb_local.clear();
+                plan->block_table = BlockTable{};
+                plan->blocks.clear();
+                plan->active_block_edges.clear();
+                plan->total_blk_scalars = 0;
             }
-            const int64_t n_groups = grp_off[static_cast<size_t>(n_pts)];
-            const int64_t n_vals_tot = val_off[static_cast<size_t>(n_pts)];
-            constexpr int64_t kInt32Max = 2147483647;
-            if (n_groups > kInt32Max || n_vals_tot > kInt32Max) {
-                // image and value offsets are int32: keep the generic representation (entries are not freed)
-                plan->use_atom_blocks = false;
-            } else {
-                plan->grid_img_offsets.assign(static_cast<size_t>(n_pts) + 1, 0);
-                for (int64_t p = 0; p <= n_pts; ++p) {
-                    plan->grid_img_offsets[static_cast<size_t>(p)] = static_cast<int32_t>(grp_off[static_cast<size_t>(p)]);
-                }
-                const size_t nv = static_cast<size_t>(n_vals_tot);
-                plan->img_groups.resize(static_cast<size_t>(n_groups));
-                // allocated uninitialised; each thread zeroes its own value range below (orbitals of an image that do
-                // not reach the point keep a zero)
-                std::vector<PlanVec<double>*> val_arrays{&plan->img_vals};
-                if (need_grad) val_arrays.insert(val_arrays.end(), {&plan->img_gx, &plan->img_gy, &plan->img_gz});
-                if (need_hess) {
-                    val_arrays.insert(val_arrays.end(), {&plan->img_hxx, &plan->img_hxy, &plan->img_hxz,
-                                                         &plan->img_hyy, &plan->img_hyz, &plan->img_hzz});
-                }
-                for (auto* arr : val_arrays) arr->resize(nv);
-                run_threads(n_thr_pts, [&](int t) {
-                    std::vector<TempRef> refs;
-                    int64_t p0 = 0, p1 = 0;
-                    point_range(t, p0, p1);
-                    const size_t v_lo = static_cast<size_t>(val_off[static_cast<size_t>(p0)]);
-                    const size_t v_hi = static_cast<size_t>(val_off[static_cast<size_t>(p1)]);
-                    for (auto* arr : val_arrays) std::fill(arr->begin() + v_lo, arr->begin() + v_hi, 0.0);
-                    for (int64_t p = p0; p < p1; ++p) {
-                        sorted_refs(p, refs);
-                        int64_t g = grp_off[static_cast<size_t>(p)];
-                        int64_t v = val_off[static_cast<size_t>(p)];
-                        size_t k = 0;
-                        while (k < refs.size()) {
-                            const TempRef head = refs[k];
-                            const int32_t voff = static_cast<int32_t>(v);
-                            while (k < refs.size() && same_image(refs[k], head)) {
-                                const auto& e = plan->active.entries[refs[k].entry_idx];
-                                const size_t idx_off = static_cast<size_t>(voff + plan->orb_local[e.orb]);
-                                plan->img_vals[idx_off] = e.val;
-                                if (need_grad) {
-                                    plan->img_gx[idx_off] = e.gx;
-                                    plan->img_gy[idx_off] = e.gy;
-                                    plan->img_gz[idx_off] = e.gz;
-                                }
-                                if (need_hess) {
-                                    plan->img_hxx[idx_off] = e.hxx;
-                                    plan->img_hxy[idx_off] = e.hxy;
-                                    plan->img_hxz[idx_off] = e.hxz;
-                                    plan->img_hyy[idx_off] = e.hyy;
-                                    plan->img_hyz[idx_off] = e.hyz;
-                                    plan->img_hzz[idx_off] = e.hzz;
-                                }
-                                ++k;
-                            }
-                            plan->img_groups[static_cast<size_t>(g)] = {head.atom, head.s0, head.s1, head.s2, voff};
-                            ++g;
-                            v += plan->atom_n_orbs[head.atom];
-                        }
-                    }
-                });
-            }
-            // The per-entry arrays are only read by the generic path (no atom blocks); free them.
-            if (plan->use_atom_blocks) PlanVec<ActiveOrbEntry>().swap(plan->active.entries);
+        }
+    }
+    plan->use_atom_blocks = blocks_ok;
+    if (blocks_ok && !plan->block_table.dense) {
+        static bool reported = false;
+        if (!reported) {
+            reported = true;
+            std::fprintf(stderr,
+                         "jsiesta: atom-pair block table hashed (%d atoms^2 x %d shifts above "
+                         "JSIESTA_GRID_DENSE_BLOCK_LIMIT=%lld); CPU kernels unchanged, the CUDA plan and the "
+                         "plane-wave gather fall back to their per-edge paths\n",
+                         n_atoms, n_shifts, static_cast<long long>(BlockTable::dense_limit()));
+        }
+    }
+    if (!blocks_ok) {
+        plan->active = build_active_grid_cache(
+            positions, cell, pao_r_max, pao_rcut, pao_l, pao_values,
+            orb_atom, orb_g_shell, orb_m, orb_rcut,
+            n_atoms, n_orb, n_shells, n_pao_pts, n1, n2, n3, need_grad, need_hess);
+        plan->edge_map.build(n_orb, row_ptr, dst_unit_orb, edge_cell_idx, cell_shifts);
+        plan->edge_map_built = true;
+        if (!force_generic) {
+            std::fprintf(stderr,
+                         "jsiesta: grid plan uses the generic per-orbital path (%d atoms, %d shifts): image or value "
+                         "offsets exceed int32 or the shift box is too large; mesh kernels are much slower and "
+                         "serial\n",
+                         n_atoms, n_shifts);
         }
     }
 
@@ -887,6 +1193,7 @@ std::shared_ptr<const GridKernelPlan> get_or_build_grid_plan(
             auto bytes = [](const GridKernelPlan& q) {
                 return q.active.entries.capacity() * sizeof(ActiveOrbEntry) +
                        q.img_groups.capacity() * sizeof(GridAtomImage) +
+                       q.grid_img_offsets.capacity() * sizeof(int32_t) + q.block_table.bytes() +
                        (q.img_vals.capacity() + q.img_gx.capacity() + q.img_gy.capacity() + q.img_gz.capacity() +
                         q.img_hxx.capacity() + q.img_hxy.capacity() + q.img_hxz.capacity() + q.img_hyy.capacity() +
                         q.img_hyz.capacity() + q.img_hzz.capacity()) * sizeof(double);
@@ -896,11 +1203,14 @@ std::shared_ptr<const GridKernelPlan> get_or_build_grid_plan(
             const std::size_t n_entries =
                 plan->active.grid_offsets.empty() ? 0 : static_cast<std::size_t>(plan->active.grid_offsets.back());
             std::fprintf(stderr,
-                         "jsiesta: host grid plan built in %.2f s: %.2f GB kept, %.2f GB of per-entry arrays during "
-                         "the build (grad=%d hess=%d); cache %.2f GB in %zu plans\n",
+                         "jsiesta: host grid plan built in %.2f s: %.2f GB kept, %.2f GB of per-entry arrays "
+                         "(generic path only), %zu images, %zu values, %zu blocks in a %s table of %.3f GB "
+                         "(grad=%d hess=%d); cache %.2f GB in %zu plans\n",
                          std::chrono::duration<double>(std::chrono::steady_clock::now() - t_build).count(),
-                         bytes(*plan) / 1e9, n_entries * sizeof(ActiveOrbEntry) / 1e9, need_grad ? 1 : 0,
-                         need_hess ? 1 : 0, total / 1e9, lru.size());
+                         bytes(*plan) / 1e9, n_entries * sizeof(ActiveOrbEntry) / 1e9, plan->img_groups.size(),
+                         plan->img_vals.size(), plan->blocks.size(),
+                         plan->block_table.dense ? "dense" : "hashed", plan->block_table.bytes() / 1e9,
+                         need_grad ? 1 : 0, need_hess ? 1 : 0, total / 1e9, lru.size());
         }
     }
     return plan;
@@ -1083,19 +1393,15 @@ ffi::Error ScatterOrbGridImpl(
             }
         };
 
-        if (n_threads <= 1) {
-            worker(0, n_grid);
-        } else {
-            std::vector<std::thread> pool;
-            pool.reserve(n_threads);
-            const int64_t chunk = (n_grid + n_threads - 1) / n_threads;
-            for (int t = 0; t < n_threads; ++t) {
-                const int64_t p_lo = t * chunk;
-                const int64_t p_hi = std::min(n_grid, p_lo + chunk);
-                if (p_lo < p_hi) pool.emplace_back(worker, p_lo, p_hi);
+        // Every point is written by one thread; points are handed out in chunks from a shared counter so that
+        // empty regions (vacuum) do not leave threads idle. The result does not depend on the thread count.
+        const int64_t chunk = 2048;
+        std::atomic<int64_t> next{0};
+        run_threads(n_threads, [&](int) {
+            for (int64_t p_lo = next.fetch_add(chunk); p_lo < n_grid; p_lo = next.fetch_add(chunk)) {
+                worker(p_lo, std::min(n_grid, p_lo + chunk));
             }
-            for (auto& th : pool) th.join();
-        }
+        });
         return ffi::Error::Success();
     }
 
@@ -1203,15 +1509,15 @@ ffi::Error GatherVmatGridImpl(
     const int n_threads = resolve_num_threads(n_grid);
 
     if (plan->use_atom_blocks) {
+        // Owner computes: thread t accumulates only the blocks whose first atom lies in its atom range (ranges of
+        // about equal work, plan->atom_work), so all threads share one block buffer without races, and every block
+        // element sums its terms in the order of the one-thread loop (points, then image pairs): the result does
+        // not depend on the thread count. (Before: one private copy of all blocks per thread, at most 256 MB in
+        // total, which cut the thread count of large systems, and a serial reduction.)
         const size_t blk_stride = plan->total_blk_scalars;
-        const size_t one_thread_bytes = blk_stride * static_cast<size_t>(n_spin_mat) * sizeof(double);
-        const size_t max_tls_bytes = 256ULL * 1024ULL * 1024ULL;
-        const int max_safe_threads = one_thread_bytes == 0
-            ? 1
-            : static_cast<int>(std::max<size_t>(1, max_tls_bytes / one_thread_bytes));
-        const int actual_threads = std::max(1, std::min(n_threads, max_safe_threads));
-        std::vector<std::vector<double>> tls_vs(
-            actual_threads, std::vector<double>(blk_stride * static_cast<size_t>(n_spin_mat), 0.0));
+        std::vector<double> vs_blk(blk_stride * static_cast<size_t>(n_spin_mat), 0.0);
+        const int actual_threads = std::max(1, std::min(n_threads, static_cast<int>(plan->n_atoms)));
+        const std::vector<int32_t> atom_bounds = plan->atom_ranges(actual_threads);
         const int n_comp = is_tau ? 3 : 1;
         const double* comp_vecs[3] = {
             is_tau ? plan->img_gx.data() : plan->img_vals.data(),
@@ -1219,15 +1525,21 @@ ffi::Error GatherVmatGridImpl(
             is_tau ? plan->img_gz.data() : nullptr,
         };
 
-        auto worker = [&](int t_id, int64_t p_lo, int64_t p_hi) {
-            double* my_vs = tls_vs[t_id].data();
-            for (int64_t p = p_lo; p < p_hi; ++p) {
+        auto worker = [&](int t_id) {
+            double* my_vs = vs_blk.data();
+            const int32_t a_lo = atom_bounds[static_cast<size_t>(t_id)];
+            const int32_t a_hi = atom_bounds[static_cast<size_t>(t_id) + 1];
+            if (a_lo >= a_hi) return;
+            for (int64_t p = 0; p < n_grid; ++p) {
                 const int32_t beg = plan->grid_img_offsets[p];
                 const int32_t end = plan->grid_img_offsets[p + 1];
+                if (beg == end || plan->img_groups[end - 1].atom < a_lo || plan->img_groups[beg].atom >= a_hi) continue;
                 if (n_spin_mat == 1) {
                     const double w0 = dvol_eff * vg_ptr[p];
                     for (int32_t ia = beg; ia < end; ++ia) {
                         const auto& ga = plan->img_groups[ia];
+                        if (ga.atom < a_lo) continue;  // images of a point are sorted by atom
+                        if (ga.atom >= a_hi) break;
                         const int noa = plan->atom_n_orbs[ga.atom];
                         for (int32_t ib = beg; ib < end; ++ib) {
                             const auto& gb = plan->img_groups[ib];
@@ -1253,6 +1565,8 @@ ffi::Error GatherVmatGridImpl(
                     const double w1 = dvol_eff * vg_ptr[n_grid + p];
                     for (int32_t ia = beg; ia < end; ++ia) {
                         const auto& ga = plan->img_groups[ia];
+                        if (ga.atom < a_lo) continue;  // images of a point are sorted by atom
+                        if (ga.atom >= a_hi) break;
                         const int noa = plan->atom_n_orbs[ga.atom];
                         for (int32_t ib = beg; ib < end; ++ib) {
                             const auto& gb = plan->img_groups[ib];
@@ -1287,6 +1601,8 @@ ffi::Error GatherVmatGridImpl(
                     const double w3 = dvol_eff * vg_ptr[3 * n_grid + p];
                     for (int32_t ia = beg; ia < end; ++ia) {
                         const auto& ga = plan->img_groups[ia];
+                        if (ga.atom < a_lo) continue;  // images of a point are sorted by atom
+                        if (ga.atom >= a_hi) break;
                         const int noa = plan->atom_n_orbs[ga.atom];
                         for (int32_t ib = beg; ib < end; ++ib) {
                             const auto& gb = plan->img_groups[ib];
@@ -1324,33 +1640,24 @@ ffi::Error GatherVmatGridImpl(
             }
         };
 
-        if (actual_threads <= 1) {
-            worker(0, 0, n_grid);
-        } else {
-            std::vector<std::thread> pool;
-            pool.reserve(actual_threads);
-            const int64_t chunk = (n_grid + actual_threads - 1) / actual_threads;
-            for (int t = 0; t < actual_threads; ++t) {
-                const int64_t p_lo = t * chunk;
-                const int64_t p_hi = std::min(n_grid, p_lo + chunk);
-                if (p_lo < p_hi) pool.emplace_back(worker, t, p_lo, p_hi);
-            }
-            for (auto& th : pool) th.join();
-        }
+        run_threads(actual_threads, worker);
 
-        for (int t = 0; t < actual_threads; ++t) {
-            const double* my_vs = tls_vs[t].data();
-            for (const auto& blk : plan->blocks) {
-                const int32_t end_e = blk.edge_list_off + blk.n_valid_edges;
-                for (int32_t ei = blk.edge_list_off; ei < end_e; ++ei) {
-                    const auto& me = plan->active_block_edges[ei];
-                    for (int32_t s = 0; s < n_spin_mat; ++s) {
-                        vs_ptr[static_cast<size_t>(s) * n_edges + me.e_idx] +=
-                            my_vs[static_cast<size_t>(s) * blk_stride + blk.blk_scalar_off + me.blk_rel];
+        // every edge is in exactly one block: a parallel scatter
+        const int64_t n_blocks = static_cast<int64_t>(plan->blocks.size());
+        jsiesta::threading::parallel_ranges(
+            n_blocks, resolve_num_threads(n_blocks), [&](int, int64_t b_lo, int64_t b_hi) {
+                for (int64_t bid = b_lo; bid < b_hi; ++bid) {
+                    const auto& blk = plan->blocks[static_cast<size_t>(bid)];
+                    const int32_t end_e = blk.edge_list_off + blk.n_valid_edges;
+                    for (int32_t ei = blk.edge_list_off; ei < end_e; ++ei) {
+                        const auto& me = plan->active_block_edges[ei];
+                        for (int32_t s = 0; s < n_spin_mat; ++s) {
+                            vs_ptr[static_cast<size_t>(s) * n_edges + me.e_idx] +=
+                                vs_blk[static_cast<size_t>(s) * blk_stride + blk.blk_scalar_off + me.blk_rel];
+                        }
                     }
                 }
-            }
-        }
+            });
         return ffi::Error::Success();
     }
 
@@ -1473,20 +1780,21 @@ ffi::Error DfscfGradCoreImpl(
             int32_t max_no = 1;
             for (const int32_t no : plan->atom_n_orbs) max_no = std::max(max_no, no);
 
+            // Owner computes for the DM gradient (as in vmat): thread t handles the image pairs whose first atom is in
+            // its atom range, so the block buffer is shared and d_dm does not depend on the thread count. The
+            // position and cell gradients (small) stay per thread and are summed in thread order.
             const int n_threads = resolve_num_threads(n_grid);
-            const size_t one_thread_bytes = blk_stride * static_cast<size_t>(n_spin_mat) * sizeof(double);
-            const size_t max_tls_bytes = 256ULL * 1024ULL * 1024ULL;
-            const int max_safe_threads = one_thread_bytes == 0
-                ? 1
-                : static_cast<int>(std::max<size_t>(1, max_tls_bytes / one_thread_bytes));
-            const int actual_threads = std::max(1, std::min(n_threads, max_safe_threads));
-            std::vector<std::vector<double>> tls_ddm(
-                actual_threads, std::vector<double>(blk_stride * static_cast<size_t>(n_spin_mat), 0.0));
+            const int actual_threads = std::max(1, std::min(n_threads, static_cast<int>(n_atoms)));
+            const std::vector<int32_t> atom_bounds = plan->atom_ranges(actual_threads);
+            std::vector<double> ddm_blk(blk_stride * static_cast<size_t>(n_spin_mat), 0.0);
             std::vector<std::vector<double>> tls_dpos(actual_threads, std::vector<double>(3 * static_cast<size_t>(n_atoms), 0.0));
             std::vector<std::vector<double>> tls_dcell(actual_threads, std::vector<double>(9, 0.0));
 
-            auto worker = [&](int t_id, int64_t p_lo, int64_t p_hi) {
-                double* my_ddm = tls_ddm[t_id].data();
+            auto worker = [&](int t_id) {
+                const int32_t a_lo = atom_bounds[static_cast<size_t>(t_id)];
+                const int32_t a_hi = atom_bounds[static_cast<size_t>(t_id) + 1];
+                if (a_lo >= a_hi) return;
+                double* my_ddm = ddm_blk.data();
                 double* my_dpos = tls_dpos[t_id].data();
                 double* my_dcell = tls_dcell[t_id].data();
                 std::vector<double> q_b(static_cast<size_t>(max_no), 0.0);
@@ -1497,10 +1805,11 @@ ffi::Error DfscfGradCoreImpl(
                     qz_b.assign(static_cast<size_t>(max_no), 0.0);
                 }
                 double vc[4] = {0.0, 0.0, 0.0, 0.0};
-                for (int64_t p = p_lo; p < p_hi; ++p) {
+                for (int64_t p = 0; p < n_grid; ++p) {
                     const int32_t beg = plan->grid_img_offsets[p];
                     const int32_t end = plan->grid_img_offsets[p + 1];
                     if (beg == end) continue;
+                    if (plan->img_groups[end - 1].atom < a_lo || plan->img_groups[beg].atom >= a_hi) continue;
                     const int32_t g2 = static_cast<int32_t>(p % n3);
                     const int32_t g1 = static_cast<int32_t>((p / n3) % n2);
                     const int32_t g0 = static_cast<int32_t>(p / (static_cast<int64_t>(n2) * n3));
@@ -1510,6 +1819,8 @@ ffi::Error DfscfGradCoreImpl(
                     for (int32_t s = 0; s < n_spin_mat; ++s) vc[s] = vc_ptr[static_cast<size_t>(s) * n_grid + p];
                     for (int32_t ia = beg; ia < end; ++ia) {
                         const auto& ga = plan->img_groups[ia];
+                        if (ga.atom < a_lo) continue;  // images of a point are sorted by atom
+                        if (ga.atom >= a_hi) break;
                         const int noa = plan->atom_n_orbs[ga.atom];
                         const double* va = plan->img_vals.data() + ga.val_offset;
                         const double* gxa = plan->img_gx.data() + ga.val_offset;
@@ -1610,19 +1921,7 @@ ffi::Error DfscfGradCoreImpl(
                 }
             };
 
-            if (actual_threads <= 1) {
-                worker(0, 0, n_grid);
-            } else {
-                std::vector<std::thread> pool;
-                pool.reserve(actual_threads);
-                const int64_t chunk = (n_grid + actual_threads - 1) / actual_threads;
-                for (int t = 0; t < actual_threads; ++t) {
-                    const int64_t p_lo = t * chunk;
-                    const int64_t p_hi = std::min(n_grid, p_lo + chunk);
-                    if (p_lo < p_hi) pool.emplace_back(worker, t, p_lo, p_hi);
-                }
-                for (auto& th : pool) th.join();
-            }
+            run_threads(actual_threads, worker);
 
             double* d_dm_ptr = out_d_dm->typed_data();
             double* d_pos_ptr = out_d_pos->typed_data();
@@ -1630,18 +1929,22 @@ ffi::Error DfscfGradCoreImpl(
             std::fill(d_dm_ptr, d_dm_ptr + static_cast<size_t>(n_spin_mat) * n_edges, 0.0);
             std::fill(d_pos_ptr, d_pos_ptr + static_cast<size_t>(n_atoms) * 3, 0.0);
             std::fill(d_cell_ptr, d_cell_ptr + 9, 0.0);
-            for (int t = 0; t < actual_threads; ++t) {
-                const double* my_ddm = tls_ddm[t].data();
-                for (const auto& blk : plan->blocks) {
-                    const int32_t end_e = blk.edge_list_off + blk.n_valid_edges;
-                    for (int32_t ei = blk.edge_list_off; ei < end_e; ++ei) {
-                        const auto& me = plan->active_block_edges[ei];
-                        for (int32_t s = 0; s < n_spin_mat; ++s) {
-                            d_dm_ptr[static_cast<size_t>(s) * n_edges + me.e_idx] +=
-                                my_ddm[static_cast<size_t>(s) * blk_stride + blk.blk_scalar_off + me.blk_rel];
+            const int64_t n_blocks = static_cast<int64_t>(plan->blocks.size());
+            jsiesta::threading::parallel_ranges(
+                n_blocks, resolve_num_threads(n_blocks), [&](int, int64_t b_lo, int64_t b_hi) {
+                    for (int64_t bid = b_lo; bid < b_hi; ++bid) {
+                        const auto& blk = plan->blocks[static_cast<size_t>(bid)];
+                        const int32_t end_e = blk.edge_list_off + blk.n_valid_edges;
+                        for (int32_t ei = blk.edge_list_off; ei < end_e; ++ei) {
+                            const auto& me = plan->active_block_edges[ei];
+                            for (int32_t s = 0; s < n_spin_mat; ++s) {
+                                d_dm_ptr[static_cast<size_t>(s) * n_edges + me.e_idx] +=
+                                    ddm_blk[static_cast<size_t>(s) * blk_stride + blk.blk_scalar_off + me.blk_rel];
+                            }
                         }
                     }
-                }
+                });
+            for (int t = 0; t < actual_threads; ++t) {
                 for (size_t k = 0; k < 3 * static_cast<size_t>(n_atoms); ++k) d_pos_ptr[k] += tls_dpos[t][k];
                 for (int k = 0; k < 9; ++k) d_cell_ptr[k] += tls_dcell[t][k];
             }
@@ -2367,14 +2670,15 @@ FlatGridPlan get_flat_grid_plan(
     out.owner = plan;
     // key of the requested variant (the cached plan may store more arrays than requested)
     out.hash = GridKernelPlan::with_flags(plan->base_hash, need_grad || need_hess, need_hess);
-    out.use_atom_blocks = plan->use_atom_blocks;
+    // the device kernels and the plane-wave gather read the dense pair table; a hashed table exports no blocks
+    out.use_atom_blocks = plan->use_atom_blocks && plan->block_table.dense;
     out.has_grad = need_grad || need_hess;
     out.has_hess = need_hess;
     out.n_grid = plan->active.n_grid;
     out.n_atoms = plan->n_atoms;
     out.n_shifts = plan->n_shifts;
     out.dvol = plan->active.dvol;
-    if (!plan->use_atom_blocks) return out;
+    if (!out.use_atom_blocks) return out;
     for (int ax = 0; ax < 3; ++ax) {
         out.s_min[ax] = plan->s_min[ax];
         out.s_dim[ax] = plan->s_dim[ax];
@@ -2401,8 +2705,8 @@ FlatGridPlan get_flat_grid_plan(
     out.atom_n_orbs = plan->atom_n_orbs.data();
     out.shift_box = plan->shift_box.data();
     out.shift_box_len = plan->shift_box.size();
-    out.pair_block_id = plan->pair_block_id.data();
-    out.pair_block_len = plan->pair_block_id.size();
+    out.pair_block_id = plan->block_table.dense_ids.data();
+    out.pair_block_len = plan->block_table.dense_ids.size();
     out.block_offset.reserve(plan->blocks.size());
     for (const auto& blk : plan->blocks) out.block_offset.push_back(blk.blk_scalar_off);
     out.block_edge_abs.reserve(plan->active_block_edges.size());
@@ -2421,6 +2725,9 @@ FlatGridPlan get_flat_grid_plan(
 }  // namespace jsiesta::grid
 
 extern "C" {
+
+// revision 2: see grid_xc_ffi.hpp
+int32_t jsiesta_grid_plan_revision() { return 2; }
 
 XLA_FFI_Error* jsiesta_rhoofd_f64(XLA_FFI_CallFrame* call) { return RhoofdHandler(call); }
 XLA_FFI_Error* jsiesta_vmat_f64(XLA_FFI_CallFrame* call) { return VmatHandler(call); }
