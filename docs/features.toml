@@ -499,7 +499,7 @@ category = "basis"
 summary = "Numerical atomic orbitals generated from the pseudopotential with SIESTA 5's recipe and defaults."
 status = "experimental"
 reference = "SIESTA 5.4.2 (Si only)"
-tolerance = "radii equal to SIESTA's; Si default DZP total energy 5.0 meV/cell below SIESTA (D-083); tables converged to 0.1 meV/atom"
+tolerance = "radii equal to SIESTA's; Si default DZP total energy 5.35 meV/cell below SIESTA (D-092); tables converged to 0.1 meV/atom"
 tests = [
   "tests/test_basis_enthalpy.py::test_si_default_sz_dz_dzp_validation_against_siesta",
   "tests/test_radial_tabulation.py::test_generated_si_dzp_against_siesta",
@@ -526,20 +526,23 @@ since = "0.1.0"
 id = "pao-basis-block"
 name = "Explicit shells (PAO.Basis)"
 category = "basis"
-summary = "Shells, zetas, radii, soft confinement, polarisation and ionic charge given per species, as in SIESTA."
+summary = "Shells, zetas, radii, soft and charge confinement (``Q``), polarisation and ionic charge per species, with SIESTA 5.4.2's grammar."
 status = "validated"
-reference = "SIESTA 5.4.2"
-tolerance = "an exported DZP block (Si, C) gives in SIESTA the same cut-off radii and orbital overlaps of 1.00000"
+reference = "SIESTA 5.4.2 (each code generating its own basis)"
+tolerance = "radii equal; radial functions within 4e-5 (Sr 4p semicore 1.4e-4); the energy change caused by Q within 0.2 meV of SIESTA's (H2O, O anion, SrO; D-092)"
 tests = [
+  "tests/test_pao_basis_block.py::test_charge_confinement_against_siesta",
+  "tests/test_pao_basis_block.py::test_block_errors",
+  "tests/test_pao_basis_block.py::test_charge_confinement_enters_the_hamiltonian_at_first_order",
   "tests/test_basis_enthalpy.py::test_exported_polarised_basis_matches_siesta",
   "tests/test_app_interface.py::test_pao_basis_block_reader_inverts_the_writer_and_sizes_expand",
 ]
 fdf = ["%block PAO.Basis"]
-python = ["SpeciesBasisSpec", "format_pao_basis_block"]
+python = ["SpeciesBasisSpec", "format_pao_basis_block", "charge_confinement_potential"]
 docs = ["user_guide/pseudos_and_basis", "tutorials/07_basis_sets"]
 limitations = [
-  "Not supported (an error is raised): shells without ``n=``, charge confinement ``Q``, filtering ``F``, scale factors other than 1.",
-  "With the same block, Si total energies are 4 to 6 meV per cell below SIESTA's (D-080).",
+  "Errors: basis types other than ``split``, scale factors other than 1, ``P`` where SIESTA switches to non-perturbative polarisation (another shell of ``l + 1`` in the block); ``F`` is accepted with a warning (no effect in SIESTA's split basis either).",
+  "With the same block, Si total energies are 4 to 6 meV per cell below SIESTA's (D-080); the generated Sr of SrO is 4.2 meV away from SIESTA's tables (not traced).",
 ]
 since = "0.1.0"
 
@@ -1238,6 +1241,29 @@ limitations = [
 since = "0.1.0"
 
 [[feature]]
+id = "partial-eigensolver"
+name = "Partial-spectrum eigensolver"
+category = "kpoints"
+summary = "Only the lowest states of every k-point and spin channel in the SCF (LAPACK subset driver after a Cholesky reduction, on the host), with a guard that adds states whenever the highest one could still hold charge; the default on a CPU from 1000 basis functions."
+status = "self-consistent"
+tolerance = "D, energy density matrix, Fermi levels, band energy and entropy equal to the full solve to 1e-10 (measured: D 2e-11, eigenvalues and Fermi levels 3e-13); SCF energy, forces and stress of the same runs within 3e-13 eV/Ang and 2e-14 eV/Ang^3"
+tests = [
+  "tests/test_subset_solver.py",
+]
+fdf = ["Diag.Algorithm", "NumberOfEigenStates"]
+python = ["eigensolver", "eigenstates"]
+docs = ["user_guide/performance", "user_guide/fdf_reference"]
+spin = [1, 2, 4, 8]
+forces_stress = true
+gpu = "not used: the default on a GPU stays the full solve on the device"
+limitations = [
+  "Runs in host LAPACK between the compiled steps of the SCF; the full solve stays inside the compiled function.",
+  "Band structures, DOS, ``.EIG`` and the other consumers diagonalise the converged Hamiltonian in full, as before.",
+  "No ELPA or ScaLAPACK: the ``Diag.Algorithm`` names of SIESTA select between the full and the partial solver only.",
+]
+since = "0.1.0"
+
+[[feature]]
 id = "k-folding"
 name = "k/−k folding without symmetry and a chunked k-point loop"
 category = "kpoints"
@@ -1381,30 +1407,52 @@ since = "0.1.0"
 
 [[feature]]
 id = "iterative-eigensolver"
-name = "Partial-spectrum eigensolver"
+name = "Iterative or distributed eigensolver"
 category = "hardware"
-summary = "An iterative or partial-spectrum eigensolver for more than about 10 000 orbitals."
+summary = "An iterative (filtered subspace) or distributed (ELPA, ScaLAPACK) eigensolver for more than about 5000 orbitals."
 status = "planned"
 phase = 3
-workaround = "Dense diagonalisation of the full spectrum."
+workaround = "The partial-spectrum solver (``Diag.Algorithm MRRR``) on one node; a Chebyshev-filtered prototype was slower than the subset driver up to 2808 orbitals (D-093)."
 
 [[feature]]
 id = "lri-exchange"
 name = "Local resolution-of-identity exact exchange"
 category = "xc"
-summary = "Exact exchange through a local resolution of the identity, for larger hybrid calculations."
-status = "planned"
-phase = 3
-workaround = "The four-centre Gaussian route (``HFX.*`` keywords)."
+summary = "Exact exchange of hybrid functionals through a local (pair-atomic) resolution of the identity: energies and eigenvalues, 8 to 60 times faster per exchange build than the four-centre route in the cases measured."
+status = "experimental"
+since = "0.1.0"
+reference = "the four-centre route (validated against PySCF and HONPAS), same Gaussian fits; HONPAS (Si HSE06)"
+tolerance = "kernels equal the four-centre engine to 1e-12; water, water dimer, O2 triplet (SZ, DZP): total energy within 0.2 meV/atom, eigenvalues within 4.1 meV; bulk Si SZ: 4.7 meV/atom, eigenvalues 8.5 meV; against HONPAS (Si, 2 atoms): exchange energy 9.8 meV, bands 9.8 meV"
+tests = [
+  "tests/test_hfx_local_ri.py::test_three_and_two_centre_integrals_against_the_quartet_engine",
+  "tests/test_hfx_local_ri.py::test_contraction_equals_the_dense_factorised_integrals",
+  "tests/test_hfx_local_ri.py::test_lattice_sums_are_consistent_with_a_supercell",
+  "tests/test_hfx_local_ri.py::test_exchange_of_a_water_dimer_against_the_four_centre_route",
+  "tests/test_hfx_local_ri.py::test_self_consistent_water_against_the_four_centre_route",
+  "tests/test_hfx_local_ri.py::test_spin_polarised_oxygen_molecule_against_the_four_centre_route",
+  "tests/test_hfx_local_ri.py::test_hse06_silicon_with_local_ri_against_honpas",
+]
+fdf = ["HFX.Method LocalRI", "HFX.RI.Threshold", "HFX.RI.ExtraThreshold"]
+python = ["hfx_method=\"local_ri\"", "hfx_ri_threshold", "hfx_ri_extra_threshold"]
+spin = [1, 2]
+forces_stress = false
+gpu = "no (host kernel)"
+docs = ["_generated/theory_hybrid_functionals", "user_guide/performance"]
+limitations = [
+  "Forces and stress are not implemented: requesting them is an input error.",
+  "Bulk Si misses the accuracy budget (1 meV/atom, 5 meV): 4.7 meV/atom and 8.5 meV with SZ; tighter auxiliary thresholds do not go below 2.8 meV/atom in the exchange energy.",
+  "``nspin`` 4 and 8 go through the same contraction (symmetric and antisymmetric parts) but are not tested.",
+  "Memory of the stored coefficients and kernel blocks grows with the number of distinct atom-pair displacements (Si 8 SZ: 0.5 GB).",
+]
 
 [[feature]]
 id = "pao-charge-scale"
-name = "Charge confinement and scale factors in PAO.Basis"
+name = "Scale factors and non-perturbative polarisation in PAO.Basis"
 category = "basis"
-summary = "The ``Q`` charge confinement and scale factors other than 1 in ``%block PAO.Basis``."
+summary = "Scale (contraction) factors other than 1 and SIESTA's non-perturbative polarisation orbitals in ``%block PAO.Basis`` (charge confinement ``Q`` is implemented, D-092)."
 status = "planned"
 phase = 3
-workaround = "Soft confinement (``E``) and explicit radii."
+workaround = "Explicit radii; an explicit polarisation shell instead of ``P``."
 
 # ------------------------------------------------------------------------------------------ not planned
 

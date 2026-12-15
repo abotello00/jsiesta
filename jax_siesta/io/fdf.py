@@ -310,7 +310,8 @@ _SUPPORTED_SCALAR_LABELS = (
     "JSiesta.UseSymmetry", "kgrid.UseSymmetry", "JSiesta.Dispersion", "MD.TypeOfRun", "MD.Steps", "MD.NumCGsteps",
     "MD.InitialTimeStep", "MD.FinalTimeStep", "SCF.MustConverge", "SolutionMethod", "BandLinesScale",
     "DM.UseSaveDM", "MD.UseSaveXV", "UseSaveData", "File.DM.Init", "CDF.Save",
-    "HFX.NumberOfGaussians", "HFX.ScreeningTolerance", "HFX.PatternScale",
+    "HFX.NumberOfGaussians", "HFX.ScreeningTolerance", "HFX.PatternScale", "HFX.Method", "HFX.RI.Threshold",
+    "HFX.RI.ExtraThreshold",
     "Downfold.Bands", "Downfold.Window", "Downfold.OuterBands", "Downfold.FrozenWindow", "Downfold.Method",
     "Downfold.Correlated", "Downfold.ScreeningStates", "Downfold.MinProjection", "Downfold.kgrid", "Downfold.Cutoff",
     "Downfold.DensityCutoff", "Downfold.InteractionRange", "Downfold.Truncation", "Downfold.Frequency",
@@ -327,6 +328,8 @@ _SUPPORTED_SCALAR_LABELS = (
     "JSiesta.Mix.Kerker.q0sq", "JSiesta.Mix.Kerker.Floor",
     # grid-cell sampling: list form Grid.CellSampling [n1 n2 n3] (the block form is below); averaging inside the SCF
     "Grid.CellSampling", "JSiesta.Grid.CellSampling.SCF",
+    # eigensolver of the SCF (jax_siesta.scf.subset_solver): full or partial spectrum, number of states
+    "Diag.Algorithm", "NumberOfEigenStates",
 )
 # Block labels this reader interprets.
 _SUPPORTED_BLOCK_LABELS = (
@@ -340,8 +343,8 @@ _SUPPORTED_BLOCK_LABELS = (
 FDF_SILENTLY_IGNORED = (
     "SystemName", "LongOutput", "WriteCoorInitial", "WriteCoorStep", "WriteForces", "WriteKpoints",
     "WriteEigenvalues", "WriteKbands", "WriteBands", "WriteDM", "WriteDM.End.Of.Cycle", "Write.DM",
-    "WriteCoorPrecision", "Diag.ParallelOverK", "Diag.Algorithm", "Diag.Memory", "Diag.UpperLower",
-    "Diag.Use2D", "Diag.ProcessorY", "Diag.BlockSize", "NumberOfEigenStates", "DirectPhi", "BlockSize",
+    "WriteCoorPrecision", "Diag.ParallelOverK", "Diag.Memory", "Diag.UpperLower",
+    "Diag.Use2D", "Diag.ProcessorY", "Diag.BlockSize", "DirectPhi", "BlockSize",
     "ProcessorY", "TimerReportThreshold", "UseTreeTimer", "AllocReportLevel", "AllocReportThreshold",
     "UseSpatialDecomposition", "UseDomainDecomposition", "Mesh.ProcessorX", "Mesh.ProcessorY", "Mesh.ProcessorZ",
     "AtomicMass",
@@ -451,6 +454,9 @@ _UNSUPPORTED: dict[str, tuple[Callable[[list[str]], bool], str]] = {
     "PAO.SoftPotential": (_when_given, "basis-generation option not implemented in jsiesta's generator"),
     "PAO.OldStylePolOrbs": (_when_true, "basis-generation option not implemented in jsiesta's generator"),
     "PAO.Polarization.Scheme": (_when_given, "basis-generation option not implemented in jsiesta's generator"),
+    "PAO.Polarization.NonPerturbative": (_when_true, "non-perturbative polarisation orbitals ('P') are not generated"),
+    "PAO.NonPerturbative.Polarization.Orbitals": (_when_true, "non-perturbative polarisation is not generated"),
+    "PAO.Polarization.NonPerturbative.Fallback": (_when_false, "perturbative polarisation with a node is not generated"),
     "PAO.EnergyPolarizationShift": (_when_given, "basis-generation option not implemented in jsiesta's generator"),
     "PAO.EnergyCutoff": (_when_given, "basis-generation option not implemented in jsiesta's generator"),
     "PAO.EnergyPolCutoff": (_when_given, "basis-generation option not implemented in jsiesta's generator"),
@@ -946,6 +952,35 @@ def _occupation_options(
 
 
 #: Units of ``%block ExternalElectricField`` (lower case) and their value in V/Ang.
+def _eigensolver_options(
+    scalars: dict[str, list[str]], names: dict[str, str], integer: Callable[[str], int]
+) -> dict[str, Any]:
+    """``SCFConfig`` settings of ``Diag.Algorithm`` and ``NumberOfEigenStates`` (``jax_siesta.scf.subset_solver``).
+
+    SIESTA's algorithms map to the full spectrum (``divide-and-conquer``, ``noexpert``/``QR``) or to the partial
+    LAPACK subset solver (``MRRR``, ``expert``, ``ELPA``), with or without ``-2stage``; ``auto`` is jsiesta's
+    default. ``NumberOfEigenStates`` with a full-spectrum algorithm is an error (SIESTA ignores it).
+    """
+    from jax_siesta.scf.subset_solver import diag_algorithm_solver
+
+    out: dict[str, Any] = {}
+    if "diagalgorithm" in scalars:
+        tok = scalars["diagalgorithm"][0] if scalars["diagalgorithm"] else ""
+        try:
+            out["eigensolver"] = diag_algorithm_solver(tok)
+        except ValueError as exc:
+            raise InputError(f"{names['diagalgorithm']}: {exc}") from None
+    if "numberofeigenstates" in scalars:
+        if out.get("eigensolver") == "full":
+            raise InputError(
+                f"{names['numberofeigenstates']} is only used by the partial eigensolver (Diag.Algorithm MRRR, "
+                f"expert or ELPA, or the automatic choice); this input asks for "
+                f"{scalars['diagalgorithm'][0]}, which computes every state. Remove one of the two."
+            )
+        out["eigenstates"] = integer("numberofeigenstates")
+    return out
+
+
 _EFIELD_UNITS_V_ANG: dict[str, float] = {
     "v/ang": 1.0, "v/a": 1.0, "v/nm": 0.1, "v/m": 1e-10, "v/cm": 1e-8, "v/um": 1e-4,
     "v/bohr": 1.0 / BOHR_TO_ANGSTROM,
@@ -1051,6 +1086,8 @@ _OPTION_LABELS: dict[str, tuple[str, ...]] = {
     "kerker_floor": ("jsiestamixkerkerfloor",),
     "grid_cell_sampling": ("gridcellsampling",),
     "grid_cell_sampling_scf": ("jsiestagridcellsamplingscf",),
+    "eigensolver": ("diagalgorithm",),
+    "eigenstates": ("numberofeigenstates",),
     "d_tol": ("scfdmtolerance", "dmtolerance"),
     "h_tol_ha": ("scfhtolerance",),
     "e_tol_ha": ("scffreeetolerance",),
@@ -1299,6 +1336,7 @@ def parse_fdf(fdf_path: str | Path, ignore_unsupported: bool = False) -> dict[st
         extra["dispersion"] = "D3"
     extra["use_symmetry"] = _flag("jsiestausesymmetry", _flag("kgridusesymmetry", bool(USER_DEFAULTS["use_symmetry"])))
     extra.update(_occupation_options(scalars, names, nspin, _flag, _number, _integer))
+    extra.update(_eigensolver_options(scalars, names, _integer))
 
     moments_rows = _rows("dminitspin")
     moments = _initial_moments(moments_rows, len(pos_list), nspin)
@@ -1335,6 +1373,16 @@ def parse_fdf(fdf_path: str | Path, ignore_unsupported: bool = False) -> dict[st
         extra["hfx_screen_tol"] = _number("hfxscreeningtolerance")
     if "hfxpatternscale" in scalars:
         extra["hfx_pattern_scale"] = _number("hfxpatternscale")
+    if "hfxmethod" in scalars:
+        word = (scalars["hfxmethod"][0] if scalars["hfxmethod"] else "").lower().replace("-", "").replace("_", "")
+        methods = {"fourcentre": "four_centre", "fourcenter": "four_centre", "nao2gto": "four_centre", "localri": "local_ri", "lri": "local_ri"}
+        if word not in methods:
+            raise InputError(f"{names['hfxmethod']}: FourCentre or LocalRI expected, got {' '.join(scalars['hfxmethod'])!r}.")
+        extra["hfx_method"] = methods[word]
+    if "hfxrithreshold" in scalars:
+        extra["hfx_ri_threshold"] = _number("hfxrithreshold")
+    if "hfxriextrathreshold" in scalars:
+        extra["hfx_ri_extra_threshold"] = _number("hfxriextrathreshold")
     try:
         config = SCFConfig(
             nspin=nspin,

@@ -78,6 +78,8 @@ from jax_siesta.scf.eigensolver import (
     GeneralizedEigenSolver,
     KSStates,
     OverlapConditioning,
+    _chunk_count,
+    _chunked,
     bloch_assembly_plan,
     choose_k_batch_size,
     conditioning_from_eigenvalues,
@@ -86,6 +88,14 @@ from jax_siesta.scf.eigensolver import (
 from jax_siesta.scf.mixer import TikhonovPulayMixer
 from jax_siesta.scf.occupations import COUNT_TOLERANCE_RELATIVE, occupation_kind, occupation_label, signed_occupations
 from jax_siesta.scf.preconditioner import KERKER_MIX_WEIGHT, kerker_filter
+from jax_siesta.scf.subset_solver import (
+    choose_eigensolver,
+    grown_states,
+    host_eigen_states,
+    host_overlap_factors,
+    occupation_tail_x,
+    states_cover_occupations,
+)
 from jax_siesta.xc.dispersion import RVV10Dispersion
 from jax_siesta.xc.functional import LibxcFFIEvaluator, exact_exchange_spec
 
@@ -783,6 +793,15 @@ def run_scf(
         only consumed after the SCF (forces, stress, restart files), so it is built once, from the states of the
         last iteration (and symmetry-projected), at every exit of the loop.
 
+        Eigensolver. ``choose_eigensolver`` (``config.eigensolver``, ``config.eigenstates``) selects the full
+        compiled solve or the partial one of ``jax_siesta.scf.subset_solver``: the overlap factors are built once on
+        the host, and each iteration solves for the lowest ``n`` states per k-point and channel with a LAPACK subset
+        driver, then occupies them in a compiled step. When the highest computed state could still hold charge
+        (``states_cover_occupations``) the count grows (``grown_states``) and the solve is repeated in the same
+        iteration; the larger count is kept for the rest of the run and recorded in
+        ``SCFState.eigensolver_summary``. The mixer step donates its history buffers (``mixer.step(...,
+        donate=True)``), which halves its peak memory.
+
         Grid-cell sampling. With ``config.grid_cell_sampling`` and ``config.grid_cell_sampling_scf`` the mesh part
         of the Hamiltonian and of the energies of every iteration (density, Hartree, exchange-correlation,
         neutral-atom potential, ``vmat``) is the average over the atoms displaced rigidly by the sampled fractions of
@@ -897,18 +916,62 @@ def run_scf(
     # compilation serves every geometry with the same shapes); see choose_k_batch_size and JSIESTA_K_BATCH.
     n_basis = pattern.n_orb * (2 if config.nspin in (4, 8) else 1)
     k_batch = choose_k_batch_size(kmesh.n_k, pattern.n_edges, n_basis, 2 if config.nspin == 2 else 1)
-    # Directions of a (near-)singular S are discarded there, with a warning (see OverlapConditioning).
-    s_transform, _ = _overlap_transform_and_conditioning(
-        two_center.overlap, pattern, kmesh, assembly_plan, config.nspin, real_k, k_batch=k_batch
-    )
+    # Full spectrum (compiled eigh, any device) or the lowest states only (LAPACK subset driver on the host CPU),
+    # see jax_siesta.scf.subset_solver and SCFConfig.eigensolver / eigenstates.
+    solver = choose_eigensolver(config.eigensolver, config.eigenstates, n_electrons, config.nspin, n_basis)
+    host_factors = None
+    s_transform: jax.Array | None = None
+    if solver.partial:
+        # Cholesky factors of S(k) on the host (canonical transforms where S is near-singular), with the same
+        # conditioning record and warning as the compiled transform.
+        host_factors = host_overlap_factors(two_center.overlap, pattern, kmesh, config.nspin, assembly_plan, real_k,
+                                            k_batch)  # fmt: skip
+        cond = conditioning_from_eigenvalues(host_factors.min_s, host_factors.max_s, host_factors.n_drop,
+                                             kmesh.kpoints_frac, spinor=config.nspin in (4, 8))  # fmt: skip
+        if cond.warning() is not None:
+            warnings.warn(str(cond.warning()), RuntimeWarning, stacklevel=2)
+    else:
+        # Directions of a (near-)singular S are discarded there, with a warning (see OverlapConditioning).
+        s_transform, _ = _overlap_transform_and_conditioning(
+            two_center.overlap, pattern, kmesh, assembly_plan, config.nspin, real_k, k_batch=k_batch
+        )
     # D is built from the lowest n_keep bands (occupied + margin); when the first band left out is occupied above
     # DROPPED_OCCUPATION_TOL at some k-point (high temperature, many states near the Fermi level) all bands are
     # used from then on.
     band_limit = [default_n_keep(n_electrons, config.nspin, n_basis)]
+    # Partial solver: states per k-point and channel, raised (never lowered) when the guard finds that a state left
+    # out could hold charge; each raise is recorded for the output.
+    n_states = [solver.n_states]
+    raises: list[str] = []
+    k_weights_chunked = _chunked(kmesh.weights, _chunk_count(kmesh.n_k, k_batch)[0], zero_pad=True)
+    scf_iteration = [0]
 
     spin_moment_arr = None if spin_moment is None else jnp.asarray(spin_moment, dtype=jnp.float64)
 
-    def states_jit(h_mat: jax.Array, temp_val: float, s_x: jax.Array) -> KSStates:
+    def states_partial(h_mat: jax.Array, temp_val: float) -> KSStates:
+        assert host_factors is not None
+        while True:
+            st = host_eigen_states(h_mat, host_factors, pattern, kmesh, n_electrons_arr, temp_val, config.nspin,
+                                   assembly_plan, k_batch, n_states[0], occupation, spin_moment_arr,
+                                   lapack_driver=solver.lapack_driver)  # fmt: skip
+            if n_states[0] >= n_basis:
+                return st
+            ok, x_min = states_cover_occupations(st, temp_val, occupation, k_weights_chunked)
+            if ok:
+                return st
+            new = grown_states(n_states[0], n_basis)
+            where = f"iteration {scf_iteration[0]}" if scf_iteration[0] > 0 else "the first solve"
+            raises.append(
+                f"raised from {n_states[0]} to {new} states in {where} (the highest computed "
+                f"state was {x_min:.1f} smearing widths above the Fermi level, {occupation_tail_x(*occupation):.1f} "
+                "needed)"
+            )
+            n_states[0] = new
+
+    def states_jit(h_mat: jax.Array, temp_val: float, s_x: jax.Array | None) -> KSStates:
+        if solver.partial:
+            return states_partial(h_mat, temp_val)
+        assert s_x is not None
         return _states_compiled(
             h_mat,
             jnp.asarray(temp_val, dtype=jnp.float64),
@@ -926,7 +989,7 @@ def run_scf(
 
     def density_jit(states: KSStates, with_edm: bool) -> jax.Array:
         band_limit[0] = _bands_to_keep(states.band_max_occ, band_limit[0])
-        n_keep = band_limit[0] if band_limit[0] < n_basis else None
+        n_keep = band_limit[0] if band_limit[0] < int(states.evals.shape[-1]) else None
         return _density_from_states_compiled(
             states, pattern, kmesh, assembly_plan,
             nspin=config.nspin, real_k=real_k, n_keep=n_keep, with_edm=with_edm, signed=signed,
@@ -941,6 +1004,10 @@ def run_scf(
             return jnp.zeros_like(like)
         edm = density_jit(states, True)
         return sym_proj.project_matrix(edm, config.nspin) if sym_proj is not None else edm
+
+    def solver_summary() -> str:
+        text = solver.summary(n_states[0])
+        return text + ("; " + "; ".join(raises) if raises else "")
 
     h0 = build_h0_sparse(two_center, config.nspin)
     if exact_exchange is not None and config.nspin in (4, 8):
@@ -1150,6 +1217,7 @@ def run_scf(
 
     states: KSStates | None = None
     for _ in range(config.max_scf_iterations):
+        scf_iteration[0] += 1
         temp_cur = float(state.active_temp_ha)
         states = None  # release the previous iteration's eigenvectors before the next solve
         states = states_jit(h_cur, temp_cur, s_transform)
@@ -1215,16 +1283,18 @@ def run_scf(
                 }
             )
         if outcome == "numerical_breakdown":
-            return replace(state, edm_out=final_edm(states, state.dm_out)), mesh_shape
+            final = replace(state, edm_out=final_edm(states, state.dm_out), eigensolver_summary=solver_summary())
+            return final, mesh_shape
         if converged:
             _check_electron_count(state.dm_out, two_center.overlap, n_target_dm, config.nspin)
             _check_occupation_count(states, n_electrons, occupation)
             _check_spin_moment(state.dm_out, two_center.overlap, spin_moment, dm_correction is not None)
-            return replace(state, edm_out=final_edm(states, state.dm_out)), mesh_shape
+            final = replace(state, edm_out=final_edm(states, state.dm_out), eigensolver_summary=solver_summary())
+            return final, mesh_shape
 
         if config.mix_target == "Hamiltonian" and mix_h_imag:
             adiis_aux = (_pack_spinor6(dm_out), free_e_scf) if config.mixer_variant == "adiis" else None
-            x_next6, state = mixer.step(_pack_spinor6(h_cur), _pack_spinor6(h_out), state, mix_config, aux=adiis_aux)
+            x_next6, state = mixer.step(_pack_spinor6(h_cur), _pack_spinor6(h_out), state, mix_config, aux=adiis_aux, donate=True)
             h_next = _unpack_spinor6(x_next6)
             if sym_proj is not None:
                 h_next = sym_proj.project_matrix(h_next, config.nspin)
@@ -1235,7 +1305,7 @@ def run_scf(
             # Kerker-preconditioned mixing of the mesh potential; H_in = H0 + V_mat[v_next] (jax_siesta.scf.preconditioner).
             v_out = last_potential[0]
             assert v_in is not None and v_out is not None and kerker_filt is not None
-            v_next, state = mixer.step(v_in, v_out, state, mix_config, kerker=(kerker_filt, mesh3))
+            v_next, state = mixer.step(v_in, v_out, state, mix_config, kerker=(kerker_filt, mesh3), donate=True)
             h_cur = _hamiltonian_from_potential(
                 v_next, h0, positions_static, cell_static, packed_basis,
                 mesh_shape=mesh3, nspin=config.nspin, n_edges=n_edges, sym=sym_static, sym_arrays=sym_arrays,
@@ -1247,7 +1317,7 @@ def run_scf(
             x_in_real = jnp.real(h_cur)
             x_out_real = jnp.real(h_out)
             adiis_aux = (jnp.real(dm_out), free_e_scf) if config.mixer_variant == "adiis" else None
-            x_next_real, state = mixer.step(x_in_real, x_out_real, state, mix_config, aux=adiis_aux)
+            x_next_real, state = mixer.step(x_in_real, x_out_real, state, mix_config, aux=adiis_aux, donate=True)
             if h_so_imag is not None:
                 h_next = x_next_real.astype(jnp.complex128)
                 h_next = h_next.at[:2].add(1j * h_so_imag)
@@ -1261,10 +1331,10 @@ def run_scf(
         else:
             if config.nspin in (4, 8):
                 # Pack [Re(uu), Re(dd), Re(ud), Im(ud), Im(uu), Im(dd)] so complex DM is mixed consistently
-                x_next6, state = mixer.step(_pack_spinor6(dm_in), _pack_spinor6(dm_out), state, mix_config)
+                x_next6, state = mixer.step(_pack_spinor6(dm_in), _pack_spinor6(dm_out), state, mix_config, donate=True)
                 x_next_dm = _unpack_spinor6(x_next6)
             else:
-                x_next_dm, state = mixer.step(jnp.real(dm_in), jnp.real(dm_out), state, mix_config)
+                x_next_dm, state = mixer.step(jnp.real(dm_in), jnp.real(dm_out), state, mix_config, donate=True)
             if sym_proj is not None:
                 x_next_dm = sym_proj.project_matrix(x_next_dm, config.nspin)
             dm_in = x_next_dm.astype(dm_out.dtype)
@@ -1281,4 +1351,5 @@ def run_scf(
     if hint is not None:
         warnings.warn(hint, RuntimeWarning, stacklevel=2)
     edm_final = final_edm(states, state.dm_out)
-    return replace(state, edm_out=edm_final, converged=False, outcome="iteration_cap_exhausted"), mesh_shape
+    return replace(state, edm_out=edm_final, converged=False, outcome="iteration_cap_exhausted",
+                   eigensolver_summary=solver_summary()), mesh_shape  # fmt: skip

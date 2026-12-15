@@ -110,6 +110,10 @@ same calculation. The values are SIESTA's where the setting has the same meaning
      - 0 (no preconditioner), 0
      - ``JSiesta.Mix.Kerker.q0sq``, ``JSiesta.Mix.Kerker.Floor`` (Kerker preconditioner of Hamiltonian mixing for
        metals and slabs in long cells, :doc:`troubleshooting`)
+   * - ``eigensolver``, ``eigenstates``
+     - ``"auto"`` (the lowest states only, LAPACK subset solver, on a CPU from 1000 basis functions; every state
+       otherwise), ``None`` (occupied states plus a quarter, at least 16)
+     - ``Diag.Algorithm``, ``NumberOfEigenStates`` (:ref:`eigensolver-performance`)
    * - ``d_tol``, ``h_tol_ha``, ``e_tol_ha``
      - 1e-5, 1e-5 Ha, 1e-6 Ha
      - ``SCF.DM.Tolerance``, ``SCF.H.Tolerance``, ``SCF.FreeE.Tolerance``

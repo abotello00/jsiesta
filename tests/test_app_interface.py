@@ -123,10 +123,10 @@ def test_pao_basis_block_reader_inverts_the_writer_and_sizes_expand() -> None:
     """``parse_pao_basis_block`` reads back what ``format_pao_basis_block`` writes; size names give the shells."""
     text = """
       Si 2 0.10
-        n=3 0 2 P 1 E 40.0 4.5
+        n=3 0 2 E 40.0 4.5
           6.0 4.2
           1.0 1.0
-        n=3 1 2 S 0.20
+        n=3 1 2 S 0.20 P 1
           0.0 0.0
       O 1
         n=2 0 1
@@ -136,10 +136,10 @@ def test_pao_basis_block_reader_inverts_the_writer_and_sizes_expand() -> None:
     specs = parse_pao_basis_block(rows, xc="PBE")
     si = specs["Si"]
     assert si.ionic_charge == 0.10 and [(s.n, s.l, s.n_zeta, s.is_polarization) for s in si.shells] == [
-        (3, 0, 2, False), (3, 1, 1, True), (3, 1, 2, False)
+        (3, 0, 2, False), (3, 1, 2, False), (3, 2, 1, True)
     ]
     assert si.shells[0].rc_list == (6.0, 4.2) and si.shells[0].v0_ha == 20.0 and si.shells[0].ri_bohr == 4.5
-    assert si.shells[2].rc_list is None and si.shells[2].split_norm == 0.20
+    assert si.shells[1].rc_list is None and si.shells[1].split_norm == 0.20
     assert specs["O"].shells[0].rc_list == (3.5,)
 
     explicit = {"Si": parse_pao_basis_block([r.split() for r in ("Si 2", "n=3 0 2 E 30.0 3.0", "5.5 4.0", "n=3 1 2 P 1", "6.5 4.5")])["Si"]}
@@ -149,7 +149,9 @@ def test_pao_basis_block_reader_inverts_the_writer_and_sizes_expand() -> None:
     assert [(s.n, s.l, s.n_zeta, s.rc_list, s.v0_ha, s.ri_bohr, s.is_polarization) for s in again.shells] == [
         (s.n, s.l, s.n_zeta, s.rc_list, s.v0_ha, s.ri_bohr, s.is_polarization) for s in explicit["Si"].shells
     ]
-    for bad in (["Si 1", "0 2", "5.0 4.0"], ["Si 1", "n=3 0 2 Q 3.0", "5.0 4.0"], ["Si 1", "n=3 0 2", "5.0 0.0"]):
+    # more radii than zetas, Q without a value, P on 3s next to a 3p shell (non-perturbative in SIESTA); the full
+    # grammar is tested in test_pao_basis_block.py
+    for bad in (["Si 1", "n=3 0 1", "5.0 4.0"], ["Si 1", "n=3 0 2 Q", "5.0 4.0"], ["Si 2", "n=3 0 1 P", "5.0", "n=3 1 1", "5.0"]):
         with pytest.raises(ValueError):
             parse_pao_basis_block([r.split() for r in bad])
 

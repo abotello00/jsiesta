@@ -37,7 +37,7 @@ from jax_siesta.core.types import BasisData, SparsePattern, Structure
 from jax_siesta.hfx.nao2gto import GaussianShell, fit_species
 from jax_siesta.xc.functional import ExactExchangeSpec
 
-__all__ = ["Nao2GtoExchange"]
+__all__ = ["Nao2GtoExchange", "SpinExchangeMixin"]
 
 _DPTR = ctypes.POINTER(ctypes.c_double)
 _IPTR = ctypes.POINTER(ctypes.c_int32)
@@ -87,7 +87,120 @@ def _pauli_real_parts(dm: np.ndarray, transpose: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(np.stack(parts).astype(np.float64))
 
 
-class Nao2GtoExchange:
+class SpinExchangeMixin:
+    r"""Spin factors and energy of an exchange stage from its bare exchange matrices.
+
+    Theory:
+        See ``matrix_and_energy``: the spin structure of :math:`H_x` and :math:`E_x` does not depend on how
+        :math:`K[P]` is evaluated.
+
+    Algorithm:
+        A subclass provides ``n_edges`` and ``exchange_matrices(dm)`` (bare :math:`K` of real matrices, one per
+        row); this class adds ``matrix_and_energy``.
+
+    Invariants:
+        Shared by the four-centre route (``Nao2GtoExchange``) and the local RI route (``LocalRIExchange``), so
+        that both apply identical spin factors.
+
+    SIESTA Mapping:
+        None in SIESTA.
+    """
+
+    n_edges: int
+    spec: ExactExchangeSpec
+    species_shells: tuple[tuple[GaussianShell, ...], ...]
+
+    def exchange_matrices(self, dm: np.ndarray) -> np.ndarray:
+        r"""Bare exchange matrices :math:`K[P]` of real density matrices, one per row (implemented by a subclass).
+
+        Theory:
+            :math:`K_{\mu\lambda} = \sum_{\nu\sigma} P_{\nu\sigma}(\mu\nu|\lambda\sigma)_w`.
+
+        Algorithm:
+            Abstract.
+
+        Parameters:
+            dm: Real density matrices on the edges, shape ``(n, n_edges)``.
+
+        Returns:
+            Array of the same shape.
+
+        Invariants:
+            Raises ``NotImplementedError`` here.
+
+        SIESTA Mapping:
+            None in SIESTA.
+        """
+        raise NotImplementedError
+
+    def forces_and_strain_derivative(self, dm: np.ndarray, nspin: int) -> tuple[np.ndarray, np.ndarray]:
+        r"""Forces and strain derivative of the exchange energy at a fixed density matrix (implemented by a subclass).
+
+        Theory:
+            Derivatives of :math:`E_x` with respect to the atomic positions and a homogeneous strain.
+
+        Algorithm:
+            Abstract.
+
+        Parameters:
+            dm: Density matrix, shape ``(n_spin_mat, n_edges)``.
+            nspin: 1, 2, 4 or 8.
+
+        Returns:
+            ``(forces, de_deps)`` in Hartree/Bohr and Hartree.
+
+        Invariants:
+            Raises ``NotImplementedError`` here.
+
+        SIESTA Mapping:
+            None in SIESTA.
+        """
+        raise NotImplementedError
+
+    def matrix_and_energy(self, dm: np.ndarray, nspin: int) -> tuple[np.ndarray, float]:
+        r"""Exchange contribution to the Hamiltonian and its energy for a density matrix.
+
+        Theory:
+            ``nspin = 1`` gives :math:`H_x = -\frac{1}{2}K[P]`, ``nspin = 2`` gives :math:`H^s_x = -K[P^s]`, and
+            ``nspin`` 4 and 8 give :math:`H^{ss'}_x = -K[P^{ss'}]` for the four spin blocks. In all cases
+            :math:`E_x = \frac{1}{2}\sum \mathrm{Re}\,\mathrm{Tr}[P^\dagger H_x]` over the spin blocks.
+
+        Algorithm:
+            ``exchange_matrices`` and the spin factor; the trace is the sum over edges. For ``nspin`` 4 and 8 the
+            kernel acts on the six real matrices ``Re uu, Re dd, Re ud, Im ud, Im uu, Im dd``; the block ``du``
+            is the Hermitian conjugate of ``ud`` and counts through a factor two.
+
+        Parameters:
+            dm: Density matrix, shape ``(n_spin_mat, n_edges)``; complex for ``nspin`` 4 and 8, channels
+                ``[uu, dd, Re ud, Im ud]``.
+            nspin: 1, 2, 4 or 8.
+
+        Returns:
+            ``(h_x, e_x)`` in Hartree, ``h_x`` with the shape of ``dm`` (complex for ``nspin`` 4 and 8).
+
+        Invariants:
+            ``e_x <= 0`` for a positive kernel and a physical density matrix. A collinear density matrix given in
+            the spinor layout returns the ``nspin = 2`` result.
+
+        SIESTA Mapping:
+            None in SIESTA; HONPAS adds the same term to ``H`` and to the total energy.
+        """
+        if nspin in (4, 8):
+            d = np.asarray(dm, dtype=np.complex128).reshape(4, self.n_edges)
+            p6 = _spinor_real_parts(d)
+            k6 = self.exchange_matrices(p6)
+            h_x = np.stack([-(k6[0] + 1j * k6[4]), -(k6[1] + 1j * k6[5]), -k6[2] + 0j, -k6[3] + 0j])
+            weight = np.array([1.0, 1.0, 2.0, 2.0, 1.0, 1.0])[:, None]
+            return h_x, -0.5 * float(np.sum(weight * p6 * k6))
+        if nspin not in (1, 2):
+            raise ValueError(f"Unknown spin mode {nspin}.")
+        p = np.asarray(np.real(dm), dtype=np.float64).reshape(nspin, self.n_edges)
+        h_x = -(0.5 if nspin == 1 else 1.0) * self.exchange_matrices(p)
+        return h_x, 0.5 * float(np.sum(p * h_x))
+
+
+
+class Nao2GtoExchange(SpinExchangeMixin):
     r"""Exact exchange of one geometry from Gaussian fits of the numerical orbitals.
 
     Theory:
@@ -266,47 +379,6 @@ class Nao2GtoExchange:
             "shell_pairs": int(stats[2]), "threads": int(stats[3]), "incremental": int(bool(step)),
         }  # fmt: skip
         return out
-
-    def matrix_and_energy(self, dm: np.ndarray, nspin: int) -> tuple[np.ndarray, float]:
-        r"""Exchange contribution to the Hamiltonian and its energy for a density matrix.
-
-        Theory:
-            ``nspin = 1`` gives :math:`H_x = -\frac{1}{2}K[P]`, ``nspin = 2`` gives :math:`H^s_x = -K[P^s]`, and
-            ``nspin`` 4 and 8 give :math:`H^{ss'}_x = -K[P^{ss'}]` for the four spin blocks. In all cases
-            :math:`E_x = \frac{1}{2}\sum \mathrm{Re}\,\mathrm{Tr}[P^\dagger H_x]` over the spin blocks.
-
-        Algorithm:
-            ``exchange_matrices`` and the spin factor; the trace is the sum over edges. For ``nspin`` 4 and 8 the
-            kernel acts on the six real matrices ``Re uu, Re dd, Re ud, Im ud, Im uu, Im dd``; the block ``du``
-            is the Hermitian conjugate of ``ud`` and counts through a factor two.
-
-        Parameters:
-            dm: Density matrix, shape ``(n_spin_mat, n_edges)``; complex for ``nspin`` 4 and 8, channels
-                ``[uu, dd, Re ud, Im ud]``.
-            nspin: 1, 2, 4 or 8.
-
-        Returns:
-            ``(h_x, e_x)`` in Hartree, ``h_x`` with the shape of ``dm`` (complex for ``nspin`` 4 and 8).
-
-        Invariants:
-            ``e_x <= 0`` for a positive kernel and a physical density matrix. A collinear density matrix given in
-            the spinor layout returns the ``nspin = 2`` result.
-
-        SIESTA Mapping:
-            None in SIESTA; HONPAS adds the same term to ``H`` and to the total energy.
-        """
-        if nspin in (4, 8):
-            d = np.asarray(dm, dtype=np.complex128).reshape(4, self.n_edges)
-            p6 = _spinor_real_parts(d)
-            k6 = self.exchange_matrices(p6)
-            h_x = np.stack([-(k6[0] + 1j * k6[4]), -(k6[1] + 1j * k6[5]), -k6[2] + 0j, -k6[3] + 0j])
-            weight = np.array([1.0, 1.0, 2.0, 2.0, 1.0, 1.0])[:, None]
-            return h_x, -0.5 * float(np.sum(weight * p6 * k6))
-        if nspin not in (1, 2):
-            raise ValueError(f"Unknown spin mode {nspin}.")
-        p = np.asarray(np.real(dm), dtype=np.float64).reshape(nspin, self.n_edges)
-        h_x = -(0.5 if nspin == 1 else 1.0) * self.exchange_matrices(p)
-        return h_x, 0.5 * float(np.sum(p * h_x))
 
     def forces_and_strain_derivative(self, dm: np.ndarray, nspin: int) -> tuple[np.ndarray, np.ndarray]:
         r"""Forces and strain derivative of the exchange energy at a fixed density matrix.

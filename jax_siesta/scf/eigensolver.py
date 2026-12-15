@@ -470,18 +470,19 @@ class KSStates(NamedTuple):
         energy-density matrices follow.
 
     Algorithm:
-        Produced by ``GeneralizedEigenSolver.eigen_states``; consumed by ``density_from_states``. Arrays are laid
-        out ``(n_chunks, n_channels, chunk, ...)``; padded k-points (last chunk) have zero weight.
+        Produced by ``GeneralizedEigenSolver.eigen_states`` (all ``M`` bands) or by the partial solver of
+        ``jax_siesta.scf.subset_solver`` (the lowest ``nb <= M`` bands); consumed by ``density_from_states``.
+        Arrays are laid out ``(n_chunks, n_channels, chunk, ...)``; padded k-points (last chunk) have zero weight.
 
     Parameters:
-        evals: Eigenvalues, Hartree, ``(n_chunks, n_ch, chunk, M)``.
-        evecs: Coefficients ``(n_chunks, n_ch, chunk, M, M)`` (bands as columns).
-        w_occ: :math:`g\,w_{\mathbf{k}} f_{n\mathbf{k}}`, ``(n_chunks, n_ch, chunk, M)``; negative entries
+        evals: Eigenvalues, Hartree, ``(n_chunks, n_ch, chunk, nb)``.
+        evecs: Coefficients ``(n_chunks, n_ch, chunk, M, nb)`` (bands as columns, ``M`` basis functions).
+        w_occ: :math:`g\,w_{\mathbf{k}} f_{n\mathbf{k}}`, ``(n_chunks, n_ch, chunk, nb)``; negative entries
             occur with Methfessel-Paxton occupations of order 1 or more.
         fermi_ha: Fermi level, Hartree (the mean of the two channel levels with a fixed spin moment).
         e_band_ha: Band energy :math:`\sum g w f \varepsilon`, Hartree.
         entropy_ha: :math:`-\sigma \sum g w S`, Hartree, with the generalised entropy of the occupation function.
-        band_max_occ: Largest :math:`|f|` of each band over the channels and k-points ``(M,)``.
+        band_max_occ: Largest :math:`|f|` of each band over the channels and k-points ``(nb,)``.
         fermi_spin_ha: Fermi level of each channel ``(n_ch,)`` (all equal without a fixed spin moment).
         count_error: Electron count at the Fermi level(s) minus the target (the larger channel error with a
             fixed spin moment).
@@ -531,7 +532,6 @@ def _eigen_states(
     """
     n_k = int(kpts.shape[0])
     chunk, n_chunks = _chunk_count(n_k, k_batch)
-    m = int(x_k.shape[-1])
 
     def _one(args: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
         kp, x = args
@@ -547,7 +547,26 @@ def _eigen_states(
         ev, vec = ev[None], vec[None]
     else:
         ev, vec = jax.lax.map(_one, (kp_c, x_c))
-    n_ch = int(ev.shape[1])
+    return _occupy_states(ev, vec, w_c, n_electrons, temp_ha, nspin, kind, order, spin_moment)
+
+
+def _occupy_states(
+    ev: jax.Array,
+    vec: jax.Array,
+    w_c: jax.Array,
+    n_electrons: float | jax.Array,
+    temp_ha: float | jax.Array,
+    nspin: int,
+    kind: str = "fd",
+    order: int = 0,
+    spin_moment: float | jax.Array | None = None,
+) -> KSStates:
+    """Fermi level(s), occupations, band energy and entropy of eigenstates laid out ``(n_chunks, n_ch, chunk, nb)``.
+
+    ``w_c`` are the k-point weights ``(n_chunks, chunk)`` (zero for padding). ``nb`` may be fewer bands than basis
+    functions (a partial solve); the caller then checks that the bands left out are empty.
+    """
+    n_chunks, n_ch, chunk, m = (int(x) for x in ev.shape)
     g = 2.0 if nspin == 1 else 1.0
     wk = w_c[:, None, :, None]
     w_flat = w_c.reshape(-1)
@@ -609,8 +628,9 @@ def _density_from_states(
     ``D(T) = sum_k e^{-2 pi i k.T} D(k)``, accumulated over the chunks and gathered to the edges once; otherwise
     each chunk is gathered to the edges and multiplied by the phase of each edge.
     """
-    n_chunks, _, chunk, m = (int(s) for s in states.evals.shape)
-    keep = m if n_keep is None else max(1, min(int(n_keep), m))
+    n_chunks, _, chunk, n_bands = (int(s) for s in states.evals.shape)
+    m = int(states.evecs.shape[-2])  # basis dimension (a partial solve stores fewer bands than this)
+    keep = n_bands if n_keep is None else max(1, min(int(n_keep), n_bands))
     n_orb = pattern.n_orb
     cells = plan is not None and len(plan) == 4
     if cells:

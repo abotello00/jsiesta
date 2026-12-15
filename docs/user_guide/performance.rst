@@ -126,6 +126,119 @@ Memory is dominated by the dense k-point matrices (orbitals squared times k-poin
 exploratory jobs under a memory limit, for example
 ``systemd-run --user --scope -p MemoryMax=8G jsiesta in.fdf``.
 
+.. _eigensolver-performance:
+
+Eigensolver: full spectrum or the lowest states
+-----------------------------------------------
+
+Each SCF iteration solves :math:`H(k)c = \varepsilon S(k)c` at every k-point and spin channel, but only the
+occupied states and those near the Fermi level carry charge. jsiesta has two solvers:
+
+* *full*: every state, by the compiled dense solver (``jnp.linalg.eigh`` after the overlap transform), inside
+  the compiled SCF step;
+* *partial*: the lowest :math:`n` states, by LAPACK on the host: the Cholesky factor of :math:`S(k)` is computed
+  once per geometry, and every iteration reduces :math:`H(k)` to standard form (``?sygst``/``?hegst``) and calls
+  the subset driver ``?syevr``/``?heevr`` (MRRR) for states 1 to :math:`n`. The default :math:`n` is the occupied
+  states plus a quarter of them, at least 16 (``NumberOfEigenStates``). If the highest computed state still has an
+  occupation above 1e-14 at the current Fermi level (a metal with a wide smearing, or a small ``NumberOfEigenStates``),
+  the count grows by half and the solve is repeated in the same iteration; the output says so. Charge is never
+  dropped.
+
+Both give the same density matrix, energies, forces and stress to rounding (measured: energies identical to the
+printed digits, forces 3e-13 eV/Å, stress 2e-14 eV/Å³, for an insulator, a metal with Methfessel-Paxton or cold
+smearing, a fixed spin moment and non-collinear spin). The band structure, the DOS, the ``.EIG`` file and the other
+analyses diagonalise the converged Hamiltonian in full, whatever solver the SCF used.
+
+``Diag.Algorithm`` chooses (``MRRR``, ``Expert`` or ``ELPA`` for the partial solver; ``Divide-and-Conquer``,
+``NoExpert`` or ``QR`` for the full one); without it jsiesta takes the partial solver on a CPU from 1000 basis
+functions and the full solver below that and on a GPU. The output names the solver and the number of states.
+
+Solve stage per SCF iteration (time and memory added to the process; median of five calls after the first,
+with the range), diamond Si, seed Hamiltonian, LDA, the laptop of the table below with other jobs running:
+
+.. list-table::
+   :header-rows: 1
+
+   * - System
+     - Orbitals
+     - k-points
+     - Full: time, memory
+     - Partial: time, memory
+     - States computed
+   * - Si 64 SZ
+     - 256
+     - :math:`\Gamma`
+     - 0.017 s
+     - 0.022 s
+     - 160
+   * - Si 64 SZ
+     - 256
+     - 14 (3x3x3, complex)
+     - 0.64 s (0.63 to 0.73), 56 MB
+     - 0.66 s (0.58 to 0.67), 9 MB
+     - 160
+   * - Si 8 DZP
+     - 104
+     - 36 (4x4x4, complex)
+     - 0.31 s (0.29 to 0.46)
+     - 0.19 s (0.18 to 0.23)
+     - 32
+   * - Si 216 SZ
+     - 864
+     - :math:`\Gamma`
+     - 0.17 s (0.16 to 0.26)
+     - 0.22 s (0.21 to 0.27)
+     - 540
+   * - Si 64 DZP, spin polarised
+     - 832
+     - :math:`\Gamma`
+     - 0.29 s (0.28 to 0.31), 31 MB
+     - 0.33 s (0.29 to 0.35), 23 MB
+     - 160 per channel
+   * - Si 64 DZP
+     - 832
+     - 14 (3x3x3, complex)
+     - 9.4 s (9.0 to 10.0), 223 MB
+     - 4.0 s (3.8 to 4.2), 28 MB
+     - 160
+   * - Si 512 SZ
+     - 2048
+     - :math:`\Gamma`
+     - 2.11 s (2.07 to 2.14), 160 MB
+     - 1.94 s (1.86 to 1.95), 51 MB
+     - 1280
+   * - Si 216 DZP
+     - 2808
+     - :math:`\Gamma`
+     - 4.6 to 5.1 s, 300 MB
+     - 2.3 to 2.5 s, 60 MB
+     - 540
+
+Below about 1000 orbitals at :math:`\Gamma` the two are within the noise of the machine, the full solver slightly
+ahead (one compiled call against several host calls); above, the subset driver is faster, by how many states it
+can skip: twice as fast for DZP (a fifth of the states computed), 10 % for SZ (two thirds). With complex k-points the
+gain starts earlier (Si 64 DZP 3x3x3: 2.3 times). The one-time set-up (Cholesky factors against the full overlap
+transform) is also cheaper: Si 64 DZP 3x3x3 2.5 s against 9 s. The time of the dense solve grows as
+:math:`N^{2.4}` (full; :math:`N^{2.8}` from 864 orbitals on) and :math:`N^{2.0}` (partial) at :math:`\Gamma` between
+256 and 2808 orbitals; the partial fit is flattered by the DZP points, which need a smaller fraction of the states.
+Both tend to :math:`N^3`.
+
+Memory. The dense solve adds 5 :math:`N^2` numbers (300 MB at 2808 orbitals) for the full solver, and the
+eigenvectors of :math:`n` states for the partial one (60 MB). At Si 216 DZP neither is the largest term: the
+history of the mixer (``SCF.Mixer.History`` copies of the Hamiltonian and of its residual on the sparse pattern,
+5.4 M entries each) is. Its step now updates the history buffers in place, which halves its peak (Si 216 DZP:
+1.7 GB added before, 0.86 GB after). Si 216 DZP at 100 Ry (mesh 100³, 8 threads, other jobs running) now runs a
+complete SCF, 9 iterations, in 5.2 GB peak and 190 s with the partial solver (solve 2.3 to 2.5 s per
+iteration, mesh terms 7.5 to 8.5 s) and 242 s with the full one (solve 10.7 to 12.6 s); before, the first
+iterations peaked at 6.1 GB. Both reach the same free energy (-911.87787555 Ha).
+
+An iterative solver (Chebyshev-filtered subspace iteration, warm-started from the previous iteration) was tried
+on Si 216 DZP and rejected: one filter pass of degree 12 costs 1.8 s against 1.55 s for the subset driver on the
+same matrix, and five passes are needed for a residual of 1e-9. Both scale as :math:`N^3` when the number of
+states grows with :math:`N`, so there is no crossover within one node. Beyond about 5000 orbitals the next steps
+are a distributed dense solver (ELPA, ScaLAPACK two-stage), a GPU subset solver (cuSOLVER ``syevdx``), or methods
+that avoid the eigenvectors (PEXSI, CheSS).
+
 .. _setup-scaling:
 
 Set-up cost and memory with system size
@@ -209,8 +322,8 @@ build and one density) with the peak memory it adds; *peak* is that of the whole
 Pattern, plan, ``rhoofd`` and ``vmat`` grow linearly with the number of atoms at fixed density (fitted exponents
 between 0.85 and 1.15 for time and memory, 8 to 512 atoms); the plan keeps about as much memory as it needs to be
 built (its peak is at most 1.1 times what it keeps). Within 6 GB, the laptop runs SCF iterations for Si 512 with SZ
-and Si 64 with DZP; Si 216 with DZP gets through the set-up and the mesh operations (2.8 GB) but its first SCF
-iteration needs more than the remaining 3 GB, and Si 512 with DZP (13 M edges) stops at the grid plan: the process
+and Si 64 with DZP; Si 216 with DZP runs a full SCF in 5.2 GB (:ref:`eigensolver-performance`; 6.1 GB before
+the mixer updated its history in place), and Si 512 with DZP (13 M edges) stops at the grid plan: the process
 holds 2.8 GB after the pattern and the two-centre integrals (matrices and their derivatives for the forces), and
 the plan needs about 3 GB more.
 
@@ -275,3 +388,82 @@ two jobs on one machine give each the physical cores it may use, since the hyper
 systems under a memory limit as above, and start from the peak memory of the table: the mesh plan grows with the
 number of atoms times the mesh points per atom (``MeshCutoff`` to the power 3/2) times the orbitals per atom, and a
 DZP basis takes about 2.5 times the plan memory of SZ.
+
+.. _hybrid-performance:
+
+Hybrid functionals: exact exchange
+----------------------------------
+
+``python -m jax_siesta.testing.bench_hfx`` times the exact-exchange stage of one system at a fixed PBE density
+matrix (``--dm-cache`` keeps it between runs): set-up (Gaussian fits, pairs, and for the local RI route the
+auxiliary basis, coefficients and kernel blocks) and one build of the exchange matrix and energy, for the
+four-centre route (``--routes four_centre``, the default ``HFX.Method``) and the local RI route (``ri``,
+``HFX.Method LocalRI``, :doc:`theory page <../_generated/theory_hybrid_functionals>`). HSE06, 8 threads, same laptop
+as above; 5 Gaussians per shell unless stated, four-centre screening 1e-7. Times in seconds for one build; memory
+is the peak of the process.
+
+.. list-table::
+   :header-rows: 1
+
+   * - System
+     - Four-centre build
+     - Local RI build
+     - Local RI set-up
+     - Local RI stored blocks
+     - Peak (RI)
+   * - H\ :sub:`2`\ O DZP
+     - 0.12
+     - 0.014
+     - 10.4 (fits 10)
+     - 1 MB
+     - 0.4 GB
+   * - (H\ :sub:`2`\ O)\ :sub:`2` DZP
+     - 1.65
+     - 0.04
+     - 11.0
+     - 6 MB
+     - 0.5 GB
+   * - (H\ :sub:`2`\ O)\ :sub:`4` DZP
+     - 15.9
+     - 0.31
+     - 12.1
+     - 22 MB
+     - 0.5 GB
+   * - (H\ :sub:`2`\ O)\ :sub:`8` DZP
+     - 104
+     - 1.9
+     - 14.6
+     - 83 MB
+     - 0.8 GB
+   * - Si 2 SZ, 3³ k-points
+     - 38.8
+     - 1.3
+     - 4.5
+     - 217 MB
+     - 0.9 GB
+   * - Si 8 SZ, Γ
+     - 231
+     - 7.8
+     - 10.0
+     - 475 MB
+     - 1.4 GB
+   * - Si 2 DZP, 3³ k-points, 3 Gaussians
+     - 688 (screening 1e-8)
+     - 11.1
+     - 3.7
+     - 161 MB
+     - 0.9 GB
+   * - Si 64 SZ, Γ
+     - not run
+     - 63
+     - 13.9
+     - 504 MB
+     - 2.1 GB
+
+The four-centre build grows with the number of significant integral quartets (1.3 M for eight water molecules,
+3 M for Si 8); the local RI build with the number of atom pairs times the square of the auxiliary functions per
+atom (122 to 159 here), linearly from Si 8 to Si 64. The coefficient and kernel blocks are stored once per
+distinct displacement of two species, so their memory saturates in a crystal (475 MB for Si 8, 504 MB for Si 64).
+The Gaussian fits (about 10 s for water DZP with 5 Gaussians) are shared by both routes and dominate the set-up of
+small systems. The local RI route trades accuracy for this speed: below 0.2 meV/atom in the total energy of the
+molecules tried, 4.7 meV/atom for bulk Si SZ, and no forces or stress; the four-centre route stays the default.

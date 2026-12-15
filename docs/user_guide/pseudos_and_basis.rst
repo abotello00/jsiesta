@@ -60,11 +60,13 @@ without running the calculation.
 .. admonition:: How close is a generated basis to SIESTA's?
 
    The generator is an independent implementation of SIESTA's procedure, not a copy of it. Radii agree with
-   SIESTA's to the digits SIESTA prints, and orbitals overlap SIESTA's to better than 1e-7 (decision D-080). The
-   Si total energy with the default DZP is 5.0 meV per cell below SIESTA 5.4.2 (6x6x6 k-points, 200 Ry); the
+   SIESTA's to the digits SIESTA prints, and one minus the overlap of an orbital with SIESTA's is below 1e-7 (1e-11 for
+   Si and O; decisions D-080, D-092). The
+   Si total energy with the default DZP is 5.35 meV per cell below SIESTA 5.4.2 (6x6x6 k-points, 200 Ry); the
    same difference, 5.2 meV, remains when jsiesta reads SIESTA's own tables (``User.Basis``). It comes from the
    neutral-atom energy, where SIESTA's local charge and its ``V_NA`` table are not exactly consistent; jsiesta
-   uses a consistent pair (decision D-083). Only Si was compared. When you need the *same* basis as a SIESTA
+   uses a consistent pair (decision D-083). Total energies of the default basis were compared for Si only
+   (orbitals from ``PAO.Basis`` blocks also for O, H and Sr). When you need the *same* basis as a SIESTA
    run, use ``User.Basis`` (below). For elements with semicore or d valence states, check the list of generated
    shells and use ``PAO.Basis`` if the automatic choice of the polarisation shell is not the one you want.
 
@@ -79,15 +81,76 @@ Explicit shells: ``PAO.Basis``
 
    %block PAO.Basis
    Si  2                    # label, number of shells [, ionic charge]
-     n=3  0  2  P 1  E 40.0 4.5      # n, l, zetas; P: polarisation; E: soft confinement V0 (Ry), ri (Bohr)
+     n=3  0  2  E 40.0 4.5           # n, l, zetas; E: soft confinement V0 (Ry), ri (Bohr)
        6.0  4.2                      # cut-off radius of each zeta (Bohr); 0.0 0.0 = automatic
-     n=3  1  2
+     n=3  1  2  P 1  Q 2.0 0.5 0.2   # P: polarisation (3d); Q: charge confinement Z, lambda, delta
        7.0  5.0
    %endblock PAO.Basis
 
-Supported: ``n=``, ``l``, number of zetas, ``P [n]``, ``E V0 ri``, ``S split_norm``, an ionic charge, and radii
-that are all given or all zero. Not supported (an error is raised): shells without ``n=``, charge confinement
-(``Q``), filtering (``F``), scale factors other than 1. Species absent from the block use ``PAO.BasisSize``.
+The grammar is that of SIESTA 5.4.2 (``repaobasis`` in ``basis_specs.f``)::
+
+   Label  n_shells  [split]  [ionic_charge]
+   [n=<n>]  <l>  <n_zeta>  [P [n_pol]]  [E V0 ri]  [Q Z [lambda [delta]]]  [S split_norm]  [F cutoff]
+     rc_1  [rc_2 ...]
+     [lambda_1 lambda_2 ...]
+
+The options of a shell line come in any order, in either case; ``n=2``, ``n= 2`` and ``n = 2`` are the same.
+Species absent from the block use ``PAO.BasisSize``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 50 28
+
+   * - Item
+     - Meaning
+     - Status
+   * - ``n=<n>``
+     - Principal quantum number. Without it the shell takes the ground-state ``n`` of its ``l``
+     - Supported; an error when the pseudopotential has semicore states (SIESTA stops too)
+   * - ``split`` after the number of shells
+     - Basis type of the species
+     - ``split`` only; ``nodes``, ``nonodes``, ``splitgauss``, ``filteret`` are errors
+   * - Ionic charge
+     - Charge of the atom whose orbitals are computed (an anion has a negative one)
+     - Supported
+   * - ``P [n_pol]``
+     - ``n_pol`` (default 1) perturbative polarisation orbitals of angular momentum ``l + 1``, with the cut-off
+       radius, the soft confinement and the charge confinement of the shell's first zeta
+     - Supported. An error when the block has another shell of angular momentum ``l + 1``: SIESTA then builds
+       every polarisation orbital of the species non-perturbatively; write that shell explicitly instead
+   * - ``E V0 ri``
+     - Soft confinement :math:`V_0 e^{-(r_c - r_i)/(r - r_i)}/(r_c - r)`, ``V0`` in Ry, ``ri`` in Bohr
+       (negative: a fraction of the radius). Without ``E``: 40 Ry from 0.9 of the radius (SIESTA 5's default)
+     - Supported
+   * - ``Q Z [lambda [delta]]``
+     - Charge confinement :math:`-Z e^{-\lambda r}/\sqrt{r^2+\delta^2}` Ry (``Z`` in e, ``lambda`` in 1/Bohr,
+       ``delta`` in Bohr; defaults 0 and 0.01). It acts on the first zeta and, through it, on the split zetas
+       and the polarisation orbitals of the shell. Used for empty and diffuse shells (an empty ``p`` shell of an
+       alkali or alkaline-earth atom, a ``3s`` or ``3d`` of an anion), which it binds more tightly
+     - Supported. ``Z`` outside [0, 100) is an error (SIESTA silently drops it)
+   * - ``S split_norm``
+     - Split norm of the shell (and of its polarisation orbitals)
+     - Supported
+   * - ``F cutoff``
+     - Filter cut-off of the ``filteret`` basis
+     - Accepted with a warning: it has no effect in the split basis, in SIESTA either
+   * - Radii
+     - One per zeta in Bohr, the last repeated for missing zetas. ``0``: from ``PAO.EnergyShift`` (first zeta)
+       or the split norm (others); a negative value of a higher zeta is minus a fraction of the first radius
+     - Supported; a negative first radius, more radii than zetas, a split radius beyond the first or two equal
+       radii are errors
+   * - Scale factors
+     - Contraction of each zeta; recognised, as by SIESTA, by a first number with a decimal point (``1.0``,
+       not ``1``: a line of integers is the next shell)
+     - Only 1 (a value of 0 or less also means 1); other values are errors
+
+Every error is an ``InputError`` that names the species and the shell. Split zetas of a shell with a semicore
+shell of the same ``l`` below it (Sr 5s over 4s) are orthogonalised to it as in SIESTA, so list the semicore
+shells first. The orbitals agree with SIESTA's to 1e-5 or better in the radial function, with and without
+``Q`` (decision D-092; the measured numbers are in the docstrings of ``tests/test_pao_basis_block.py``).
+
+The charge confinement is a fixed constant of a shell for the basis optimiser: shells with ``Q`` can be
+optimised in their radii and soft confinement, ``Q`` itself is not a parameter.
 
 Using the basis of a SIESTA run
 -------------------------------

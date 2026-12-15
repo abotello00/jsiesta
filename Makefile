@@ -78,6 +78,14 @@ bench:
 	    --fit $(BENCH)/setup_si8_SZ.json $(BENCH)/setup_si64_SZ.json $(BENCH)/setup_si216_SZ.json
 	$(PY) -m jax_siesta.testing.bench_scf --case a --json $(BENCH)/scf_a.json
 	$(PY) -m jax_siesta.testing.bench_scf --case b --json $(BENCH)/scf_b.json
+	for s in full partial; do \
+	    for n in 64 216; do \
+	        $(PY) -m jax_siesta.testing.bench_solve --system si --n $$n --basis SZ --solver $$s \
+	            --json $(BENCH)/solve_si$${n}_SZ_$$s.json || exit 1; \
+	    done; \
+	    $(PY) -m jax_siesta.testing.bench_solve --system si --n 64 --basis DZP --solver $$s \
+	        --json $(BENCH)/solve_si64_DZP_$$s.json || exit 1; \
+	done
 
 kg: docs
 	$(PY) kg/build_kg.py

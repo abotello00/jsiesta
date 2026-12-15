@@ -62,7 +62,7 @@ SIESTA Mapping:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import re
 import warnings
@@ -121,15 +121,24 @@ class ShellBasisSpec:
         When ``rc_list`` is explicitly supplied, uses ``rc_list[0]`` for :math:`1\zeta`
         confinement and ``rc_list[z-1]`` directly as the SIESTA ``fit_parabola`` split
         cutoff for :math:`z \ge 2`. When omitted, determines ``rc_z1`` from ``energy_shift_ha``
-        and inner zetas from ``split_norm`` (for reproducing default SIESTA presets).
+        and inner zetas from ``split_norm`` (for reproducing default SIESTA presets). Entries of ``rc_list`` follow
+        ``PAO.Basis``: 0 is automatic (the energy shift for the first zeta, the split norm for the others), a
+        negative entry of a higher zeta is minus a fraction of the first zeta's radius (after it moved to the grid).
+        ``q_charge``, ``q_yukawa`` and ``q_width`` are the charge confinement (``Q``,
+        :func:`charge_confinement_potential`), added to the soft confinement of the first zeta and of a
+        perturbative polarisation orbital of this shell. ``n = 0`` means the ground-state ``n`` of ``l`` (SIESTA's
+        default when ``n=`` is not written; refused when the pseudopotential has semicore states).
 
     Invariants:
-        - Explicit ``rc_list`` must be strictly decreasing when provided.
+        - Explicit radii decrease with the zeta, ``rc_list[0] >= 0``.
         - Soft confinement inner radius satisfies ``0 <= ri < rc_list[-1]``; a negative ``ri_bohr`` is minus the
           fraction of the first cut-off radius (SIESTA's convention, ``-0.9`` is 0.9 ``rc``).
+        - A perturbative polarisation shell carries no radii, soft or charge confinement of its own: it takes its
+          parent's.
 
     SIESTA Mapping:
-        Mirrors one shell block in SIESTA ``%block PAO.Basis`` (``n=n l nzeta E V0 ri``).
+        Mirrors one shell block in SIESTA ``%block PAO.Basis``
+        (``n=n l nzeta [P [nzeta_pol]] [E V0 ri] [Q Z [lambda [delta]]] [S split_norm]``).
     """
 
     n: int
@@ -143,6 +152,10 @@ class ShellBasisSpec:
     parent_l: int | None = None
     energy_shift_ha: float | None = None
     split_norm: float | None = None
+    #: Charge confinement ``Q Z lambda delta`` of ``PAO.Basis``: charge Z (e), screening (1/Bohr), width (Bohr).
+    q_charge: float = 0.0
+    q_yukawa: float = 0.0
+    q_width: float = 0.01
 
 
 @dataclass(frozen=True)
@@ -182,6 +195,9 @@ class SpeciesBasisSpec:
     #: Rule for a second-zeta radius that is not given. True: sqrt of the norm of the tail equals ``split_norm``
     #: (``PAO.SplitTailNorm``, the default of SIESTA 5). False: norm of the tail plus the parabola (SIESTA 4).
     split_tail_norm: bool = True
+    #: ``PAO.SplitNormH``: split norm used instead of ``split_norm`` when the pseudopotential is hydrogen's (shells
+    #: without their own ``split_norm``); ``None`` keeps ``split_norm``.
+    split_norm_h: float | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -396,7 +412,7 @@ def _radial_hartree_log(r: np.ndarray, drdi: np.ndarray, rho: np.ndarray) -> np.
 
 
 def _build_vsoft(r: np.ndarray, ri: float, rc: float, v0_ha: float) -> np.ndarray:
-    """SIESTA ``build_vsoft`` soft-confinement potential (Hartree)."""
+    """SIESTA ``build_vsoft`` soft-confinement potential (Hartree); ``rc`` is the singular radius (``rcsan``)."""
     vsoft = np.zeros_like(r)
     if v0_ha == 0.0:
         return vsoft
@@ -407,6 +423,125 @@ def _build_vsoft(r: np.ndarray, ri: float, rc: float, v0_ha: float) -> np.ndarra
     out[safe] = v0_ha / (rc - r[mask][safe]) * np.exp(exponent[safe])
     vsoft[mask] = out
     return vsoft
+
+
+def _soft_singular_radius(r: np.ndarray, rc: float) -> float:
+    """Radius where SIESTA's soft confinement diverges for a shell of cut-off ``rc`` (``rcsan`` of ``build_vsoft``).
+
+    SIESTA takes the grid point after the one nearest to ``rc`` (the radius as given or found, before it moves to an
+    odd-numbered point) plus 1e-6 Bohr, and a negative inner radius is a fraction of this radius. With the moved
+    radius as the singular one instead, the orbitals of Si and O DZP differed from SIESTA's by 1e-4 (largest
+    difference of R); with this rule by 1e-6 (2 to 14e-6 for first zetas, D-092).
+    """
+    idx = int(np.argmin(np.abs(r - rc)))
+    return float(r[min(idx + 1, len(r) - 1)]) + 1e-6
+
+
+#: SIESTA applies the charge confinement only for 0 < Z < 100 e (``build_vsoft``); outside it is silently dropped.
+Q_CHARGE_MAX = 100.0
+
+
+def charge_confinement_potential(r: np.ndarray, q_charge: float, q_yukawa: float, q_width: float) -> np.ndarray:
+    r"""Charge-confinement potential of a shell (``Q`` option of ``PAO.Basis``), in Hartree.
+
+    Theory:
+        An attractive screened Coulomb potential added to the soft confinement of one shell, which gives empty
+        (unbound or very diffuse) states such as polarisation orbitals of anions a compact shape:
+
+        .. math::
+            V_Q(r) = -\frac{Z\, e^{-\lambda r}}{\sqrt{r^2 + \delta^2}}\ \text{Ry}
+                   = -\frac{Z\, e^{-\lambda r}}{2\sqrt{r^2 + \delta^2}}\ \text{Ha},
+
+        with :math:`Z` in e, :math:`\lambda` in 1/Bohr and :math:`\delta` in Bohr. SIESTA's code subtracts
+        :math:`Z e^{-\lambda r}/\sqrt{r^2+\delta^2}` from a potential in Rydberg, so a charge :math:`Z` acts as
+        :math:`Z/2` of a point charge (whose potential would be :math:`-2Z/r` Ry); the manual writes the formula
+        without the sign. This function reproduces the code.
+
+    Algorithm:
+        Evaluated on every point of ``r``; zero for :math:`Z \le 0`. A :math:`\delta` of zero leaves the point
+        ``r = 0`` at the value of the next point (the radial solvers do not use it).
+
+    Parameters:
+        r: Radial grid in Bohr.
+        q_charge: :math:`Z` in e, with :math:`0 \le Z <` ``Q_CHARGE_MAX``.
+        q_yukawa: Screening :math:`\lambda` in 1/Bohr, at least 0.
+        q_width: Regularisation :math:`\delta` in Bohr, at least 0 (SIESTA's default 0.01).
+
+    Returns:
+        :math:`V_Q(r)` in Hartree, same shape as ``r``.
+
+    Invariants:
+        - Raises ``ValueError`` for :math:`Z < 0`, :math:`Z \ge 100`, :math:`\lambda < 0` or :math:`\delta < 0`:
+          SIESTA ignores the first two without a message.
+        - Linear in :math:`Z`; :math:`V_Q \to -Z/(2r)` for :math:`\lambda = 0` and :math:`r \gg \delta`.
+
+    SIESTA Mapping:
+        ``build_vsoft`` in ``atom.F`` (``qcoe``, ``qyuk``, ``qwid``; defaults 0, 0 and 0.01 from ``basis_specs.f``).
+    """
+    if not 0.0 <= q_charge < Q_CHARGE_MAX:
+        raise ValueError(
+            f"Charge confinement Q {q_charge}: the charge must be in [0, {Q_CHARGE_MAX:g}) e (SIESTA ignores other values "
+            "without a message)."
+        )
+    if q_yukawa < 0.0 or q_width < 0.0:
+        raise ValueError(f"Charge confinement: screening {q_yukawa} and width {q_width} must not be negative.")
+    r = np.asarray(r, dtype=np.float64)
+    if q_charge == 0.0:
+        return np.zeros_like(r)
+    den = np.sqrt(r**2 + q_width**2)
+    with np.errstate(divide="ignore"):
+        v = np.where(den > 0.0, -0.5 * q_charge * np.exp(-q_yukawa * r) / np.where(den > 0.0, den, 1.0), 0.0)
+    if q_width == 0.0 and r.size > 1 and r[0] == 0.0:
+        v[0] = v[1]
+    return np.asarray(v, dtype=np.float64)
+
+
+# Principal quantum number of the valence shell of each l in the ground state, from the atomic number: SIESTA's
+# cnfig (periodic_table.f). Atomic numbers at which the n of an l increases by one, and that l.
+_CNFIG_Z = (3, 11, 11, 19, 19, 31, 37, 37, 49, 55, 55, 72, 81, 87, 87, 104, 113)
+_CNFIG_L = (0, 0, 1, 0, 1, 2, 0, 1, 2, 0, 1, 3, 2, 0, 1, 3, 2)
+
+
+def _ground_state_n(z: int) -> list[int]:
+    """Valence principal quantum number for l = 0..4 of element ``z`` (SIESTA's ``cnfig``)."""
+    nval = [l_q + 1 for l_q in range(5)]
+    for z_c, l_c in zip(_CNFIG_Z, _CNFIG_L, strict=True):
+        if z_c > z:
+            break
+        nval[l_c] += 1
+    return nval
+
+
+def _resolve_shell_n(
+    spec: SpeciesBasisSpec, atomic_number: int, shells_occ: list[tuple[int, int, float]]
+) -> SpeciesBasisSpec:
+    """Fill in ``n = 0`` (not given in ``PAO.Basis``) with the ground-state ``n`` of the shell's ``l``.
+
+    SIESTA (``repaobasis``) takes ``n`` from the periodic table and stops when the pseudopotential has semicore
+    states, i.e. a valence shell below the ground-state one of its ``l``; so does this function (``ValueError``). A
+    polarisation shell with ``n = 0`` takes the ``n`` of its parent.
+    """
+    if all(sh.n != 0 for sh in spec.shells):
+        return spec
+    gs = _ground_state_n(atomic_number)
+    semicore = sorted({(n_q, l_q) for n_q, l_q, _ in shells_occ if l_q < 5 and n_q < gs[l_q]})
+    if semicore:
+        names = ", ".join(_shell_name(n_q, l_q) for n_q, l_q in semicore)
+        raise ValueError(
+            f"Species {spec.symbol}: the pseudopotential has semicore states ({names}); give the principal quantum "
+            "number of every shell of PAO.Basis ('n=<n> <l> <n_zeta>'), as SIESTA requires."
+        )
+    out: list[ShellBasisSpec] = []
+    for sh in spec.shells:
+        if sh.n == 0 and not sh.is_polarization:
+            sh = replace(sh, n=gs[sh.l] if sh.l < 5 else sh.l + 1)
+        out.append(sh)
+    for i, sh in enumerate(out):
+        if sh.n == 0:
+            par_l = sh.parent_l if sh.parent_l is not None else sh.l - 1
+            parents = [p.n for p in out if p.l == par_l and not p.is_polarization]
+            out[i] = replace(sh, n=parents[-1] if parents else gs[min(par_l, 4)])
+    return replace(spec, shells=tuple(out))
 
 
 def _radial_tridiag(
@@ -547,6 +682,102 @@ def _split_parabola_explicit_rc(
     return rad_z, rsp
 
 
+#: Width (Bohr) of the circular tail SIESTA gives an inner shell before a split zeta is orthogonalised to it
+_SEMICORE_SMOOTH_DLT = 0.60
+
+
+def _orthogonalise_split_to_inner(
+    r: np.ndarray,
+    drdi: np.ndarray,
+    log_a: float,
+    log_b: float,
+    l_qn: int,
+    rad_z: np.ndarray,
+    nrc_z: int,
+    inner: list[tuple[float, np.ndarray]],
+) -> tuple[np.ndarray, int]:
+    r"""Orthogonalise a split zeta to the first zetas of the inner shells of the same ``l``, as SIESTA's ``SPLIT``.
+
+    Theory:
+        A valence shell with a semicore shell of the same angular momentum below it (Sr 5s over 4s) has a
+        first zeta with a node; the parabolic split of its tail is not orthogonal to the semicore orbital, and
+        SIESTA projects that orbital out of each split zeta. The semicore orbital is first given a smooth tail
+        when the split zeta reaches beyond it, so that the projected zeta stays continuous.
+
+    Algorithm:
+        With :math:`u = r R` on the logarithmic grid: for every inner shell of cut-off :math:`r_c`, let
+        :math:`i_3` be the point nearest :math:`r_c - \delta` (:math:`\delta = 0.6` Bohr),
+        :math:`c_1 = u(r_{i_3})`, :math:`r_2` the point nearest :math:`r_{i_3} + \sqrt{c_1^2 + \delta^2} +
+        \delta`, :math:`d = r_2 - r_{i_3}` and :math:`c_2 = (c_1^2 + d^2) / (2 c_1)`. If the split zeta's
+        radius is beyond :math:`r_c`, the inner orbital beyond :math:`i_3` becomes the circular arc
+        :math:`h = c_2 - \mathrm{sign}(c_1) \sqrt{c_2^2 - (r - r_2)^2}` up to :math:`r_2`. All overlaps
+        :math:`\langle h|g\rangle` and norms are computed first (by the plain sum over ``drdi`` of SIESTA) and
+        then subtracted; the zeta's radius grows to :math:`r_2` when the inner shell is shorter than the zeta.
+        The result is normalised by the sum over points 2 to ``nrc - 1`` (1-based), as SIESTA.
+
+    Parameters:
+        r: Logarithmic grid (Bohr).
+        drdi: Its derivative with respect to the index.
+        log_a: Grid parameter :math:`a` of :math:`r_i = b (e^{a i} - 1)`.
+        log_b: Grid parameter :math:`b` (Bohr).
+        l_qn: Angular momentum.
+        rad_z: Split zeta :math:`R(r)` (any normalisation), zero from ``nrc_z`` on.
+        nrc_z: Grid index of its cut-off radius.
+        inner: ``(cut-off radius, R(r) of the first zeta)`` of each inner shell of the same ``l``.
+
+    Returns:
+        ``(R, nrc)``: the orthogonalised normalised orbital and the index of its (possibly larger) radius.
+
+    Invariants:
+        With no inner shell the input is returned unchanged. The overlap with the unsmoothed inner orbital is not
+        zero when the smoothing applies (SIESTA's construction, measured for Sr 5s, D-092).
+
+    SIESTA Mapping:
+        ``SPLIT`` in ``atom.F`` (SIESTA 5.4.2, lines 4146-4224, parameter ``dlt``).
+    """
+    if not inner:
+        return rad_z, nrc_z
+    dlt = _SEMICORE_SMOOTH_DLT
+    g = rad_z * r
+    n_pts = len(r)
+
+    def _idx(rc: float) -> int:
+        return min(int(round(np.log(rc / log_b + 1.0) / log_a)), n_pts - 1)
+
+    smoothed: list[tuple[np.ndarray, int, int]] = []
+    for rc_in, rad_in in inner:
+        u_in = rad_in * r
+        nrc4 = _idx(rc_in)
+        nrc3 = _idx(rc_in - dlt)
+        c1 = float(u_in[nrc3])
+        nrc2 = _idx(float(r[nrc3]) + np.sqrt(c1**2 + dlt**2) + dlt)
+        d = float(r[nrc2] - r[nrc3])
+        rc2 = float(r[nrc2])
+        c2 = 0.5 * (c1**2 + d**2) / c1
+        h = u_in[: nrc2 + 1].copy()
+        if nrc_z > nrc4:
+            tail = np.arange(nrc3 + 1, nrc2 + 1)
+            h[tail] = c2 - c1 * np.sqrt(np.maximum(c2**2 - (r[tail] - rc2) ** 2, 0.0)) / abs(c1)
+        smoothed.append((h, nrc2, nrc4))
+    overlaps = [
+        (float(np.sum(drdi[: n2 + 1] * h * g[: n2 + 1])), float(np.sum(drdi[: n2 + 1] * h * h)))
+        for h, n2, _ in smoothed
+    ]
+    nrc = nrc_z
+    for (h, n2, n4), (ovl, nrm) in zip(smoothed, overlaps, strict=True):
+        if n4 < nrc_z:
+            nrc = max(nrc, n2)
+        g[: n2 + 1] -= ovl * h / (nrm + 1e-20)
+    g[nrc:] = 0.0
+    out = np.zeros_like(r)
+    out[1:] = g[1:] / r[1:]
+    out[0] = out[1]
+    norm2 = float(np.sum(drdi[1:nrc] * g[1:nrc] ** 2))
+    if norm2 > 1e-24:
+        out /= np.sqrt(norm2)
+    return out, nrc
+
+
 def _find_split_norm_rc(
     r: np.ndarray,
     drdi: np.ndarray,
@@ -649,6 +880,18 @@ def _energy_shift_radius(
     """
     label = f"Species {symbol}, shell {_shell_name(n, l_qn)}"
     shift_txt = f"PAO.EnergyShift {2.0 * e_shift:.6g} Ry ({e_shift:.6g} Ha)"
+
+    def _between_points(root: float) -> float:
+        # shift_err is a step function (the wall sits on a grid point), so brentq ends at a step; SIESTA's rc_vs_e
+        # gives the node of the free solution between two points. Interpolate the eigenvalue linearly between the two
+        # points around the step: that radius decides the grid point the radius moves to and where the soft
+        # confinement diverges (_soft_singular_radius).
+        k = min(max(int(np.searchsorted(r, root)) - 1, 0), len(r) - 2)
+        f0, f1 = shift_err(float(r[k])), shift_err(float(r[k + 1]))
+        if f0 >= 0.0 >= f1 and f0 > f1:
+            return float(r[k] + (r[k + 1] - r[k]) * f0 / (f0 - f1))
+        return root
+
     if not eps_free < 0.0:
         raise ValueError(
             f"{label}: the free-atom state is not bound (eigenvalue {eps_free:+.6f} Ha with a hard wall at "
@@ -658,14 +901,14 @@ def _energy_shift_radius(
     lo, hi = _RC_BRACKET_BOHR
     f_lo, f_hi = shift_err(lo), shift_err(hi)
     if f_lo * f_hi < 0.0:
-        return float(brentq(shift_err, lo, hi, xtol=1e-4))
+        return _between_points(float(brentq(shift_err, lo, hi, xtol=1e-4)))
     r_top = float(r[-1]) - _RC_GRID_MARGIN_BOHR
     if f_hi > 0.0:
         # the root lies beyond the first bracket: scan outwards in steps of 1 Bohr
         prev = hi
         for rc_try in [*np.arange(hi + 1.0, r_top, 1.0), r_top]:
             if shift_err(float(rc_try)) < 0.0:
-                return float(brentq(shift_err, prev, float(rc_try), xtol=1e-4))
+                return _between_points(float(brentq(shift_err, prev, float(rc_try), xtol=1e-4)))
             prev = float(rc_try)
         raise ValueError(
             f"{label}: {shift_txt} gives no cut-off radius up to {r_top:.2f} Bohr (scanned {lo:.1f} to {r_top:.2f} "
@@ -676,7 +919,7 @@ def _energy_shift_radius(
     prev = lo
     for rc_try in [*np.geomspace(lo / 1.25, _RC_SCAN_MIN_BOHR, 7)]:
         if shift_err(float(rc_try)) > 0.0:
-            return float(brentq(shift_err, float(rc_try), prev, xtol=1e-4))
+            return _between_points(float(brentq(shift_err, float(rc_try), prev, xtol=1e-4)))
         prev = float(rc_try)
     raise ValueError(
         f"{label}: {shift_txt} gives a cut-off radius below {_RC_SCAN_MIN_BOHR} Bohr (scanned {lo:.1f} down to "
@@ -1122,7 +1365,7 @@ def generate_species_from_psml(
         SIESTA. Every output table is a cubic spline of its log-grid function on its own support, on uniform grids
         with at most ``pao_table_spacing_bohr`` (orbitals) and ``na_table_spacing_bohr`` (neutral-atom, local and
         core tables) between points (D-083). Returns ``(species_data, diagnostics)``. Si default DZP, 6x6x6
-        k-points, 200 Ry: the energy is 5.0 meV per cell below SIESTA 5.4.2; with SIESTA's own tables 5.2 meV,
+        k-points, 200 Ry: the energy is 5.35 meV per cell below SIESTA 5.4.2 (D-092); with SIESTA's own tables 5.2 meV,
         from SIESTA's neutral-atom terms (its local charge and its ``V_NA`` table are not consistent, D-083).
 
         The radius of an energy shift is the root of :math:`\varepsilon(r_c) - \varepsilon_{\text{free}} = \delta E`
@@ -1133,6 +1376,18 @@ def generate_species_from_psml(
         outside the scanned range raises ``ValueError`` naming the species and the shell. ``diagnostics["shells"]``
         records for every first zeta where its radius came from (``rc_source``: ``explicit``, ``energy_shift`` or
         ``parent``); ``orbital_radii_lines`` formats the radii of the result.
+
+        As SIESTA's ``build_vsoft`` and ``SPLIT`` (D-092): the soft confinement diverges at the grid point after
+        the one nearest to the radius as given or found (before it moves to the grid), plus 1e-6 Bohr, and a
+        negative inner radius is a fraction of that radius; the charge confinement
+        (:func:`charge_confinement_potential`) is added to the first-zeta problem, which the split zetas inherit;
+        the energy-shift radius is interpolated between the two grid points around the root; a split zeta of a
+        shell with an inner shell of the same ``l`` is orthogonalised to its smoothed first zeta
+        (:func:`_orthogonalise_split_to_inner`); a perturbative polarisation orbital takes its parent's soft and
+        charge confinement and is solved at ``ePAO``, the parent's eigenvalue without the confinement energy and,
+        for an anion, with the screening of the file's own configuration. With these rules the Si, O, H and Sr
+        orbitals measured differ from SIESTA's by at most 4e-5 in R(r) (1.4e-4 for the semicore Sr 4p), against
+        1.4e-4 (s, p) and 2.7e-4 (O 3d) before.
 
     Parameters:
         psml_path: Path to ``.psml`` XML file.
@@ -1176,7 +1431,19 @@ def generate_species_from_psml(
             split_norm=split_norm,
         )
     else:
-        spec = basis_spec
+        spec = _resolve_shell_n(basis_spec, int(parsed["atomic_number"]), shells_occ)
+    for sh in spec.shells:
+        charge_confinement_potential(np.zeros(1), sh.q_charge, sh.q_yukawa, sh.q_width)  # range checks
+        if sh.is_polarization and sh.polarization_mode == "perturbative" and sh.q_charge != 0.0:
+            raise ValueError(
+                f"Species {spec.symbol}: a perturbative polarisation shell takes the charge confinement of its parent "
+                "(SIESTA's 'P'); give Q on the parent shell."
+            )
+    # split norm of shells without their own: PAO.SplitNormH for hydrogen (SIESTA's global_splnorm_H)
+    species_split = (
+        float(spec.split_norm_h) if spec.split_norm_h is not None and int(parsed["atomic_number"]) == 1
+        else float(spec.split_norm)
+    )  # fmt: skip
 
     # Determine max radial span
     explicit_rcs = [rc for sh in spec.shells if sh.rc_list for rc in sh.rc_list]
@@ -1260,6 +1527,13 @@ def generate_species_from_psml(
     v_scr = (
         _radial_hartree_log(r, drdi, rho_cur) + _radial_xc_potential(r, drdi, rho_cur + rho_core, spec.xc)[1]
     )
+    # SIESTA's atom.F passes the screening of the file's own configuration ('ve', not 'vePAO') to SPLIT for an anion
+    # (charge < 0; for charge 0 the two are equal): it sets the energy-shift radius and the energy of the first zeta
+    # at which a perturbative polarisation orbital is solved. The orbitals themselves see the ion's screening.
+    v_ref = v_scr
+    if file_density and spec.ionic_charge < 0.0:
+        rho_ref = rho_psml * (sum(occ for _, _, occ in shells_occ) / q_file)
+        v_ref = _radial_hartree_log(r, drdi, rho_ref) + _radial_xc_potential(r, drdi, rho_ref + rho_core, spec.xc)[1]
 
     # Determine minimum radial node order (usually 0 in pseudopotential valence; 1 if semicore shares l)
     l_min_n: dict[int, int] = {}
@@ -1272,7 +1546,7 @@ def generate_species_from_psml(
             vp, kbl = _channel_pot(l_q)
             n_node = max(n_q - l_min_n.get(l_q, n_q), 0)
             free_energies[(n_q, l_q)] = _solve_radial_state(
-                r, drdi, a, l_q, n_node, vp + v_scr, len(r) - 1, kb_projs=kbl
+                r, drdi, a, l_q, n_node, vp + v_ref, len(r) - 1, kb_projs=kbl
             )[0]
     # a file without a valence density: self-consistent atom
     atom_converged = file_density
@@ -1310,12 +1584,19 @@ def generate_species_from_psml(
             stacklevel=2,
         )
 
+    if not file_density:
+        v_ref = v_scr
+
     # Generate confined 1zeta, split higher-zeta, and polarization orbitals
     orb_records: list[tuple[int, int, int, float, np.ndarray]] = []
     diag_shells: list[dict[str, Any]] = []
+    # per solved shell: eigenvalue, radius, orbital and SIESTA's ePAO (atom.F SPLIT): the energy of the first zeta
+    # without the soft and charge confinement and with the screening 've' (v_ref), at which POLgen solves the
+    # perturbative polarisation orbital
     first_zeta_by_l: dict[tuple[int, int], tuple[float, float, np.ndarray]] = {}
-
-    soft_by_shell: dict[tuple[int, int], tuple[float, float]] = {}  # (V0, resolved ri) of every solved shell
+    e_pao_by_shell: dict[tuple[int, int], float] = {}
+    # (V0, resolved ri, Q, lambda, delta) of every solved shell, inherited by its perturbative polarisation orbital
+    soft_by_shell: dict[tuple[int, int], tuple[float, float, float, float, float]] = {}
     valence_specs = [
         sh for sh in spec.shells if not (sh.is_polarization and sh.polarization_mode == "perturbative")
     ]
@@ -1326,9 +1607,12 @@ def generate_species_from_psml(
     for sh in valence_specs:
         vp, kbl = _channel_pot(sh.l)
         n_node = max(sh.n - l_min_n.get(sh.l, sh.n), 0)
+        rc_given = [float(x) for x in sh.rc_list] if sh.rc_list else []
         rc_source = "explicit"
-        if sh.rc_list is not None and len(sh.rc_list) > 0:
-            rc_1 = float(sh.rc_list[0])
+        if rc_given and rc_given[0] < 0.0:
+            raise ValueError(f"Species {spec.symbol}, shell {_shell_name(sh.n, sh.l)}: negative first cut-off radius.")
+        if rc_given and rc_given[0] > 0.0:
+            rc_1 = rc_given[0]
         else:
             rc_source = "energy_shift"
             e_shift = sh.energy_shift_ha if sh.energy_shift_ha is not None else spec.energy_shift_ha
@@ -1336,14 +1620,14 @@ def generate_species_from_psml(
                 eps_free = free_energies[(sh.n, sh.l)]
             else:
                 eps_free, _ = _solve_radial_state(
-                    r, drdi, a, sh.l, n_node, vp + v_scr, len(r) - 1, kb_projs=kbl
+                    r, drdi, a, sh.l, n_node, vp + v_ref, len(r) - 1, kb_projs=kbl
                 )
 
             def _shift_err(rc_try: float) -> float:
                 # without the soft confinement, as SIESTA's rc_vs_e: the radius follows from the energy shift of the
                 # hard-wall orbital and the soft potential is added afterwards
                 idx = int(np.argmin(np.abs(r - rc_try)))
-                e_c, _ = _solve_radial_state(r, drdi, a, sh.l, n_node, vp + v_scr, idx, kb_projs=kbl)
+                e_c, _ = _solve_radial_state(r, drdi, a, sh.l, n_node, vp + v_ref, idx, kb_projs=kbl)
                 return (e_c - eps_free) - e_shift
 
             # no default radius: an unbound state or a root outside the grid raises (it was 6.0 Bohr silently)
@@ -1351,12 +1635,20 @@ def generate_species_from_psml(
 
         nrc1 = max(_grid_index(r, rc_1), 5)
         rc_1_eff = float(r[nrc1])
-        ri_1 = float(sh.ri_bohr) if sh.ri_bohr >= 0.0 else -float(sh.ri_bohr) * rc_1_eff
-        soft_by_shell[(sh.n, sh.l)] = (float(sh.v0_ha), ri_1)
-        v_soft = _build_vsoft(r, ri_1, rc_1_eff, sh.v0_ha)
-        eps_1z, rad_1z = _solve_radial_state(
-            r, drdi, a, sh.l, n_node, vp + v_scr + v_soft, nrc1, kb_projs=kbl
+        # SIESTA's build_vsoft: singular at the point after the one nearest to the radius as found or given; a
+        # negative inner radius is a fraction of that radius (D-092)
+        r_sing = _soft_singular_radius(r, rc_1)
+        ri_1 = float(sh.ri_bohr) if sh.ri_bohr >= 0.0 else -float(sh.ri_bohr) * r_sing
+        v_conf = _build_vsoft(r, ri_1, r_sing, sh.v0_ha) + charge_confinement_potential(
+            r, sh.q_charge, sh.q_yukawa, sh.q_width
         )
+        soft_by_shell[(sh.n, sh.l)] = (sh.v0_ha, ri_1, sh.q_charge, sh.q_yukawa, sh.q_width)
+        eps_1z, rad_1z = _solve_radial_state(
+            r, drdi, a, sh.l, n_node, vp + v_scr + v_conf, nrc1, kb_projs=kbl
+        )
+        weight_1z = (rad_1z * r) ** 2 * drdi
+        e_conf = float(np.sum(weight_1z[1:nrc1] * (v_conf + v_scr - v_ref)[1:nrc1]))
+        e_pao_by_shell[(sh.n, sh.l)] = eps_1z - e_conf
         orb_records.append((sh.n, sh.l, 1, rc_1_eff, rad_1z))
         first_zeta_by_l[(sh.n, sh.l)] = (eps_1z, rc_1_eff, rad_1z)
         diag_shells.append(
@@ -1370,23 +1662,57 @@ def generate_species_from_psml(
                 "energy_ry": 2.0 * eps_1z,
                 "v0_ha": sh.v0_ha,
                 "ri_bohr": ri_1,
+                "q_charge": sh.q_charge,
+                "q_yukawa": sh.q_yukawa,
+                "q_width": sh.q_width,
                 "polarization": sh.is_polarization,
             }
         )
 
-        # Split-zeta z >= 2 using explicit rc_list[z-1] (or split_norm fallback for presets)
+        # Split zetas z >= 2: an explicit radius, a fraction of the first (negative entry) or the split norm (0),
+        # orthogonalised to the inner shells of the same l (SIESTA's SPLIT, semicore states)
+        inner_same_l = [
+            (rc_k, rad_k) for (n_k, l_k), (_, rc_k, rad_k) in first_zeta_by_l.items() if l_k == sh.l and n_k < sh.n
+        ]
+        if sh.n_zeta > 1 and any(
+            o.l == sh.l and 0 < o.n < sh.n and (o.n, o.l) not in first_zeta_by_l for o in valence_specs
+        ):
+            raise ValueError(
+                f"Species {spec.symbol}: list the inner shells of l={sh.l} before shell {_shell_name(sh.n, sh.l)} "
+                "(its split zetas are orthogonalised to them)."
+            )
         for z_idx in range(2, sh.n_zeta + 1):
-            explicit_z = sh.rc_list is not None and len(sh.rc_list) >= z_idx
-            if sh.rc_list is not None and len(sh.rc_list) >= z_idx:
-                rc_z_target = float(sh.rc_list[z_idx - 1])
+            rc_entry = rc_given[z_idx - 1] if len(rc_given) >= z_idx else 0.0
+            explicit_z = rc_entry != 0.0
+            if rc_entry > 0.0:
+                rc_z_target = rc_entry
+            elif rc_entry < 0.0:
+                rc_z_target = -rc_entry * rc_1_eff  # SIESTA: fraction of the first radius after it moved to the grid
             else:
-                sp_n = sh.split_norm if sh.split_norm is not None else spec.split_norm
+                sp_n = sh.split_norm if sh.split_norm is not None else species_split
                 if z_idx > 2:
                     sp_n = sp_n / (2.0 * (z_idx - 2))
                 rc_z_target = _find_split_norm_rc(r, drdi, rad_1z, rc_1_eff, sh.l, sp_n, spec.split_tail_norm)
+            if explicit_z and float(r[_grid_index(r, rc_z_target)]) > rc_1_eff + 1e-9:
+                raise ValueError(
+                    f"Species {spec.symbol}, shell {_shell_name(sh.n, sh.l)}: the radius of zeta {z_idx} "
+                    f"({rc_z_target:.4f} Bohr) exceeds that of the first zeta ({rc_1_eff:.4f} Bohr); SIESTA stops too."
+                )
             rad_z, rc_z_eff = _split_parabola_explicit_rc(
                 r, drdi, rad_1z, sh.l, rc_z_target, restricted=explicit_z
             )
+            if inner_same_l:
+                rad_z, nrc_z = _orthogonalise_split_to_inner(
+                    r, drdi, a, float(spec.log_grid_b), sh.l, rad_z, _grid_index(r, rc_z_eff, False), inner_same_l
+                )
+                rc_z_eff = float(r[nrc_z])
+            if explicit_z and any(
+                abs(d["rc_bohr"] - rc_z_eff) < 1e-5 for d in diag_shells if (d["n"], d["l"]) == (sh.n, sh.l)
+            ):
+                raise ValueError(
+                    f"Species {spec.symbol}, shell {_shell_name(sh.n, sh.l)}: zeta {z_idx} has the radius of another "
+                    f"zeta ({rc_z_eff:.4f} Bohr after moving to the grid); SIESTA stops too."
+                )
             orb_records.append((sh.n, sh.l, z_idx, rc_z_eff, rad_z))
             diag_shells.append(
                 {
@@ -1405,10 +1731,20 @@ def generate_species_from_psml(
         if par_key not in first_zeta_by_l:
             candidates = [k for k in first_zeta_by_l if k[1] == par_l]
             par_key = candidates[-1]
-        eps_par, rc_par, rad_par = first_zeta_by_l[par_key]
+        _eps_par, rc_par, rad_par = first_zeta_by_l[par_key]
+        # label n as SIESTA (repaobasis): the ground-state n of l + 1, one more if that shell is occupied, at least
+        # the parent's n (O 2p -> 3d, Sr 5s -> 5p)
+        gs_n = _ground_state_n(int(parsed["atomic_number"]))
+        n_pol = gs_n[sh.l] if sh.l < 5 else sh.l + 1
+        if any(n_o == n_pol and l_o == sh.l and occ > 0.0 for n_o, l_o, occ in shells_occ):
+            n_pol += 1
+        sh = replace(sh, n=max(n_pol, par_key[0]))
+        # SIESTA's ePAO, not the eigenvalue: the confinement and the difference of screenings are taken out (with the
+        # eigenvalue the polarisation orbitals of Si and O DZP differed from SIESTA's by 1.4e-4 and 2.7e-4, D-092)
+        eps_par = e_pao_by_shell[par_key]
         # SIESTA convention (atom.F, POLgen; PAO.Basis "P" flag): the polarisation orbital takes the cut-off of the
-        # parent's first zeta and the parent's soft confinement; it has no cut-off or confinement of its own.
-        par_v0, par_ri = soft_by_shell.get(par_key, (0.0, 0.0))
+        # parent's first zeta and the parent's soft and charge confinement; it has no cut-off or confinement of its own.
+        par_v0, par_ri, par_q, par_qy, par_qw = soft_by_shell.get(par_key, (0.0, 0.0, 0.0, 0.0, 0.01))
         if sh.rc_list and abs(float(sh.rc_list[0]) - rc_par) > 0.05:
             raise ValueError(
                 f"Perturbative polarisation shell n={sh.n} l={sh.l}: rc {sh.rc_list[0]} differs from the parent's first "
@@ -1424,8 +1760,10 @@ def generate_species_from_psml(
         rc_1_eff = float(r[nrc_p])
 
         vp_pol, kbl_pol = _channel_pot(sh.l)
-        v_soft_pol = _build_vsoft(r, par_ri, rc_1_eff, par_v0)
-        diag_p, off_p = _radial_tridiag(r, drdi, a, sh.l, vp_pol + v_scr + v_soft_pol, nrc_p)
+        # POLgen calls build_vsoft again with the parent's radius, now on the grid, and the inner radius in Bohr
+        v_conf_pol = _build_vsoft(r, par_ri, _soft_singular_radius(r, rc_1_eff), par_v0)
+        v_conf_pol = v_conf_pol + charge_confinement_potential(r, par_q, par_qy, par_qw)
+        diag_p, off_p = _radial_tridiag(r, drdi, a, sh.l, vp_pol + v_scr + v_conf_pol, nrc_p)
         m = nrc_p - 1
         # Source term as in SIESTA's `polarization` (atom.F): its Numerov recursion for g = u / sqrt(dr/di) on the
         # logarithmic grid takes -r u_parent as the source of g, which in r is r u_parent / (dr/di)^(3/2), not the
@@ -1465,6 +1803,9 @@ def generate_species_from_psml(
                 "rc_source": "parent",
                 "v0_ha": par_v0,
                 "ri_bohr": par_ri,
+                "q_charge": par_q,
+                "q_yukawa": par_qy,
+                "q_width": par_qw,
                 "polarization": True,
                 "polarization_mode": "perturbative",
             }
@@ -1474,7 +1815,10 @@ def generate_species_from_psml(
             if sh.rc_list is not None and len(sh.rc_list) >= z_idx:
                 rc_z_t = float(sh.rc_list[z_idx - 1])
             else:
-                sp_n = sh.split_norm if sh.split_norm is not None else spec.split_norm
+                # POLgen: the split norm of the parent shell, divided by 2 (z - 2) from the third zeta on
+                sp_n = sh.split_norm if sh.split_norm is not None else species_split
+                if z_idx > 2:
+                    sp_n = sp_n / (2.0 * (z_idx - 2))
                 rc_z_t = _find_split_norm_rc(r, drdi, rad_pol, rc_1_eff, sh.l, sp_n, spec.split_tail_norm)
             rad_z, rc_z_eff = _split_parabola_explicit_rc(
                 r, drdi, rad_pol, sh.l, rc_z_t, restricted=explicit_z
@@ -1601,6 +1945,7 @@ def generate_species_from_psml(
         "atom_tables": {
             "r": r,
             "v_scr": v_scr,
+            "v_scr_ref": v_ref,
             "v_loc": v_loc_r,
             "v_semilocal": v_sl_map,
             "kb_by_l": kb_by_l,

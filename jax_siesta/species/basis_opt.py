@@ -273,8 +273,10 @@ class ShellOptConfig:
         - ``n_zeta >= 1``.
         - ``is_polarization=True`` sets ``polarization_mode`` (``"perturbative"`` or ``"eigenstate"``).
         - A perturbative polarisation shell has no parameters: it takes the cut-off of the parent's first zeta and
-          the parent's soft confinement (SIESTA convention); ``rc_guess``, ``v0_initial_ha`` and ``ri_initial_bohr``
-          are ignored for it.
+          the parent's soft and charge confinement (SIESTA convention); ``rc_guess``, ``v0_initial_ha``,
+          ``ri_initial_bohr`` and the ``q_*`` fields are ignored for it.
+        - The charge confinement ``(q_charge, q_yukawa, q_width)`` (``Q`` of ``PAO.Basis``; charge in e, screening
+          in 1/Bohr, width in Bohr) is fixed: it is not an optimisation parameter (D-092).
 
     SIESTA Mapping:
         Generalizes shell entries in ``PAO.Basis`` for automated basis optimization.
@@ -291,6 +293,9 @@ class ShellOptConfig:
     polarization_mode: Literal["perturbative", "eigenstate"] = "eigenstate"
     parent_l: int | None = None
     optimize_soft_confinement: bool = True
+    q_charge: float = 0.0
+    q_yukawa: float = 0.0
+    q_width: float = 0.01
 
 
 class MappedBasisSpace:
@@ -757,6 +762,9 @@ class MappedBasisSpace:
                         is_polarization=sh.is_polarization,
                         polarization_mode=sh.polarization_mode,
                         parent_l=sh.parent_l,
+                        q_charge=sh.q_charge,
+                        q_yukawa=sh.q_yukawa,
+                        q_width=sh.q_width,
                     )
                 )
             out[sp_lbl] = SpeciesBasisSpec(
@@ -1138,7 +1146,7 @@ class BasisEnthalpyGradientObjective:
             for sh in valence:
                 if not sh.optimize_soft_confinement:
                     raise ValueError(f"{lbl} {sh.n}{_L_NAMES[sh.l]}: soft confinement is required (D-074).")
-                cont.append(ContinuousShell(sh.n, sh.l, sh.n_zeta, 0))
+                cont.append(ContinuousShell(sh.n, sh.l, sh.n_zeta, 0, sh.q_charge, sh.q_yukawa, sh.q_width))
             for sh in shells:
                 if not sh.is_polarization:
                     continue
@@ -1581,7 +1589,8 @@ def format_pao_basis_block(species_specs: dict[str, SpeciesBasisSpec]) -> str:
     """Format optimized :class:`SpeciesBasisSpec` dictionaries as a SIESTA ``%block PAO.Basis``.
 
     Theory:
-        Emits exact explicit per-zeta ``rc`` values, soft confinement ``E (2*V0_Ha) ri``,
+        Emits exact explicit per-zeta ``rc`` values, soft confinement ``E (2*V0_Ha) ri``, the charge
+        confinement ``Q Z lambda delta`` of shells that have one,
         and net ionic charge ``q`` in standard SIESTA FDF units (Bohr, Rydberg, e). A perturbative
         polarisation shell is written as the ``P n_zeta`` flag of its parent shell, SIESTA's form for it
         (it takes the parent's first-zeta cut-off and confinement in both codes).
@@ -1626,6 +1635,8 @@ def format_pao_basis_block(species_specs: dict[str, SpeciesBasisSpec]) -> str:
                 hdr.append(f"P {pol_of[sh.l].n_zeta}")
             # always written: SIESTA 5 gives a shell without the E option a soft confinement of its own
             hdr.append(f"E {2.0 * sh.v0_ha:.3f} {sh.ri_bohr:.4f}")
+            if sh.q_charge != 0.0:
+                hdr.append(f"Q {sh.q_charge:.6g} {sh.q_yukawa:.6g} {sh.q_width:.6g}")
             lines.append("  " + "  ".join(hdr))
             lines.append("    " + " ".join(f"{r:.4f}" for r in rcs))
             lines.append("    " + " ".join("1.0000" for _ in rcs))

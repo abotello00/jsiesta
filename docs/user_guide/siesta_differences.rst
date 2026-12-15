@@ -86,6 +86,10 @@ Numerical differences
 * **Basis generation.** Independent implementation; see :doc:`pseudos_and_basis`. With SIESTA's own basis
   (``User.Basis``) the total energy of bulk Si agrees within 2 meV per cell and the forces of hcp Co within
   1e-4 eV/Ang; the validation status page under :doc:`../development/index` gives the tolerance of each test.
+* **``%block PAO.Basis``.** Same grammar and orbitals (decision D-092), but jsiesta stops where SIESTA goes on
+  silently: an unknown token on a shell line, more radii than zetas, ``Q`` with a charge outside [0, 100) e
+  (SIESTA drops it), scale factors other than 1, a basis type other than ``split``, a ``P`` that SIESTA would turn
+  into a non-perturbative polarisation shell, and an occupied shell of the pseudopotential missing from the block.
 * **Neutral-atom energy.** jsiesta integrates the neutral-atom pair term exactly from the orbital density and
   the neutral-atom potential, whereas SIESTA interpolates it from a table and subtracts the self-energy of its
   ``chlocal`` charge, which is a cut and renormalised finite-difference Laplacian of the local potential and

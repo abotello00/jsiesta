@@ -45,7 +45,6 @@ SIESTA Mapping:
 from __future__ import annotations
 
 from dataclasses import replace
-from functools import partial
 import math
 
 import jax
@@ -61,19 +60,10 @@ ADIIS_ERR_LO = 1.0e-4
 _ADIIS_PG_ITERATIONS = 300
 
 
-@partial(
-    jax.jit,
-    static_argnames=(
-        "nspin",
-        "mix_spin",
-        "mixer_variant",
-        "tikhonov_reg",
-        "svd_tol",
-        "n_anomalous_channels",
-        "mesh_shape",
-    ),
-)
-def _mixer_step_jit(
+_MIXER_STATIC = ("nspin", "mix_spin", "mixer_variant", "tikhonov_reg", "svd_tol", "n_anomalous_channels", "mesh_shape")
+
+
+def _mixer_step(
     x_in: jax.Array,
     x_out: jax.Array,
     history_x: jax.Array,
@@ -168,6 +158,12 @@ def _mixer_step_jit(
     x_next = _from_charge_spin_basis(x_next_cs, nspin)
     return x_next, hist_x, hist_f, m
 
+
+
+_mixer_step_jit = jax.jit(_mixer_step, static_argnames=_MIXER_STATIC)
+#: The same step with the history buffers donated: XLA may write the new history into the buffers of the old one,
+#: so a step does not hold two copies of it (``TikhonovPulayMixer.step(..., donate=True)``; the SCF driver).
+_mixer_step_jit_donating = jax.jit(_mixer_step, static_argnames=_MIXER_STATIC, donate_argnames=("history_x", "history_f"))
 
 def _kerker_step(
     w_vec: jax.Array, f_cs: jax.Array, kerker: jax.Array, mesh_shape: tuple[int, int, int] | None
@@ -294,11 +290,10 @@ def adiis_coefficients(
     return c_best, _model(c_best)
 
 
-@partial(
-    jax.jit,
-    static_argnames=("nspin", "mix_spin", "tikhonov_reg", "svd_tol", "n_anomalous_channels", "trace_weights"),
-)
-def _adiis_step_jit(
+_ADIIS_STATIC = ("nspin", "mix_spin", "tikhonov_reg", "svd_tol", "n_anomalous_channels", "trace_weights")
+
+
+def _adiis_step(
     x_in: jax.Array,
     x_out: jax.Array,
     d_out: jax.Array,
@@ -369,6 +364,12 @@ def _adiis_step_jit(
     x_next_cs = jnp.where(m <= 1, linear, mixed)
     return _from_charge_spin_basis(x_next_cs, nspin), hist_x, hist_f, hist_d, hist_e, m
 
+
+
+_adiis_step_jit = jax.jit(_adiis_step, static_argnames=_ADIIS_STATIC)
+_adiis_step_jit_donating = jax.jit(
+    _adiis_step, static_argnames=_ADIIS_STATIC, donate_argnames=("history_x", "history_f", "history_d")
+)
 
 def _trace_weights(nspin: int, n_channels: int) -> tuple[float, ...]:
     """Channel weights of ``Tr[D H]`` for the stored real channels (off-diagonal spin blocks count twice)."""
@@ -510,6 +511,7 @@ class TikhonovPulayMixer:
         config: SCFConfig,
         aux: tuple[jax.Array, jax.Array] | None = None,
         kerker: tuple[jax.Array, tuple[int, int, int]] | None = None,
+        donate: bool = False,
     ) -> tuple[jax.Array, SCFState]:
         r"""Compute mixed next iterate and updated ``SCFState`` with Krylov history.
 
@@ -534,6 +536,9 @@ class TikhonovPulayMixer:
             kerker: ``(filter, mesh_shape)`` when ``x_in`` and ``x_out`` are potentials on a mesh, flattened to
                 ``(n_channels, n1 * n2 * n3)``: the residual step of the charge channel is multiplied by the Kerker
                 filter (``jax_siesta.scf.preconditioner``). Not with ``"adiis"``.
+            donate: Hand the history buffers of ``state`` to the compiled step, which may overwrite them with the
+                new history (XLA buffer donation): one copy of the history less at the peak of the step. ``state``
+                must not be used afterwards (its history arrays are deleted); the SCF driver passes ``True``.
 
         Returns:
             Tuple ``(x_next, updated_state)``.
@@ -542,6 +547,8 @@ class TikhonovPulayMixer:
             - ``x_next.shape == x_in.shape``.
             - ``updated_state.history_count <= state.history_x.shape[0]``.
             - Without ``kerker`` the compiled step is the one of the unpreconditioned mixer, bit for bit.
+            - ``donate`` changes which buffers hold the history, not the arithmetic: the results are the same bit
+              for bit (peak of a step at Si216 DZP, 5.4e6 edges, history 10: +1.68 GB without, +0.86 GB with; D-093).
 
         SIESTA Mapping:
             Replaces ``mixingSCF`` and ``pulayx`` in ``m_mixing_scf.F90``.
@@ -551,7 +558,8 @@ class TikhonovPulayMixer:
         if config.mixer_variant == "adiis":
             if aux is None or state.history_d is None or state.history_e is None:
                 raise ValueError("mixer_variant='adiis' needs aux=(d_out, energy) and ADIIS history buffers in SCFState.")
-            x_next, hist_x, hist_f, hist_d, hist_e, m = _adiis_step_jit(
+            adiis_fn = _adiis_step_jit_donating if donate else _adiis_step_jit
+            x_next, hist_x, hist_f, hist_d, hist_e, m = adiis_fn(
                 x_in,
                 x_out,
                 aux[0],
@@ -572,7 +580,8 @@ class TikhonovPulayMixer:
             return x_next, replace(
                 state, history_x=hist_x, history_f=hist_f, history_d=hist_d, history_e=hist_e, history_count=int(m)
             )
-        x_next, hist_x, hist_f, m = _mixer_step_jit(
+        step_fn = _mixer_step_jit_donating if donate else _mixer_step_jit
+        x_next, hist_x, hist_f, m = step_fn(
             x_in,
             x_out,
             state.history_x,

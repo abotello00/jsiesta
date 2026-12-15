@@ -84,6 +84,7 @@ add_library(jsiesta_ffi SHARED
     src/kb_three_center.cpp
     src/eri.cpp
     src/hfx.cpp
+    src/lri.cpp
     src/planewave.cpp
 )
 

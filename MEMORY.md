@@ -71,7 +71,16 @@
   (validated against SIESTA for H2O). One point: egg-box 30 times less for O at 150 Ry, 1.9 times the cost per
   iteration; more than 3 points rebuild mesh plans each iteration (C++ plan cache of 4). Not with symmetry,
   non-collinear spin, hybrids, meta-GGA, rVV10, slab correction.
-- **Review plan, left:** Phase 3 iterative eigensolver, local RI exchange.
+- **PAO.Basis (D-092):** parsed in `app/basis.py` with SIESTA 5.4.2's grammar; charge confinement `Q` supported
+  (constant in the basis gradient); scale factor other than 1 and non-perturbative polarisation are input
+  errors. Generated orbitals within 4e-5 of SIESTA's (Sr 4p 1.4e-4). Generated-basis energies moved again.
+- **Eigensolver (D-093):** `eigensolver` auto/full/partial (`Diag.Algorithm`, `NumberOfEigenStates`); partial =
+  host LAPACK subset solve, default on CPU from 1000 basis functions; `python -m jax_siesta.testing.bench_solve`.
+  Laptop limit: Si216 DZP full SCF in 5.2 GB, 190 s. An iterative solver was measured and rejected.
+- **Local RI exchange (D-094):** `HFX.Method LocalRI` (opt-in, `hfx/local_ri.py`, `cpp/src/lri.cpp`), energies
+  only; good for molecules (0.2 meV per atom), bulk Si 4.7 meV per atom off; `python -m
+  jax_siesta.testing.bench_hfx`. Open: forces, auxiliary functions beyond L = 4, screening in the contraction.
+- **Review plan:** Phases 0 to 3 done (D-079 to D-094).
 
 ## Hybrid functionals (branch `feature/hybrid-functionals`, D-055 to D-058)
 

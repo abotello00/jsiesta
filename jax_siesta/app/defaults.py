@@ -56,6 +56,8 @@ USER_DEFAULTS: dict[str, Any] = {
     "kerker_floor": _SCF.kerker_floor,  # JSiesta.Mix.Kerker.Floor
     "grid_cell_sampling": _SCF.grid_cell_sampling,  # (): no sampling (SIESTA's Grid.CellSampling)
     "grid_cell_sampling_scf": _SCF.grid_cell_sampling_scf,  # True: averaged in the SCF (JSiesta.Grid.CellSampling.SCF)
+    "eigensolver": _SCF.eigensolver,  # "auto": lowest states only (LAPACK subset) on a CPU from 1000 basis functions
+    "eigenstates": _SCF.eigenstates,  # None: occupied + max(16, occupied / 4) (SIESTA's NumberOfEigenStates)
     "d_tol": _SCF.d_tol,
     "h_tol_ha": _SCF.h_tol_ha,
     "e_tol_ha": _SCF.e_tol_ha,

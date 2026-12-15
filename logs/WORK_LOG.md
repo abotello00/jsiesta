@@ -796,3 +796,12 @@
 - On-site kinetic elements from the radial integral, with the end term in the basis gradient (D-091).
 - Full suite on the tree with D-083 to D-091: 575 passed, 46 skipped, 1 expected failure; Sphinx, ruff, mypy clean.
   Not committed. Open: tutorials and example outputs, knowledge graph, GPU, CI job, licence.
+
+## 2026-12-15: Phase 3 of the review plan
+
+- `PAO.Basis` as SIESTA 5.4.2 reads it, charge confinement, generator rules from `atom.F` (D-092).
+- Partial-spectrum eigensolver and donated mixer history (D-093); Si216 DZP completes an SCF on the laptop.
+- Local RI exchange as an option (D-094): 8 to 60 times faster per build, within budget for molecules, 4.7 meV
+  per atom off for bulk Si, no forces; four-centre route remains the default.
+- Full suite on the tree with D-092 to D-094: 648 passed, 46 skipped, 1 expected failure; Sphinx, ruff, mypy clean.
+  Not committed.

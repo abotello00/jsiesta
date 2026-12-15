@@ -141,3 +141,59 @@ is screened with the smaller of this bound and the Schwarz product. For orbitals
 $\omega = 0.11$ Bohr$^{-1}$ the range of the standard pattern is not longer than that of the kernel, so the gain
 is small there (7 % of the quartets for Si) and larger on an extended pattern (40 % at twice the range).
 
+## TheoryNode: theory.exchange_local_ri
+`HFX.Method LocalRI` (`SCFConfig.hfx_method = "local_ri"`) replaces the four-centre integrals by a local
+resolution of the identity (pair-atomic density fitting: "LVL" of FHI-aims, Ihrig et al., New J. Phys. 17, 093020
+(2015); LRI of ABACUS, Lin, Ren and He, J. Chem. Phys. 152, 044108 (2020)). The product of two orbitals on atoms
+$A$ and $B$ is expanded in auxiliary functions $\chi_\alpha$ on those two atoms only,
+
+$$\phi_a\phi_b \approx \sum_{\alpha\in A\cup B} C^\alpha_{ab}\,\chi_\alpha,\qquad C_{ab} = M_{AB}^{-1}\,(ab|\cdot)_w,\qquad (ab|cd)_w \approx \sum_{\alpha\beta} C^\alpha_{ab}\,(\alpha|\beta)_w\,C^\beta_{cd},$$
+
+with $M_{AB}$ the matrix $(\alpha|\beta)_w$ of the auxiliary functions of $A$ and $B$ in the kernel of the
+functional (the bare Coulomb metric is available and less accurate for HSE06: 3.0 against 1.3 meV/atom in the
+exchange energy of water DZP without extra functions, 4.1 against 3.7 meV/atom for Si SZ with them; measured). The coefficients of a pair depend only on the two species and their
+displacement and are computed once per distinct displacement; so are the blocks $(\alpha|\beta)_w$. The
+exchange matrix $K_{ac} = \sum_{bd} P_{bd}(ab|cd)$ then splits into four terms by the atoms carrying $\alpha$ (that
+of $a$ or of $b$) and $\beta$ (that of $c$ or of $d$); each is a product of dense blocks, evaluated atom by atom
+(`jsiesta_lri_contract`). A non-symmetric density matrix (spinor blocks) is split into its symmetric and
+antisymmetric parts, for which the term with $\alpha$ on $b$ and $\beta$ on $c$ is the transpose of the one with
+$\alpha$ on $a$ and $\beta$ on $d$, with the sign of the part. The pairs, the pattern, the Gaussian fits and the
+treatment of the lattice sums are those of the four-centre route; only the factorisation of the integrals differs.
+
+**Auxiliary basis.** For each species and angular momentum $L \le \min(2l_{\max} + 2, 4)$ the candidates are
+primitives $r^L Y_{LM} e^{-e r^2}$ with $e = a_i + a_j$ the sums of the exponents of the fitted orbital Gaussians,
+thinned by a pivoted Cholesky decomposition of their one-centre Coulomb matrix (1e-8). The on-site products of
+orbital shells, projected on these primitives, are selected by a second pivoted Cholesky decomposition with the
+relative threshold `HFX.RI.Threshold` (1e-4); primitive directions above `HFX.RI.ExtraThreshold` (1e-2) are
+added, including the two channels above $2l_{\max}$, and the result is orthonormalised in the Coulomb metric.
+Water DZP: 122 functions on O and 125 on H; Si SZ 159, Si DZP 128 (3 Gaussians per shell).
+
+**Error.** Measured against the four-centre route with the same Gaussians (HSE06 unless stated; the energy error
+is that of the total energy at self-consistency, the eigenvalue error the largest over all states and k-points;
+3 Gaussians per shell):
+
+- water, SZ: energy 0.14 meV/atom, eigenvalues 0.41 meV, gap -0.34 meV (PBE0: 0.14, 0.42, -0.34);
+- water, DZP: -0.006 meV/atom, 1.5 meV, 0.41 meV;
+- water dimer, DZP: -0.004 meV/atom, 1.6 meV, 0.32 meV;
+- triplet O2, SZ: 0.17 meV/atom, 0.30 meV, -0.10 meV; DZP: -0.048 meV/atom, 4.1 meV, 0.44 meV;
+- bulk Si, $3^3$ k-points, SZ: 4.7 meV/atom, 8.5 meV, -10 meV.
+
+At a fixed (PBE) density matrix and with 5 Gaussians the error of the exchange energy of water clusters (DZP) is
+0.017 to 0.023 meV/atom (1, 2 and 4 molecules) and the largest error of $H_x$ 0.23 to 0.25 meV. For bulk Si
+($3^3$ k-points) it is 3.7 meV/atom with the default thresholds (SZ; 3.3 meV/atom with DZP and 3 Gaussians), and
+it stays above 2.8 meV/atom with a threshold of 1e-6, extra functions down to 1e-3 or three diffuse primitives
+per channel: the products of orbitals on two
+neighbouring Si atoms are not represented within 1 meV/atom by functions on those two atoms up to $L = 4$ (the
+limit of the integral engine). The method therefore meets the accuracy budget of 1 meV/atom and 5 meV for the
+molecules tried, not for bulk Si. Against HONPAS (four-centre integrals of the same Gaussians, Si with a displaced
+atom, 3 Gaussians, $3^3$ k-points), the local RI route differs by 9.8 meV per cell of two atoms in the exchange
+energy, 9.5 meV in the change of the total energy from PBE to HSE06 and 9.8 meV in the band energies; the
+four-centre route differs by 0.28, 0.24 and 4 meV.
+
+**Cost.** One exchange build at a fixed density matrix (laptop, 8 threads, HSE06, 5 Gaussians; the four-centre
+route with screening 1e-7), four-centre against local RI: water DZP 0.12 s against 0.014 s, eight water molecules (DZP) 104 s
+against 1.9 s, Si 2 SZ with $3^3$ k-points 39 s against 1.3 s, Si 8 SZ 231 s against 7.8 s; Si 64 SZ takes 63 s
+with local RI (details and memory in the performance guide). The set-up, done once per geometry, adds 0.1 to 4 s
+(Si 64: 14 s) to the Gaussian fits shared by both routes.
+
+**Not available.** Forces and stress (an input error; the derivative of the coefficients is not implemented).

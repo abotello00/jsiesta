@@ -129,7 +129,8 @@ Basis set
      - Split norm of hydrogen species; 0.5 is recommended (see :doc:`pseudos_and_basis`)
    * - ``%block PAO.Basis``
      -
-     - Explicit shells; see :doc:`pseudos_and_basis` for the supported options
+     - Explicit shells with SIESTA 5.4.2's grammar (``n=``, ``P``, ``E``, ``Q``, ``S``, ``F``, radii, scale
+       factors of 1); see :doc:`pseudos_and_basis` for the status of each option
    * - ``User.Basis``
      - ``F``
      - Read the basis from ``Label.ion.xml`` written by SIESTA instead of generating it
@@ -168,6 +169,20 @@ Hamiltonian
      - jsiesta only. The density matrix and the exchange matrix are kept for orbital pairs within this multiple
        of the sum of their radii (1: pairs that overlap, as in HONPAS). Larger values reduce the truncation
        error of the exact exchange at a higher cost; semilocal terms are not affected.
+   * - ``HFX.Method``
+     - ``FourCentre``
+     - jsiesta only. ``FourCentre``: four-centre integrals of the Gaussian fits (as HONPAS). ``LocalRI``: local
+       resolution of the identity (pair-atomic auxiliary functions), for energies and eigenvalues only (forces
+       and stress raise an input error; set ``JSiesta.ForcesAndStress F``). Its error and cost are measured on
+       the hybrid-functional theory page.
+   * - ``HFX.RI.Threshold``
+     - 1e-4
+     - jsiesta only, ``HFX.Method LocalRI``. Pivot threshold of the auxiliary functions built from products of
+       the orbital Gaussians of a species; smaller values give more functions.
+   * - ``HFX.RI.ExtraThreshold``
+     - 1e-2
+     - jsiesta only, ``HFX.Method LocalRI``. Pivot threshold of the additional primitive auxiliary functions
+       (including two angular momenta above the products).
    * - ``Spin``
      - ``none``
      - ``none``, ``polarized``, ``non-collinear``, ``spin-orbit``. The older ``SpinPolarized``,
@@ -298,6 +313,22 @@ Self-consistency
      - 0
      - The factor :math:`p` in ``[0, 1)`` kept at the longest wavelengths; a small value (0.1) keeps some of the
        longest-wavelength step for insulating regions; it was not better than 0 on the benchmark
+   * - ``Diag.Algorithm``
+     - automatic
+     - Which states the SCF computes at every k-point (:ref:`eigensolver-performance`). ``Divide-and-Conquer``,
+       ``NoExpert`` and ``QR`` (each also with ``-2stage``) select the full spectrum by the compiled dense solver;
+       ``MRRR``, ``Expert`` and ``ELPA`` the lowest states only, by a LAPACK subset driver (``dsyevr``/``zheevr``)
+       after a Cholesky reduction. Without the keyword jsiesta takes the subset solver on a CPU from 1000 basis
+       functions (spinor components counted) and the full one otherwise and on a GPU. Results are the same
+       either way; the output names the solver and the number of states. ELPA itself is not used
+   * - ``NumberOfEigenStates``
+     - occupied + max(16, occupied/4)
+     - States per k-point and spin channel of the subset solver, as in SIESTA: a negative value adds its
+       magnitude to the occupied states; the count is at least the occupied states plus one and at most the basis.
+       Whenever the highest computed state could still hold charge (its occupation above 1e-14) jsiesta adds
+       states (by half, at least 16) and says so; it never drops charge. Selects the subset solver when
+       ``Diag.Algorithm`` is absent; an input error with a full-spectrum ``Diag.Algorithm``. SIESTA's default is
+       every state
    * - ``SCF.MustConverge``
      - ``T``
      - Exit status 1 without convergence; in Python the default of ``run(must_converge=...)``
@@ -546,6 +577,13 @@ are listed at once. "When" says which values are offending; a block with the lab
      - present
      - basis-generation options not implemented in jsiesta's generator (soft confinement is set per shell
        with ``E`` in ``%block PAO.Basis``)
+   * - ``PAO.Polarization.NonPerturbative``, ``PAO.NonPerturbative.Polarization.Orbitals``
+     - true
+     - non-perturbative polarisation orbitals are not generated; write the polarisation shell explicitly in
+       ``%block PAO.Basis``
+   * - ``PAO.Polarization.NonPerturbative.Fallback``
+     - false
+     - perturbative polarisation orbitals with a node are not generated
 
 .. _fdf-not-produced:
 
@@ -583,7 +621,7 @@ Accepted and ignored without a message
 Print-control and performance options that cannot change the results: ``SystemName``, ``LongOutput``,
 ``WriteCoorInitial``, ``WriteCoorStep``, ``WriteForces``, ``WriteKpoints``, ``WriteEigenvalues``,
 ``WriteKbands``, ``WriteBands``, ``WriteDM``, ``WriteDM.End.Of.Cycle``, ``Write.DM``, ``WriteCoorPrecision``
-(jsiesta always writes the ``.DM``), ``NumberOfEigenStates`` (jsiesta computes all states), ``DirectPhi``,
+(jsiesta always writes the ``.DM``), ``DirectPhi``,
 ``BlockSize``, ``ProcessorY``, ``Mesh.ProcessorX/Y/Z``, ``UseSpatialDecomposition``,
 ``UseDomainDecomposition``, ``TimerReportThreshold``, ``UseTreeTimer``, ``AllocReportLevel``,
 ``AllocReportThreshold``, ``AtomicMass``, ``SCF.FreeE.Converge`` (the energy criterion is always applied), and

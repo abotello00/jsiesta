@@ -435,7 +435,9 @@ class SCFConfig:
         - ``mesh_criterion in ("jsiesta", "siesta")``; ``mesh_subdivisions >= 1`` (SIESTA ``MeshSubDivisions``).
         - ``hfx_n_gauss`` (Gaussians per orbital shell) and ``hfx_screen_tol`` (screening of the four-centre
           integrals, Hartree) are used only when ``xc_functional`` is a hybrid. ``hfx_pattern_scale >= 1`` extends
-          the sparse pattern to orbital pairs within that multiple of the sum of their radii.
+          the sparse pattern to orbital pairs within that multiple of the sum of their radii. ``hfx_method`` is
+          ``"four_centre"`` (default) or ``"local_ri"`` (``jax_siesta.hfx.local_ri``, energies and eigenvalues only);
+          ``hfx_ri_threshold`` and ``hfx_ri_extra_threshold`` set its auxiliary basis.
         - ``net_charge`` is the charge of the cell in units of ``e`` (positive: electrons removed); the periodic
           Hartree term then implies a uniform compensating background (``jax_siesta.grid.electrostatics``).
         - ``slab_dipole_correction`` (SIESTA ``Slab.DipoleCorrection``) and ``external_field_v_ang`` (Cartesian,
@@ -467,6 +469,14 @@ class SCFConfig:
           energy. The empty default of ``grid_cell_sampling`` is no sampling, bit for bit. Refused with ``use_symmetry``,
           ``nspin`` 4 and 8, the slab dipole correction or a field, rVV10, and (in the SCF) the Kerker
           preconditioner; ``run_scf`` also refuses hybrid and meta-GGA functionals.
+        - ``eigensolver`` selects the solve of the SCF (``jax_siesta.scf.subset_solver``): ``"full"`` computes every
+          state with the compiled ``jnp.linalg.eigh`` (any device), ``"partial"`` the lowest ``eigenstates`` states per
+          k-point and spin channel with a LAPACK subset driver on the host CPU, raised automatically when a state left
+          out could hold charge; ``"auto"`` (default) is ``"partial"`` on a CPU from ``PARTIAL_AUTO_MIN_BASIS`` basis
+          functions on (or when ``eigenstates`` is given) and ``"full"`` otherwise. ``eigenstates`` follows SIESTA's
+          ``NumberOfEigenStates`` (a positive count, or minus the number of states above the occupied ones; ``None``:
+          occupied plus a quarter, at least 16) and is refused with ``"full"``. Consumers of the spectrum (bands,
+          DOS, PDOS, ``.EIG``) diagonalise the converged Hamiltonian themselves and always get every state.
         - The field defaults (``mesh_cutoff_ry`` 150 Ry, ``xc_functional`` PBE) are low-level defaults of the
           developer API and its tests. They are not the user-facing defaults. ``Calculation.from_fdf`` and
           ``Calculation.from_structure`` take theirs from ``jax_siesta.app.defaults.USER_DEFAULTS`` (300 Ry, LDA,
@@ -507,16 +517,22 @@ class SCFConfig:
     hfx_n_gauss: int = 5
     hfx_screen_tol: float = 1e-7
     hfx_pattern_scale: float = 1.0
+    hfx_method: str = "four_centre"
+    hfx_ri_threshold: float = 1e-4
+    hfx_ri_extra_threshold: float = 1e-2
     slab_dipole_correction: bool = False
     external_field_v_ang: tuple[float, float, float] | None = None
     kerker_q0sq_ry: float = 0.0
     kerker_floor: float = 0.0
     grid_cell_sampling: tuple[tuple[float, float, float], ...] = ()
     grid_cell_sampling_scf: bool = True
+    eigensolver: str = "auto"
+    eigenstates: int | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self._check_grid_cell_sampling()
+        self._check_eigensolver()
         for name in ("kerker_q0sq_ry", "kerker_floor"):
             value = getattr(self, name)
             if isinstance(value, bool) or not np.isfinite(float(value)):
@@ -579,6 +595,25 @@ class SCFConfig:
                     f"this one has nspin={self.nspin}. SIESTA likewise fixes the spin only for collinear spin."
                 )
             object.__setattr__(self, "fixed_spin_moment", float(self.fixed_spin_moment))
+
+    def _check_eigensolver(self) -> None:
+        """Normalise ``eigensolver`` and ``eigenstates`` and refuse values that cannot be honoured."""
+        solver = str(self.eigensolver).strip().lower()
+        if solver not in ("auto", "full", "partial"):
+            raise ValueError(
+                f"eigensolver={self.eigensolver!r}; expected 'auto', 'full' (every state) or 'partial' (the lowest "
+                "eigenstates states, LAPACK subset solver on the CPU)."
+            )
+        object.__setattr__(self, "eigensolver", solver)
+        if self.eigenstates is not None:
+            if isinstance(self.eigenstates, bool) or int(self.eigenstates) != self.eigenstates:
+                raise ValueError(f"eigenstates={self.eigenstates!r} must be an integer or None.")
+            object.__setattr__(self, "eigenstates", int(self.eigenstates))
+            if solver == "full":
+                raise ValueError(
+                    "eigenstates (NumberOfEigenStates) is used by the partial eigensolver only; eigensolver='full' "
+                    "computes every state. Use eigensolver='partial' or 'auto', or leave eigenstates unset."
+                )
 
     def _check_grid_cell_sampling(self) -> None:
         """Normalise ``grid_cell_sampling`` to float triples and refuse the combinations it does not support."""
@@ -649,6 +684,8 @@ class SCFState:
         - ``fermi_levels_spin_ha`` is ``(mu_up, mu_down)`` (Hartree) of a run at a fixed spin moment and ``None``
           otherwise; ``fermi_level_ha`` is then their mean. ``entropy_ha`` is :math:`-\\sigma S` with the generalised
           entropy of the occupation function.
+        - ``eigensolver_summary`` is the line of ``jax_siesta.scf.subset_solver.EigensolverChoice.summary`` for the
+          solver of the run, with the final number of states and any raise of it (set by ``run_scf``).
 
     SIESTA Mapping:
         Replaces ``Dscf``, ``Escf``, ``H``, ``Efermi`` (``Efs`` with ``Spin.Fix``), and ``m_mixing`` internal
@@ -679,6 +716,7 @@ class SCFState:
     harris_energy_ha: jax.Array | None = None
     harris_provenance: str = "not_computed"
     fermi_levels_spin_ha: jax.Array | None = None
+    eigensolver_summary: str = ""
 
     _pytree_children = (
         "h_sparse",

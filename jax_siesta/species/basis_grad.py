@@ -74,6 +74,7 @@ from jax_siesta.species.pao_generator import (
     SpeciesBasisSpec,
     _spline_on_support,
     _uniform_table_grid,
+    charge_confinement_potential,
     generate_species_from_psml,
 )
 from jax_siesta.species.psml import PSMLBasisLoader, build_sparse_pattern
@@ -119,20 +120,27 @@ class ContinuousShell:
         The parameters of a species are one flat vector, shell after shell, each shell as
         ``(rc_1, ..., rc_nzeta, V0, ri)``. With ``n_polarization = 1`` the shell also carries a
         perturbative polarisation orbital of angular momentum :math:`l + 1`. It has no parameters of its
-        own; it takes the first cut-off radius and the soft confinement of the shell (D-050).
+        own; it takes the first cut-off radius and the soft and charge confinement of the shell (D-050).
+        The charge confinement ``(q_charge, q_yukawa, q_width)`` (``Q`` of ``PAO.Basis``, see
+        ``pao_generator.charge_confinement_potential``) is a fixed constant of the shell, not a parameter.
 
     Invariants:
         - ``n_zeta >= 1``.
         - ``n_polarization`` is 0 or 1.
+        - ``0 <= q_charge < 100``, ``q_yukawa >= 0``, ``q_width >= 0`` (checked by :func:`atom_reference`).
 
     SIESTA Mapping:
-        One shell line of ``%block PAO.Basis`` with explicit radii and soft confinement, and its ``P`` flag.
+        One shell line of ``%block PAO.Basis`` with explicit radii and soft confinement, its ``Q`` option and its
+        ``P`` flag.
     """
 
     n: int
     l: int  # noqa: E741
     n_zeta: int = 2
     n_polarization: int = 0
+    q_charge: float = 0.0
+    q_yukawa: float = 0.0
+    q_width: float = 0.01
 
 
 @dataclass(frozen=True)
@@ -214,7 +222,10 @@ def atom_reference(
     spec = SpeciesBasisSpec(
         symbol=symbol or "X",
         shells=tuple(
-            ShellBasisSpec(n=s.n, l=s.l, n_zeta=s.n_zeta, rc_list=tuple(5.0 - 0.5 * z for z in range(s.n_zeta)), v0_ha=1.0)
+            ShellBasisSpec(
+                n=s.n, l=s.l, n_zeta=s.n_zeta, rc_list=tuple(5.0 - 0.5 * z for z in range(s.n_zeta)), v0_ha=1.0,
+                q_charge=s.q_charge, q_yukawa=s.q_yukawa, q_width=s.q_width,
+            )  # fmt: skip
             for s in shells
         )
         + tuple(
@@ -238,7 +249,11 @@ def atom_reference(
     v_coef: list[np.ndarray] = []
     kb_coef: list[np.ndarray] = []
     kb_e: list[np.ndarray] = []
+    q_par: list[np.ndarray] = []
     names: list[str] = []
+    # Screening of the file's configuration minus that of the ion: zero for a neutral or positive ion; for an anion
+    # SIESTA's ePAO, the energy of the perturbative polarisation orbital, is taken with the former (D-092)
+    dv_ref = CubicSpline(r, np.asarray(tab["v_scr_ref"]) - np.asarray(tab["v_scr"])).c
 
     def _channel(l_q: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Spline of the channel potential and of its projectors, and the projector energies, for one l."""
@@ -252,6 +267,7 @@ def atom_reference(
     for s in shells:
         if s.n_polarization not in (0, 1):
             raise NotImplementedError("One polarisation orbital per shell (n_polarization 0 or 1).")
+        charge_confinement_potential(np.zeros(1), s.q_charge, s.q_yukawa, s.q_width)  # range checks
         node = max(s.n - tab["l_min_n"].get(s.l, s.n), 0)
         v_c, k_c, k_e = _channel(s.l)
         v_coef.append(v_c)
@@ -262,6 +278,7 @@ def atom_reference(
         kbp_coef.append(kp_c)
         kbp_e.append(kp_e)
         static.append((s.n, s.l, s.n_zeta, node, occ_map.get((s.n, s.l), 0.0), len(k_e), s.n_polarization, len(kp_e)))
+        q_par.append(np.array([s.q_charge, s.q_yukawa, s.q_width], dtype=np.float64))
         tag = f"{s.n}{'spdfg'[s.l]}"
         names += [f"{tag}_rc_z{z + 1}" for z in range(s.n_zeta)] + [f"{tag}_v0", f"{tag}_ri"]
     if not any(st[4] > 0.0 for st in static):
@@ -274,6 +291,8 @@ def atom_reference(
         "v_pol": tuple(jnp.asarray(c) for c in vp_coef),
         "kb_pol": tuple(jnp.asarray(c) for c in kbp_coef),
         "ekb_pol": tuple(jnp.asarray(e) for e in kbp_e),
+        "q": tuple(jnp.asarray(q) for q in q_par),
+        "dv_ref": jnp.asarray(dv_ref),
         "x": jnp.asarray(_X_SCALED),
         "spline_inv": jnp.asarray(_SPLINE_INV),
         "z_val": jnp.asarray(float(tab["z_val"])),
@@ -321,9 +340,13 @@ def _rad_eval(rad: jax.Array, sec: jax.Array, rc: jax.Array, r: jax.Array) -> ja
 
 def _radial_hamiltonian(
     rc: jax.Array, v0: jax.Array, ri: jax.Array, l_q: int, v_coef: jax.Array, kb_coef: jax.Array, ekb: jax.Array,
-    n_kb: int, consts: dict[str, Any],
-) -> tuple[jax.Array, jax.Array, jax.Array]:  # fmt: skip
-    """Radial Hamiltonian with soft confinement on the scaled grid of ``rc`` (the finite-difference form of the NumPy generator), with the radii and ``dr/di``."""
+    n_kb: int, consts: dict[str, Any], q: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:  # fmt: skip
+    """Radial Hamiltonian with soft and charge confinement on the scaled grid of ``rc`` (the finite-difference form of the NumPy generator).
+
+    Returns the matrix, the radii, ``dr/di`` and the confining potential (soft plus charge, Hartree) on the radii.
+    ``q`` is ``(Z, lambda, delta)`` of ``pao_generator.charge_confinement_potential``.
+    """
     n = _N_SCALED
     x = consts["x"]
     r = rc * x
@@ -331,7 +354,10 @@ def _radial_hamiltonian(
     inner = (r > ri) & (r < rc)
     d_in = jnp.where(inner, r - ri, 1.0)
     d_out = jnp.where(inner, rc - r, 1.0)
-    v = _pp_eval(v_coef, consts["rb"], r) + jnp.where(inner, v0 / d_out * jnp.exp(-(rc - ri) / d_in), 0.0)
+    v_conf = jnp.where(inner, v0 / d_out * jnp.exp(-(rc - ri) / d_in), 0.0)
+    # charge confinement; r[0] = 0 is not an active point, so delta = 0 needs no guard there
+    v_conf = v_conf - 0.5 * q[0] * jnp.exp(-q[1] * r) / jnp.sqrt(jnp.maximum(r**2 + q[2] ** 2, 1e-30))
+    v = _pp_eval(v_coef, consts["rb"], r) + v_conf
     inv_sqrt_w = 1.0 / jnp.sqrt(w)
     c = 1.0 / (2.0 * jnp.diff(r))
     r_act = r[1:n]
@@ -341,42 +367,49 @@ def _radial_hamiltonian(
     for j in range(n_kb):
         vec = r_act * _pp_eval(kb_coef[j], consts["rb"], r_act) * jnp.sqrt(w[1:n])
         h = h + ekb[j] * jnp.outer(vec, vec)
-    return h, r, w
+    return h, r, w, v_conf
 
 
 def _first_zeta(
     rc: jax.Array, v0: jax.Array, ri: jax.Array, l_q: int, node: int, v_coef: jax.Array, kb_coef: jax.Array,
-    ekb: jax.Array, n_kb: int, consts: dict[str, Any],
+    ekb: jax.Array, n_kb: int, consts: dict[str, Any], q: jax.Array,
 ) -> tuple[jax.Array, jax.Array]:  # fmt: skip
-    """Soft-confined eigenstate of a shell on its scaled grid, and its eigenvalue."""
+    """Confined eigenstate of a shell on its scaled grid, and SIESTA's ``ePAO`` of it.
+
+    ``ePAO`` (``SPLIT`` in atom.F), the energy at which the perturbative polarisation orbital is solved, is the
+    eigenvalue without the expectation value of the confinement (soft and charge) and, for an anion, with the
+    screening of the pseudopotential's own configuration (D-092).
+    """
     n = _N_SCALED
-    h, r, w = _radial_hamiltonian(rc, v0, ri, l_q, v_coef, kb_coef, ekb, n_kb, consts)
+    h, r, w, v_conf = _radial_hamiltonian(rc, v0, ri, l_q, v_coef, kb_coef, ekb, n_kb, consts, q)
     r_act = r[1:n]
     evals, evecs = jnp.linalg.eigh(h)
     u = evecs[:, node] / jnp.sqrt(w[1:n])
     u = u * jnp.sign(u[jnp.argmax(jnp.abs(u))])
     u = u / jnp.sqrt(jnp.sum(u**2 * w[1:n]))
+    dv = v_conf[1:n] - _pp_eval(consts["dv_ref"], consts["rb"], r_act)
+    e_pao = evals[node] - jnp.sum(u**2 * w[1:n] * dv)
     rad_act = u / r_act
     if l_q == 0:
         r1sq, r2sq = r[1] ** 2, r[2] ** 2
         rad0 = (r2sq * rad_act[0] - r1sq * rad_act[1]) / (r2sq - r1sq)
     else:
         rad0 = jnp.zeros(())
-    return jnp.concatenate([rad0[None], rad_act, jnp.zeros(1)]), evals[node]
+    return jnp.concatenate([rad0[None], rad_act, jnp.zeros(1)]), e_pao
 
 
 def _polarization(
     rad_par: jax.Array, eps_par: jax.Array, rc: jax.Array, v0: jax.Array, ri: jax.Array, l_pol: int, v_coef: jax.Array,
-    kb_coef: jax.Array, ekb: jax.Array, n_kb: int, consts: dict[str, Any],
+    kb_coef: jax.Array, ekb: jax.Array, n_kb: int, consts: dict[str, Any], q: jax.Array,
 ) -> jax.Array:  # fmt: skip
     """Perturbative polarisation orbital of a shell on the shell's scaled grid.
 
     SIESTA's ``polarization`` (atom.F): the response of the parent orbital to a uniform field, solved at the parent's
-    eigenvalue in the channel ``l + 1`` with the parent's cut-off radius and soft confinement. The source is SIESTA's,
-    ``-r u_parent / (dr/di)`` in the symmetric form used here (D-050).
+    ``ePAO`` (see :func:`_first_zeta`) in the channel ``l + 1`` with the parent's cut-off radius, soft and charge
+    confinement. The source is SIESTA's, ``-r u_parent / (dr/di)`` in the symmetric form used here (D-050).
     """
     n = _N_SCALED
-    h, r, w = _radial_hamiltonian(rc, v0, ri, l_pol, v_coef, kb_coef, ekb, n_kb, consts)
+    h, r, w, _ = _radial_hamiltonian(rc, v0, ri, l_pol, v_coef, kb_coef, ekb, n_kb, consts, q)
     r_act = r[1:n]
     rhs = -r_act * (r_act * rad_par[1:n]) / w[1:n]
     psi = jnp.linalg.solve(h - eps_par * jnp.eye(n - 1), rhs)
@@ -407,12 +440,16 @@ def _species_tables_impl(
         pos += n_zeta + 2
         rc1 = rcs[0]
         max_rc = jnp.maximum(max_rc, rc1)
-        rad, eps = _first_zeta(rc1, v0, ri, l_q, node, consts["v"][i_sh], consts["kb"][i_sh], consts["ekb"][i_sh], n_kb, consts)
+        q_sh = consts["q"][i_sh]
+        rad, eps = _first_zeta(
+            rc1, v0, ri, l_q, node, consts["v"][i_sh], consts["kb"][i_sh], consts["ekb"][i_sh], n_kb, consts, q_sh
+        )
         sec = _spline_second(rad, consts["spline_inv"])
         if n_pol:
             rad_p = _polarization(
-                rad, eps, rc1, v0, ri, l_q + 1, consts["v_pol"][i_sh], consts["kb_pol"][i_sh], consts["ekb_pol"][i_sh], n_kb_pol, consts
-            )
+                rad, eps, rc1, v0, ri, l_q + 1, consts["v_pol"][i_sh], consts["kb_pol"][i_sh], consts["ekb_pol"][i_sh],
+                n_kb_pol, consts, q_sh,
+            )  # fmt: skip
             pol_rows.append(_rad_eval(rad_p, _spline_second(rad_p, consts["spline_inv"]), rc1, r_pao))
 
         def phi1(r: jax.Array, rad: jax.Array = rad, sec: jax.Array = sec, rc1: jax.Array = rc1) -> jax.Array:
@@ -520,10 +557,12 @@ def continuous_species(
 
     Theory:
         The first zeta of a shell is the eigenstate of the channel potential plus the soft confinement
-        :math:`V_0\, e^{-(r_c - r_i)/(r - r_i)}/(r_c - r)` with a node at :math:`r_c`. A further zeta is
+        :math:`V_0\, e^{-(r_c - r_i)/(r - r_i)}/(r_c - r)` and the shell's fixed charge confinement, with a node at
+        :math:`r_c`. A further zeta is
         the first one minus the parabola :math:`r^l (c_1 r^2 + c_2)` that matches it in value and slope at
         its own radius, normalised. A polarisation orbital is the response of the first zeta to a uniform
-        field in the channel :math:`l + 1`, with the same radius and confinement. The neutral-atom density
+        field in the channel :math:`l + 1`, with the same radius and confinement, at SIESTA's ``ePAO`` (the
+        eigenvalue without the confinement energy). The neutral-atom density
         is that of the first zetas with the occupations of the neutral atom.
 
     Algorithm:

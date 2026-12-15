@@ -104,7 +104,7 @@ def options_lines(settings: dict[str, dict[str, Any]]) -> list[str]:
 
     Algorithm:
         Formats ``Calculation.settings_in_effect()`` in groups (basis, functional, mesh, sampling, spin,
-        occupations, mixer, convergence, symmetry).
+        occupations, mixer, eigensolver, convergence, symmetry).
 
     Parameters:
         settings: Result of ``Calculation.settings_in_effect``.
@@ -185,6 +185,7 @@ def options_lines(settings: dict[str, dict[str, Any]]) -> list[str]:
         f"  mixer              {v('mixer_variant')} on {v('mix_target')}, weight {v('mix_weight', '{:g}')}, "
         f"history {v('mix_history')}",
         f"  preconditioner     {kerker_text}",
+        f"  eigensolver        {v('eigensolver')}, states {v('eigenstates')}",
         f"  convergence        dDmax {v('d_tol', '{:.1e}')}, dHmax {v('h_tol_ev', '{:.2e} eV')}, "
         f"dE {v('e_tol_ha', '{:.1e} Ha')}, at most {v('max_scf_iterations')} iterations, "
         f"must converge {v('must_converge')}",

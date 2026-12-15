@@ -93,6 +93,7 @@ from jax_siesta.observables.populations import (
 from jax_siesta.observables.volumetric import GridFunction, grid_functions
 from jax_siesta.scf.driver import build_monkhorst_pack_mesh, run_scf
 from jax_siesta.scf.eigensolver import overlap_conditioning
+from jax_siesta.scf.subset_solver import choose_eigensolver
 from jax_siesta.species.pao_generator import SpeciesBasisSpec
 from jax_siesta.species.psml import PSMLBasisLoader, build_sparse_pattern
 
@@ -1658,7 +1659,10 @@ class Calculation:
                 messages.append(f"MD.UseSaveXV: {xv} not found, using the geometry of the input file.")
         bset = parsed["basis"]
         explicit = (
-            parse_pao_basis_block(bset["pao_basis"], config.xc_functional, bset["energy_shift_ha"], bset["split_norm"])
+            parse_pao_basis_block(
+                bset["pao_basis"], config.xc_functional, bset["energy_shift_ha"], bset["split_norm"],
+                split_norm_h=bset["split_norm_h"],
+            )  # fmt: skip
             if bset["pao_basis"]
             else {}
         )
@@ -1885,6 +1889,8 @@ class Calculation:
             "kerker_floor": cfg.kerker_floor,
             "grid_cell_sampling": [list(p) for p in cfg.grid_cell_sampling],
             "grid_cell_sampling_scf": cfg.grid_cell_sampling_scf,
+            "eigensolver": cfg.eigensolver,
+            "eigenstates": cfg.eigenstates if cfg.eigenstates is not None else "automatic",
             "d_tol": cfg.d_tol,
             "h_tol_ev": cfg.h_tol_ha * HARTREE_TO_EV,
             "e_tol_ha": cfg.e_tol_ha,
@@ -2121,6 +2127,10 @@ class Calculation:
         all_warnings += elec_messages
         # Conditioning of the basis: smallest overlap eigenvalue over the k-points (one eigvalsh of S per k-point).
         say("jsiesta: " + overlap_conditioning(two_center.overlap, pattern, kmesh).summary())
+        # The SCF's eigensolver (full spectrum or the lowest states; jax_siesta.scf.subset_solver) and its states.
+        say("jsiesta: " + choose_eigensolver(
+            config.eigensolver, config.eigenstates, float(basis.total_valence_electrons) - config.net_charge,
+            config.nspin, pattern.n_orb * (2 if config.nspin in (4, 8) else 1)).summary())  # fmt: skip
 
         if initial_dm is None and initial_h is None and io.get("use_save_dm"):
             dm_file = Path(self.info.get("run_dir", ".")).resolve() / io["dm_init_file"]
@@ -2142,7 +2152,9 @@ class Calculation:
         say(report.SCF_HEADER)
         t_scf = time.perf_counter()
         # Exact exchange of a hybrid functional: one stage per geometry, shared by the SCF and the final energy.
-        exact_exchange = build_exact_exchange(structure, basis, pattern, config, k_grid=self.k_grid)
+        exact_exchange = build_exact_exchange(
+            structure, basis, pattern, config, k_grid=self.k_grid, forces=bool(compute_forces_stress)
+        )
         if exact_exchange is not None:
             spec = exact_exchange.spec
             say(
@@ -2159,6 +2171,8 @@ class Calculation:
                 dm_correction=None if dm_correction is None else jnp.asarray(dm_correction),
                 electrostatics=electrostatics,
             )
+        if "raised from" in state.eigensolver_summary:
+            say("jsiesta: " + state.eigensolver_summary)
         driver_messages = [str(w.message) for w in scf_warnings if str(w.message) not in all_warnings]
         for msg in driver_messages:
             say(f"jsiesta: WARNING: {msg}")

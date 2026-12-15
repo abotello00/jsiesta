@@ -2647,3 +2647,88 @@
 - **Not checked:** live SIESTA; the basis gradient for a semicore species; `tests/test_packaging.py` stores a Si
   energy that was already stale after D-083 (runs only with `JSIESTA_TEST_PACKAGING=1`).
 
+## D-092: `PAO.Basis` grammar of SIESTA 5.4.2 and charge confinement (2026-12-15)
+
+- **Audit against `basis_specs.f` (`repaobasis`) and `atom.F`:** before this, `Q` and `F` were errors, the type
+  token and `PAO.SplitNormH` with a block were ignored silently, `n=` had to be one token, radii had to be all
+  given or all zero, and a line of integers could be read as a scale line.
+- **Decision (`app/basis.py`, `species/pao_generator.py`):** the reader follows `repaobasis`: optional `n`,
+  options `P`, `E`, `Q`, `S`, `F` in any order, radii lists with zero (energy shift or split norm), negative
+  fraction and repetition of the last value, scale line only if its first token is a real number. An
+  `InputError` for what jsiesta cannot honour or SIESTA changes silently: basis types other than `split`, scale
+  factor other than 1, `P` where SIESTA falls back to non-perturbative polarisation, `Q` outside [0, 100),
+  unknown or repeated options, missing occupied shell, non-perturbative polarisation keys. `F` per shell warns
+  (no effect in SIESTA for a split basis).
+- **Charge confinement:** V_Q = -Z exp(-lambda r) / (2 sqrt(r^2 + delta^2)) Ha (`build_vsoft`; the manual omits
+  the sign), defaults lambda 0, delta 0.01; added to the first-zeta problem; split zetas and the perturbative
+  polarisation orbital inherit it. In the basis gradient and the optimiser Q is a constant of the shell; shells
+  with Q stay optimisable in r_c, V0 and r_i, tangents within the bound of `test_basis_grad.py`.
+- **Generator rules taken from `atom.F` on the way (every generated basis moves slightly):** the singular radius
+  of the soft confinement is the grid point after the nearest one plus 1e-6, and a negative r_i is relative to
+  it; the energy-shift radius is interpolated; the polarisation orbital is solved at the eigenvalue minus the
+  confinement energy; split zetas are orthogonalised to the smoothed inner shells of the same l (was missing: Sr
+  5s second zeta 0.43 -> 9e-6).
+- **Against SIESTA 5.4.2, each code generating its basis (max difference of R(r)):** Si and O DZP 1.0 to 2.7e-4
+  before, at most 2.3e-5 now; H2O with SIESTA's charge-confinement block 2.9e-5; O anion 2.5e-5; Sr 3.9e-5 (4p
+  semicore 1.4e-4). Effect of Q on the energy, SIESTA and difference: H2O -821.26 and -0.06 meV; anion +1707.55
+  and +0.18; SrO +297.51 and +0.06. Effect of Q on forces within 5e-5, 1.4e-4 and 1.1e-3 eV/Ang. Frozen cases
+  `pao_charge_confinement_{h2o,anion,sro}`. Si default DZP against SIESTA -4.98 -> -5.35 meV per cell (stored
+  expectation updated, same tolerance).
+- **Not explained:** SrO with the generated basis is 4.2 meV from SrO with SIESTA's tables, with or without Q;
+  Sr 4p 1.4e-4. Absolute forces of these molecules differ from SIESTA's by 4.2e-2 (H2O) and 6.5e-2 eV/Ang (SrO)
+  also with SIESTA's own tables at this mesh: reported as the position of the mesh relative to the atoms, not
+  checked here.
+- **Not done:** non-perturbative polarisation, scale factors other than 1, `FilterCutoff`.
+
+## D-093: Partial-spectrum eigensolver on the host; mixer history donated (2026-12-15)
+
+- **Where the memory went (Si216 DZP, 2808 orbitals, 5.4 M edges, 100 Ry, Gamma):** set-up 1.44 GB, seed grids to
+  3.1 GB, mixing history +0.79 GB, dense solve +0.3 GB transient, `mixer.step` +1.68 GB transient; peak 6.1 GB.
+  The 3.3 GB attributed to the dense solve in D-087 was mostly the mixer.
+- **Decision 1 (`scf/mixer.py`):** the mixer steps donate their history buffers. Results bitwise the same; peak
+  of the step +0.86 GB.
+- **Decision 2 (`scf/subset_solver.py`):** `SCFConfig.eigensolver` (`auto`, `full`, `partial`) and `eigenstates`;
+  fdf `Diag.Algorithm` (MRRR, Expert, ELPA select partial; D&C, QR, NoExpert full) and `NumberOfEigenStates` with
+  SIESTA's meaning. Partial: Cholesky factor of S(k) on the host once per geometry (canonical orthogonalisation
+  under the same conditioning criterion as the full path), per iteration `sygst`/`hegst`, `syevr`/`heevr` for
+  the lowest n states (default occupied + max(16, occupied/4)), back-substitution, occupations in a compiled
+  step. If the highest computed state has an occupation above 1e-14 in magnitude at any Fermi level, max(n/2,
+  16) states are added and the iteration solved again; the output reports it. `auto`: partial on a CPU from
+  1000 basis functions, full below and on any other device (GPU path unchanged). Bands, DOS, PDOS, `.EIG` and
+  downfolding diagonalise the converged H themselves and are not affected; exchange uses only D.
+- **Measured (laptop under load from other jobs, +-20 % or worse):** solve per iteration Si216 DZP 4.6 to 5.1 ->
+  2.3 to 2.5 s (+300 -> +60 MB); Si64 DZP 3x3x3 9.4 -> 4.0 s; Si512 SZ 2.11 -> 1.94 s; below 1000 orbitals at
+  Gamma partial is 10 to 25 % slower. Si216 DZP now completes an SCF: 9 iterations, 190 s (242 s with the full
+  solver), peak 5.2 GB. Partial against full: D within 2e-11, SCF energies identical, forces within 3e-13
+  eV/Ang, stress within 2e-14 eV/Ang^3 (insulator, Methfessel-Paxton and cold metals, fixed moment, nspin 4,
+  symmetry-reduced meshes).
+- **Rejected with numbers:** `lax.linalg.eigh(subset_by_index)` fails on CPU; Chebyshev-filtered subspace
+  iteration: one degree-12 pass 1.8 s against 1.55 s for the whole `syevr`, 5 to 6 passes needed, and both scale
+  as N^3 when the number of states grows with N; reduction by matrix products 2 times slower than `sygst`.
+- **Not checked:** GPU; hybrids and nspin 8 with the partial solver; timings on a quiet machine. Beyond about
+  5000 orbitals the next step is a distributed or GPU subset solver (ELPA, `cusolverDnXsyevdx`) or a method
+  without eigenvectors.
+
+## D-094: Local resolution of the identity for exact exchange, as an option (2026-12-15)
+
+- **Existing route measured (four-centre integrals of Gaussian fits, HSE06, 8 threads, laptop under load):** per
+  build water DZP 0.12 s, (H2O)2 1.65, (H2O)4 15.9, (H2O)8 104 s (1.26 M quartets); Si2 SZ 3x3x3 k 38.8 s, Si8 SZ
+  231 s, Si2 DZP 3x3x3 688 s. Memory about 0.5 GB; the cost is per quartet.
+- **Decision (`hfx/local_ri.py`, `cpp/src/lri.cpp`; `HFX.Method LocalRI`, `SCFConfig.hfx_method`):** products of
+  orbitals on atoms A and B are expanded in auxiliary functions on A and B, fitted in the metric of the
+  functional's kernel; auxiliary functions per species from products of the fit Gaussians (L up to 2 lmax + 2,
+  at most 4, the limit of the integral engine), selected by pivoted Cholesky (`HFX.RI.Threshold` 1e-4,
+  `HFX.RI.ExtraThreshold` 1e-2); blocks stored once per species pair and displacement; contraction in C++.
+  HSE06 and PBE0, molecules and k-points, nspin 1 and 2. Forces and stress are not implemented: `InputError`.
+  The four-centre route stays the default.
+- **Time per build:** (H2O)8 104 -> 1.9 s, Si8 SZ 231 -> 7.8 s, Si2 DZP 3x3x3 688 -> 11.1 s (the last with a
+  different screening and fit for the four-centre number); Si64 SZ 63 s in 2.1 GB (four-centre not run).
+- **Accuracy against the four-centre route, self-consistent:** water, water dimer, O2 triplet: total energy within
+  0.2 meV per atom, eigenvalues within 4.1 meV. Si2 with k-points: 4.7 meV per atom and 8.5 meV; the exchange
+  energy stays 2.8 to 3.7 meV per atom off for any threshold tried (attributed to the L <= 4 limit, not
+  shown). Against HONPAS (Si, exchange energy per cell): 9.8 meV with local RI, 0.28 meV four-centre.
+- **Why not the default:** misses 1 meV per atom for bulk Si; no forces.
+- **Not checked:** nspin 4 and 8; periodic PBE0; thread-count independence of the contraction; Si64 accuracy.
+  Other schemes (global RI, ISDF, ACE) were set aside without measurement. The Gaussian fit costs about 10 s per
+  run for water DZP in both routes (no disk cache).
+
