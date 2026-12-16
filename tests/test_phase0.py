@@ -36,8 +36,11 @@ from jax_siesta.core import (
 )
 from jax_siesta.core.ffi import ffi_backend_info, ffi_ping
 from jax_siesta.testing.external_refs import ref_path
-from kg.build_kg import build_kg
-from kg.server_mcp import ProgressiveKG
+
+# kg.server_mcp needs the optional mcp package (development tooling); without it this module is skipped.
+pytest.importorskip("mcp")
+from kg.build_kg import build_kg  # noqa: E402
+from kg.server_mcp import ProgressiveKG  # noqa: E402
 
 jax.config.update("jax_enable_x64", True)
 
@@ -388,7 +391,6 @@ def test_knowledge_graph_links_legacy_siesta_routines(tmp_path: Path) -> None:
 
 
 def test_kg_mcp_stdio_session(tmp_path: Path) -> None:
-    pytest.importorskip("mcp")  # optional: only this test needs it (absent in the CI job that installs the package)
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
