@@ -114,7 +114,8 @@ def test_cmake_requires_libxc_unless_opted_out(tmp_path: Path) -> None:
     res = _cmake_configure(tmp_path, {"JSIESTA_USE_LIBXC": "OFF"})  # the explicit opt-out
     assert res.returncode == 0, res.stdout + res.stderr
     assert "JSIESTA_USE_LIBXC=OFF: built without Libxc" in res.stdout
-    record = next(tmp_path.glob("build*/jsiesta_ffi_build.json"))
+    # The record of this third configure (build2): where the system has Libxc, the second one wrote a record too.
+    record = tmp_path / "build2" / "jsiesta_ffi_build.json"
     info = ffi.read_build_info(record.parent / "libjsiesta_ffi.so")
     assert info is not None and info["libxc"] is False and info["build_type"] == "Release"
 
