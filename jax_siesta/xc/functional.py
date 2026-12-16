@@ -37,7 +37,7 @@ import jax.numpy as jnp
 try:
     from jax import ffi as _jax_ffi  # type: ignore[attr-defined]
 except ImportError:
-    from jax.extend import ffi as _jax_ffi  # type: ignore[no-redef]
+    from jax.extend import ffi as _jax_ffi  # type: ignore[no-redef,attr-defined,unused-ignore]
 
 from jax_siesta.core.ffi import ffi_backend_info, register_grid_xc_target
 

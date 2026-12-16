@@ -8,7 +8,7 @@
 # **You will learn** to inspect and plot basis functions, to compare basis sizes, and to use `PAO.EnergyShift`
 # and an explicit `PAO.Basis` block.
 #
-# Run time: about one minute.
+# Run time: one to two minutes.
 
 # %%
 from pathlib import Path
@@ -83,7 +83,7 @@ for size, n_orb, energy, pressure, gap, seconds in rows:
 # Reading the table:
 #
 # * Polarisation functions matter more than a second zeta for the energy of silicon: `SZP` is below `DZ`.
-# * `DZP` is about 50 meV per atom above the largest basis, with a pressure within 0.3 GPa and a gap within
+# * `DZP` is about 50 meV per atom above the largest basis, with a pressure within 0.1 GPa and a gap within
 #   0.05 eV of it. Energy *differences* converge faster than these absolute numbers. This is why DZP is the
 #   default.
 # * The cost grows quickly with the number of orbitals. (The times include compilation for each new basis.)
@@ -131,8 +131,8 @@ for split_h in (0.15, 0.5):
           f"bond length {d0:.3f} Ang   energy {np.polyval(cubic, d0):.3f} eV")
 
 # %% [markdown]
-# With the default the bond is 0.03 Å too long; with 0.5 it is within 0.002 Å of the converged PBE value
-# (0.750 Å), and the energy is 0.24 eV lower, which by the variational principle means a better basis. **For
+# With the default the bond is 0.025 Å too long; with 0.5 it is within 0.003 Å of the converged PBE value
+# (0.750 Å), and the energy is 0.09 eV lower, which by the variational principle means a better basis. **For
 # systems with hydrogen, set `PAO.SplitNormH 0.5`.**
 #
 # ## Explicit control: `PAO.Basis`
@@ -161,10 +161,10 @@ print("energy (eV):", round(custom.run().energy_ev, 4))
 #
 # ## A caution when comparing with SIESTA
 #
-# jsiesta generates its bases with its own implementation of SIESTA's recipe. The radii and energies are close
-# to those of SIESTA but not identical, so total energies of the two codes differ by tens of meV when each
-# generates its own basis. To use exactly the basis of a SIESTA run, give jsiesta the `.ion.xml` files that
-# SIESTA writes (`User.Basis T`).
+# jsiesta generates its bases with its own implementation of SIESTA's recipe. The radii agree with SIESTA 5's to
+# the digits SIESTA prints, but the total energies of the two codes still differ by a few meV per cell (5.35 meV
+# for the default Si DZP; see *Pseudopotentials and basis sets* in the user guide for where it comes from). To
+# use exactly the basis of a SIESTA run, give jsiesta the `.ion.xml` files that SIESTA writes (`User.Basis T`).
 #
 # ## Exercises
 #

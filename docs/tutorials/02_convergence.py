@@ -66,11 +66,12 @@ for ax, col, label in zip(axes, (2, 3, 4), ("|E − E(400 Ry)| (eV)", "|Fz − F
 fig.tight_layout()
 
 # %% [markdown]
-# The convergence is not monotonic: the error depends on how the atoms sit relative to the mesh points. The
-# total energy is within a meV of its limit from 100 Ry on, but the force still changes by 0.02 eV/Ang between
-# 150 and 200 Ry and settles only around 300 Ry, and the pressure moves by 0.2 GPa even between 300 and 400 Ry.
-# These PseudoDojo pseudopotentials are fairly hard (norm-conserving with a core correction), so they need a
-# finer mesh than the softer pseudopotentials traditionally used with SIESTA.
+# The convergence is not monotonic: the error depends on how the atoms sit relative to the mesh points. For
+# silicon the mesh matters little: the total energy is within 0.5 meV of its 400 Ry value already at 60 Ry and
+# within 0.2 meV from 100 Ry on, and the pressure within 0.04 GPa from 60 Ry on. The force scatters by about
+# 0.001 eV/Ang (a few per cent of its value) without settling, which is the egg-box effect of the next section.
+# Do not take these cutoffs to other elements: harder pseudopotentials, such as the oxygen of tutorial 5, need a
+# finer mesh. Check for each new system.
 
 # %% [markdown]
 # ## The egg-box effect

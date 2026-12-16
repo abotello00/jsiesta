@@ -10,6 +10,9 @@ to a test against an external reference. This section collects that material.
 
    * - :doc:`contributing`
      - Set-up, checks to run, conventions for code, docstrings and tests
+   * - :doc:`validation_runs`
+     - Validations outside the default test run: optional packages, external programs, GPU, TRIQS and
+       DFT+DMFT, hand runs on a cluster, and how to repeat them
    * - :doc:`../_generated/dev_status`
      - Current state: what is validated and by which test, measured performance, open issues
    * - :doc:`../_generated/dev_decisions`
@@ -31,13 +34,14 @@ projections. A test of the code against itself is called a self-consistency test
 status page lists every validated item with its test and tolerance, and what has not been checked.
 
 Cross-code tests need SIESTA binaries and pseudopotential sets outside the repository; without them those tests
-are skipped and the test run prints the list of what did not run.
+are skipped and the test run prints the list of what did not run (:doc:`validation_runs`).
 
 .. toctree::
    :hidden:
    :maxdepth: 1
 
    contributing
+   validation_runs
    ../_generated/dev_status
    ../_generated/dev_decisions
    ../_generated/dev_work_log

@@ -8,7 +8,7 @@
 # **You will learn** to run spin-polarised calculations from an input file and from Python, to read spin
 # moments, and to check that a magnetic solution is the one you intended.
 #
-# Run time: about one minute.
+# Run time: under a minute.
 
 # %%
 from pathlib import Path
@@ -67,10 +67,16 @@ print("gain from spin polarisation (eV):", round(unpolarised.energy_ev - triplet
 # calculation stays unpolarised, because nothing breaks the symmetry between the two spins. Starting with
 # opposite moments on the two atoms also ends unpolarised here: the molecule has no antiferromagnetic solution,
 # and the cycle falls back to the symmetric one, 1.2 eV above the ground state.
+#
+# A structure whose moments are all zero counts as one without moments: like SIESTA without `DM.InitSpin`, a
+# spin-polarised run then starts from one Bohr magneton per atom (and would find the triplet). Zero moments must
+# therefore be asked for explicitly, with `initial_moments=0`; jsiesta then warns that the run will usually
+# converge to the non-magnetic solution.
 
 # %%
-for label, moments in (("zero moments", [0.0, 0.0]), ("antiparallel moments", [1.0, -1.0])):
-    r = triplet_calc.with_structure(o2(moments)).run()
+zero = js.Calculation.from_structure(o2(None), PSEUDOS, nspin=2, initial_moments=0, **settings).run()
+antiparallel = triplet_calc.with_structure(o2([1.0, -1.0])).run()
+for label, r in (("zero moments", zero), ("antiparallel moments", antiparallel)):
     print(f"{label:22s} E − E(triplet) = {r.energy_ev - triplet.energy_ev:7.4f} eV   "
           f"total moment {r.spin_moment[2]:6.3f}   per atom {np.round(r.atomic_spin_moments[:, 2], 3)}")
 

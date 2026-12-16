@@ -16,7 +16,7 @@ Requirements
    :widths: 25 75
 
    * - Python
-     - 3.11 or newer (tested with 3.11)
+     - 3.11 or newer (tested with 3.12)
    * - C++ compiler and CMake
      - C++17 (GCC or Clang), CMake 3.20 or newer. ``pip`` fetches CMake and Ninja from PyPI when they are missing
        or too old.
@@ -36,7 +36,7 @@ Route 1: ``pip install`` from a checkout
 .. code-block:: bash
 
    git clone https://github.com/abotello00/jsiesta.git
-   python3.11 -m venv jsiesta-env && source jsiesta-env/bin/activate
+   python3.12 -m venv jsiesta-env && source jsiesta-env/bin/activate
 
    LIBXC_ROOT=/path/to/libxc pip install ./jsiesta            # or ./jsiesta[ase], ./jsiesta[ase,netcdf,plot]
    jsiesta --info                                              # shows the library that was built and loaded
@@ -48,9 +48,9 @@ whose header was used). It takes 15 to 20 s on a laptop (8 threads, ``CMAKE_BUIL
 download of the build requirements the first time. ``pip install <sdist>.tar.gz`` works the same way; the sdist
 contains ``pyproject.toml``, ``README.md``, ``cpp/`` and ``jax_siesta/`` only.
 
-The newest jax that pip resolves is used at run time (the test suite runs with jax 0.4.38, the version pinned in
-``requirements-dev.txt``; ``examples/si_bulk`` gives the same total energy, -229.758466 eV, with jax 0.10.2). To
-get the tested versions, add ``-c requirements-dev.txt`` to the ``pip install`` command.
+The newest jax that pip resolves is used at run time (the test suite runs with jax 0.12.1 on Python 3.12, the versions of
+``requirements-dev.txt``; jax 0.12.1 needs Python 3.12 and scipy 1.15. Until 2026-12-16 the suite ran with jax
+0.4.38 on Python 3.11, which remains the oldest supported jax). To get the tested versions, add ``-c requirements-dev.txt`` to the ``pip install`` command.
 
 **Libxc discovery.** In this order: ``LIBXC_ROOT`` (environment or ``-DLIBXC_ROOT``; when set, only there, and a
 wrong path is an error), a CMake package (``CMAKE_PREFIX_PATH``, system prefixes), ``pkg-config libxc``
@@ -108,7 +108,7 @@ first: delete ``cpp/build/CMakeCache.txt`` to switch. Without ``uv``:
 
 .. code-block:: bash
 
-   python3.11 -m venv .venv && source .venv/bin/activate
+   python3.12 -m venv .venv && source .venv/bin/activate
    pip install -r requirements-dev.txt
    pip install --no-deps -e .
 
@@ -141,7 +141,7 @@ Check the installation
 
 ``--info`` lists the versions, the compiled library (with or without Libxc and CUDA), the optional packages and the
 environment variables. The run should print an SCF table that converges in 5 iterations, a total energy of
--229.758466 eV and ``Job completed`` after a few seconds. The first run of a new system compiles its functions;
+-229.758552 eV and ``Job completed`` after about ten seconds. The first run of a new system compiles its functions;
 the command keeps them in a cache, so the second run is faster (:ref:`compilation-cache`).
 
 The environment variables jsiesta reads are listed in :ref:`environment-variables`. Troubleshooting the

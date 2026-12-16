@@ -35,7 +35,14 @@ import warnings as _warnings
 import jax.numpy as jnp
 import numpy as np
 
-from jax_siesta.app.basis import build_species, find_pseudopotential, parse_pao_basis_block
+from jax_siesta.app.basis import (
+    SPIN_ORBIT_PREFIX,
+    build_species,
+    find_pseudopotential,
+    parse_pao_basis_block,
+    projector_summary,
+    spin_orbit_messages,
+)
 from jax_siesta.app.defaults import USER_DEFAULTS, default_scf_settings
 from jax_siesta.app.errors import (
     InputError,
@@ -640,6 +647,7 @@ class Results:
         - ``scf_history`` has one entry per SCF iteration.
         - ``info`` holds ``"warnings"`` (every warning of the input and of the run) and ``"settings"`` (the
           options in effect, see ``Calculation.settings_in_effect``); after ``Calculation.run`` also
+          ``"projectors"`` (per species label, ``projector_summary``: whether it has spin-orbit coupling),
           ``"mulliken"`` (``MullikenPopulations``), ``"mulliken_level"``, ``"eigenvalues_ev"`` (at the SCF
           k-points, reused by ``eigenvalues_ev()``), ``"frontier_levels"`` and, when requested, ``"hirshfeld"``
           and ``"overlap_populations"``.
@@ -1568,10 +1576,12 @@ class Calculation:
             psml = find_pseudopotential(lbl, [Path(pseudo_dir)])
             sp_split = split_norm_h if (split_norm_h is not None and z_of_label[lbl] == 1) else split
             species[lbl], basis_info[lbl] = build_species(
-                lbl, psml, size, xc=cfg.xc_functional, energy_shift_ha=0.5 * shift_ry, split_norm=sp_split
+                lbl, psml, size, xc=cfg.xc_functional, energy_shift_ha=0.5 * shift_ry, split_norm=sp_split,
+                spin_orbit=(cfg.nspin == 8),
             )
             basis_info[lbl]["pseudopotential"] = str(psml)
         messages = _moment_notes(moments_source, cfg.fixed_spin_moment)
+        messages += spin_orbit_messages(species, cfg.nspin, basis_info)
         _emit(messages)
         info = {
             "basis": basis_info,
@@ -1682,8 +1692,10 @@ class Calculation:
             species[lbl], basis_info[lbl] = build_species(
                 lbl, psml, explicit.get(lbl, bset["size"]), xc=config.xc_functional,
                 energy_shift_ha=bset["energy_shift_ha"], split_norm=split, ion_path=ion,
+                spin_orbit=(config.nspin == 8),
             )
             basis_info[lbl]["pseudopotential"] = str(psml)
+        messages += spin_orbit_messages(species, config.nspin, basis_info)
         if config.nspin == 1:
             moments_source = "none"
         elif parsed["moments_given"]:
@@ -1791,7 +1803,9 @@ class Calculation:
         Algorithm:
             ``dataclasses.replace`` on the configuration; ``k_grid``, ``k_shift``, ``label`` and ``mesh_shape``
             may be given too, and ``electronic_temperature_k`` as an alternative to ``electronic_temp_ha``. The
-            basis is not regenerated: build a new calculation to change it. A change of ``xc_functional`` is
+            basis is not regenerated (build a new calculation to change it), except that a change of ``nspin`` to
+            or from 8 rebuilds the species with the same arguments for the other projector set (``lj`` projectors
+            for spin-orbit) and checks them (``spin_orbit_messages``). A change of ``xc_functional`` is
             validated; a change to a spin-polarised run seeds the default moments when there are none.
 
         Parameters:
@@ -1819,7 +1833,24 @@ class Calculation:
         structure, source = _seed_moments(self.structure, config.nspin, bool(info.get("zero_moments_explicit")))
         if source != "none" or "moments" in info:
             info["moments"] = source
-        return replace(self, config=config, structure=structure, info=info, **own)
+        species = self.species
+        if (config.nspin == 8) != (self.config.nspin == 8):
+            # The projector set depends on spin-orbit (lj projectors or a set without j): rebuild the species that
+            # build_species made, with the same basis arguments; then check the new spin mode.
+            species = dict(self.species)
+            basis_info = {lbl: dict(b) for lbl, b in info.get("basis", {}).items()}
+            for lbl, binfo in basis_info.items():
+                args = binfo.get("build")
+                if lbl in species and isinstance(args, dict):
+                    species[lbl], new_info = build_species(**{**args, "spin_orbit": config.nspin == 8})
+                    basis_info[lbl] = {**binfo, **new_info}
+            info["basis"] = basis_info
+            new_messages = spin_orbit_messages(species, config.nspin, basis_info)
+            info["warnings"] = [
+                m for m in info.get("warnings", []) if not m.startswith(SPIN_ORBIT_PREFIX)
+            ] + new_messages
+            _emit(new_messages)
+        return replace(self, config=config, structure=structure, info=info, species=species, **own)
 
     def settings_in_effect(self) -> dict[str, dict[str, Any]]:
         """The options that define this calculation, each with its value and whether it is a default.
@@ -1922,8 +1953,10 @@ class Calculation:
         missing =[lbl for lbl in self.structure.species_labels if lbl not in self.species]
         if missing:
             raise InputError(f"No species data for {missing}; species available: {sorted(self.species)}.")
+        used = {lbl: self.species[lbl] for lbl in self.structure.species_labels}
+        so_messages = spin_orbit_messages(used, self.config.nspin, self.info.get("basis", {}))
         d_min, pair, messages = _geometry_messages(self.structure)
-        messages = messages + _moment_notes(self.info.get("moments", ""), self.config.fixed_spin_moment)
+        messages = messages + so_messages + _moment_notes(self.info.get("moments", ""), self.config.fixed_spin_moment)
         io = self.info.get("io", {})
         if io.get("use_save_dm"):
             dm_file = Path(self.info.get("run_dir", ".")).resolve() / io["dm_init_file"]
@@ -2210,6 +2243,7 @@ class Calculation:
         ) * HARTREE_TO_EV
         info: dict[str, Any] = {
             "warnings": all_warnings, "settings": self.settings_in_effect(),
+            "projectors": {lbl: projector_summary(self.species[lbl], config.nspin) for lbl in structure.species_labels},
             "electrostatics": electrostatics,
             "dipole": dipole_moment(
                 structure, basis, pattern, state.dm_out, mesh_tuple, config.nspin, vacuum=electrostatics.vacuum

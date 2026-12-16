@@ -32,6 +32,7 @@ from jax_siesta.grid.mesh import (
     grid_cell_sampling_list,
 )
 from jax_siesta.io import parse_fdf
+from device_equality import assert_bitwise_on_cpu
 
 jax.config.update("jax_enable_x64", True)
 
@@ -168,9 +169,13 @@ def test_off_is_the_default_and_a_whole_mesh_cell_changes_nothing(o_calc: Calcul
     assert base.observables.grid_cell_sampling_mode == "off" and base.observables.grid_cell_samples == 1
     assert base.observables.grid_cell_force_spread_ha_per_bohr is None
     flag = o_calc.with_config(grid_cell_sampling_scf=False).run()
-    assert flag.energies_ev == base.energies_ev
-    np.testing.assert_array_equal(flag.forces_ev_ang, base.forces_ev_ang)
-    np.testing.assert_array_equal(flag.stress_ev_ang3, base.stress_ev_ang3)
+    # Bitwise on the CPU. On the GPU (CUDA mesh kernels sum with atomics) the energy terms of two runs differed by up
+    # to 5.8e-12 eV (xc; free energy 1.1e-12 eV) in three A100 runs (reports/perf/job30625541): 1e-9 eV is a margin
+    # of ~170. Forces and stress were never reached there; the bounds are those of the CPU-GPU agreement table of
+    # that report (max 2.7e-11 eV/Ang and 9.3e-12 eV/Ang^3 over its cases) times ~40 and ~10.
+    assert_bitwise_on_cpu(flag.energies_ev, base.energies_ev, gpu_atol=1e-9, err_msg="energies_ev")
+    assert_bitwise_on_cpu(flag.forces_ev_ang, base.forces_ev_ang, gpu_atol=1e-9, err_msg="forces_ev_ang")
+    assert_bitwise_on_cpu(flag.stress_ev_ang3, base.stress_ev_ang3, gpu_atol=1e-10, err_msg="stress_ev_ang3")
     whole = o_calc.with_config(grid_cell_sampling=((1.0, 0.0, 0.0), (0.0, 1.0, 1.0))).run()
     d_e = abs(whole.energies_ev["free"] - base.energies_ev["free"])
     d_f = float(np.max(np.abs(whole.forces_ev_ang - base.forces_ev_ang)))

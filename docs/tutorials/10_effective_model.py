@@ -14,7 +14,7 @@
 # **You will learn** to choose target bands and trial orbitals, to check the model against the bands it came
 # from, to read the interaction parameters, and to write the files a model solver reads.
 #
-# Run time: about four minutes, most of it in the screening.
+# Run time: about five minutes, most of it in the screening.
 
 # %%
 from pathlib import Path
@@ -140,7 +140,8 @@ print(equal_spin * HA_EV)
 # relation `U' = U - 2J` of orbitals with spherical symmetry holds approximately for both (last column).
 #
 # **These numbers are not converged.** With this small basis and mesh the screened `U` is about 3.1 eV. A
-# converged calculation with jsiesta (8 x 8 x 8 mesh, larger basis, 10 Ha cut-off) gives `U` = 3.53, `U'` = 2.53
+# converged calculation with jsiesta (8 x 8 x 8 mesh, larger basis, 10 Ha cut-off; run on 2026-11-30, before the
+# changes of the basis generator of decisions D-080 to D-094, and not repeated since) gave `U` = 3.53, `U'` = 2.53
 # and `J` = 0.47 eV; a published plane-wave value is 3.50, 2.43 and 0.51 eV. The quantities to converge are the
 # k-mesh, `cutoff_ha` and the basis set, in that order of importance for a metal like this one.
 #
@@ -164,7 +165,8 @@ print("\nread back: U =", round(again.kanamori()[0] * HA_EV, 4), "eV")
 # `interaction/screened` and `interaction/bare` hold the integrals `(ij|U|kl)(R)` with index order
 # `[R, i, j, k, l]`: orbitals `i` and `j` belong to one electron, `k` and `l` to the other. The group
 # `interaction/triqs` holds the same numbers of the home cell in the index order of the TRIQS interaction
-# Hamiltonians, `U[i, j, k, l]` for the operator `c†_i c†_j c_l c_k`, and its two-index reductions.
+# Hamiltonians, `U[i, j, k, l]` for the operator `c†_i c†_j c_l c_k`, and its two-index reductions. Complex
+# arrays are stored as TRIQS stores them: real and imaginary part along a last axis of length two.
 # `mean_field` holds the Hartree and exchange potentials of the model, which a solver needs to choose its
 # double-counting correction, together with `orbitals/occupations`.
 #

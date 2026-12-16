@@ -7,7 +7,7 @@
 #
 # **You will learn** to set up an isolated molecule, read forces, and connect jsiesta to an external optimiser.
 #
-# Run time: about two minutes.
+# Run time: under a minute.
 
 # %%
 from pathlib import Path
@@ -61,8 +61,9 @@ print("sum of forces:", np.round(first.forces_ev_ang.sum(axis=0), 4))
 
 # %% [markdown]
 # The forces pull the hydrogens towards the oxygen: the bonds are too long. Their sum is not exactly zero.
-# That residual, 0.08 eV/Ang here even at 250 Ry, is the egg-box effect of tutorial 2; the oxygen
-# pseudopotential is hard, which is the reason for the fairly high mesh cutoff used in this tutorial.
+# That residual, about 0.01 eV/Ang here at 250 Ry, is the egg-box effect of tutorial 2; the oxygen
+# pseudopotential is harder than that of silicon, which is the reason for the fairly high mesh cutoff used in
+# this tutorial.
 #
 # ## Relaxation with SciPy
 #
@@ -99,9 +100,9 @@ ax2.set_ylabel("largest force (eV/Å)")
 fig.tight_layout()
 
 # %% [markdown]
-# Experiment gives 0.957 Å and 104.5°; PBE with a large basis gives about 0.97 Å and 104.2°. The slightly
-# longer bond is characteristic of PBE. The optimiser needs more steps than a noise-free problem of nine
-# variables would, because of the egg-box ripple in the forces.
+# Experiment gives 0.957 Å and 104.5°; PBE with a large basis gives about 0.97 Å and 104.2°. The longer bond
+# is characteristic of PBE; the DZP basis adds about 0.005 Å. BFGS needs only a few single points here. With a
+# coarser mesh the egg-box ripple in the forces is larger; exercise 3 looks at what that does to the optimiser.
 #
 # Each single point after the first is fast because the compiled functions are reused: the arrays keep their
 # shapes when atoms move a little.

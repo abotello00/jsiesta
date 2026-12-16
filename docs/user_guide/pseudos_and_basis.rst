@@ -10,8 +10,8 @@ supported). For each species label ``X`` of ``ChemicalSpeciesLabel`` the file ``
 
 The `PseudoDojo <http://www.pseudo-dojo.org>`_ tables are distributed in PSML format (choose *psml* as format);
 the scalar-relativistic sets serve all calculations without spin-orbit coupling, the fully relativistic sets
-are needed for ``Spin spin-orbit``. ``examples/pseudos`` holds the PseudoDojo PBE files for H, C, O and Si used
-by the tutorials.
+are needed for ``Spin spin-orbit``. ``examples/pseudos`` holds the PseudoDojo PBE files for H, C, O, Si, Sr and V
+used by the tutorials and examples.
 
 The functional of the calculation should be the one the pseudopotential was generated with.
 

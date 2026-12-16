@@ -941,7 +941,8 @@ class BasisEnthalpyObjective:
         effective = dict(params)
         for sp_lbl, sp_spec in sp_specs.items():
             sp_data, diag = generate_species_from_psml(
-                self.psml_paths[sp_lbl], basis_spec=sp_spec, xc=self.scf_config.xc_functional
+                self.psml_paths[sp_lbl], basis_spec=sp_spec, xc=self.scf_config.xc_functional,
+                spin_orbit=(self.scf_config.nspin == 8),
             )
             species_map[sp_lbl] = sp_data
             effective.update(_effective_rc_params(sp_lbl, diag))
@@ -1083,7 +1084,8 @@ class BasisEnthalpyObjective:
         params, specs = self.space.decode_to_species_specs(u)
         species = {
             sym: generate_species_from_psml(
-                self.psml_paths[sym], basis_spec=sp_spec, xc=self.scf_config.xc_functional
+                self.psml_paths[sym], basis_spec=sp_spec, xc=self.scf_config.xc_functional,
+                spin_orbit=(self.scf_config.nspin == 8),
             )[0]
             for sym, sp_spec in specs.items()
         }

@@ -19,6 +19,7 @@ import pytest
 from jax_siesta.app.calculation import Calculation, make_structure
 from jax_siesta.core.types import SCFConfig
 from jax_siesta.scf.preconditioner import apply_kerker, kerker_filter
+from device_equality import on_gpu
 
 jax.config.update("jax_enable_x64", True)
 
@@ -93,6 +94,20 @@ KERKER_Q0SQ = 0.3
 
 def test_switched_off_is_the_default_bit_for_bit(slab_runs) -> None:  # type: ignore[no-untyped-def]
     default, off, _ = slab_runs
+    if on_gpu():
+        # The default IS the switched-off configuration, so here this test compares two runs of one configuration.
+        # On the GPU the CUDA mesh kernels sum with atomics and two such runs are not reproducible: on this metal
+        # slab they took 15 and 12 iterations in one A100 run and differed by 7.2e-9 and 2.5e-9 eV at equal counts in
+        # two others (reports/perf/job30625541). Iteration counts, H and DM are then not comparable. What remains is
+        # that the configurations are the same and that both runs reach the same fixed point within the SCF
+        # tolerances. Worst pair of six repeated A100 runs of this configuration (12 to 15 iterations, job 30634584):
+        # 1.4e-6 eV, 1.0e-4 eV/Ang, 5.5e-7 eV/Ang^3; the bounds are 14, 10 and 36 times that.
+        assert default.config == off.config
+        assert default.converged and off.converged
+        assert abs(default.energy_ev - off.energy_ev) < 2e-5
+        assert float(np.max(np.abs(default.forces_ev_ang - off.forces_ev_ang))) < 1e-3
+        assert float(np.max(np.abs(default.stress_ev_ang3 - off.stress_ev_ang3))) < 2e-5
+        return
     assert default.n_iterations == off.n_iterations
     assert default.energy_ev == off.energy_ev
     assert np.array_equal(np.asarray(default.scf_state.h_sparse), np.asarray(off.scf_state.h_sparse))

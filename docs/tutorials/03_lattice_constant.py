@@ -109,10 +109,11 @@ diff = pressures - bm_pressure(volumes, v0, b0, bp) * EV_ANG3_TO_GPA
 print("stress pressure minus fit pressure (GPa):", np.round(diff, 3))
 
 # %% [markdown]
-# The two agree to a few tenths of a GPa, with deviations that alternate in sign. That scatter is the mesh:
-# as the cell is scaled, mesh points move relative to the atoms, and the discretisation error ripples (the
-# egg-box effect of tutorial 2 again). With a 48 x 48 x 48 mesh the largest deviation falls from 0.44 to
-# 0.26 GPa and the largest residual of the fit from 0.9 to 0.6 meV.
+# The two agree to a few hundredths of a GPa, a fraction of a per cent of the pressures in the scan; the largest
+# deviation is at the most compressed cell. What remains comes from the mesh (as the cell is scaled, mesh points
+# move relative to the atoms and the discretisation error ripples: the egg-box effect of tutorial 2 again) and
+# from the fit itself. With a 48 x 48 x 48 mesh the largest deviation falls from 0.033 to 0.021 GPa and the
+# largest residual of the fit from 0.06 to 0.05 meV.
 #
 # The zero of the directly computed pressure gives the lattice constant without a fit:
 

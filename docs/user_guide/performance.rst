@@ -12,11 +12,11 @@ first run is compilation: JAX compiles each function the first time it sees a ne
 consequences:
 
 * A single small calculation takes seconds even when the arithmetic takes milliseconds (``examples/si_bulk``:
-  first SCF iteration 1.6 s, the others 0.09 s, on a laptop CPU).
+  first SCF iteration 1.9 s, the others 0.13 s, on a laptop CPU).
 * In one Python process, repeated runs with the same shapes are much faster than the first; loops over
   geometries or settings should live in one script rather than in many invocations of the command.
 * Between processes, the persistent compilation cache keeps the compiled functions on disk. It is on by default
-  for the ``jsiesta`` command (Si example: 5.9 s without it, 3.8 s from the second run on) and opt-in for the
+  for the ``jsiesta`` command (Si example: 8 s without it, 6 s from the second run on) and opt-in for the
   Python interface (``JSIESTA_COMPILATION_CACHE=/some/dir``); see :ref:`compilation-cache`.
 
 Use symmetry for crystals

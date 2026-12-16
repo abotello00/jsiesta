@@ -15,7 +15,7 @@
 # available: the energy is stationary in the density matrix, so the derivative of the converged energy in a
 # basis parameter needs only the derivative of each radial function, which automatic differentiation of the
 # orbital generator provides, and one extra build of the Hamiltonian. One call gives the enthalpy and its
-# whole gradient for the price of two to three energy evaluations.
+# whole gradient for the price of about two energy evaluations.
 #
 # **You will learn** to set up training structures and a parameter space, to evaluate and check the gradient,
 # to optimise with a quasi-Newton method, to use the pressure to choose between accuracy and range, and to
@@ -165,15 +165,15 @@ fig.tight_layout()
 # %% [markdown]
 # (The curves are shifted by 0.1 meV so that the last point can be drawn on a logarithmic axis.)
 #
-# With the gradient the enthalpy falls by 0.88 eV and the optimisation is finished: in a run continued to 60
-# evaluations it changed by less than 0.1 meV. The simplex has recovered 0.17 eV after the same number of
-# evaluations. An evaluation with the gradient takes two to three times as long as one without on a quiet
-# machine (the times printed here depend on what else the computer was doing), so the comparison at equal time
+# With the gradient the enthalpy falls by 0.91 eV, and the last evaluations gain about a meV each: the
+# optimisation is close to finished. The simplex has recovered 0.24 eV after the same number of
+# evaluations. An evaluation with the gradient takes 1.5 to 2.5 times as long as one without (the times
+# printed here depend on what else the computer was doing), so the comparison at equal time
 # is less one-sided than the figure; but the simplex has no information on the slope, and the number of
 # evaluations it needs grows with the number of parameters. `max_evaluations` is a budget,
 # not an exact count: L-BFGS completes the line search it is in.
 #
-# Much of the 0.88 eV comes from the starting point, whose confinement of 15 Ha is far too strong. What the
+# Much of the 0.91 eV comes from the starting point, whose confinement of 15 Ha is far too strong. What the
 # optimised basis is worth is tested below against the default basis of jsiesta.
 #
 # ## The pressure sets the price of range
@@ -196,15 +196,14 @@ print(f"{'energy (eV)':23s} {result.best_energy_ev:10.4f} {result_low.best_energ
 print(f"{'volume (Bohr^3)':23s} {result.best_volume_bohr3:10.0f} {result_low.best_volume_bohr3:10.0f}")
 
 # %% [markdown]
-# At the lower pressure the first-zeta radii are 0.8 Bohr (3s) and 0.5 Bohr (3p) longer, the orbitals occupy
-# 28 % more volume, and the energy of the training structures is 0.14 eV per cell lower. In both cases the
-# second zeta of the 3s shell is a short function of 1.7 to 1.8 Bohr, and the confinement is 1 to 2.5 Ha instead
-# of the 15 Ha of the start. The inner radius of the 3p confinement has gone to its lower bound of 0.5 Bohr:
-# the confining potential then acts over the whole orbital.
+# At the lower pressure the first-zeta radii are 0.3 Bohr (3s) and 0.6 Bohr (3p) longer, the orbitals occupy
+# 30 % more volume, and the energy of the training structures is 0.15 eV per cell lower. In both cases the
+# second zeta of the 3s shell is a short function of 1.7 to 1.8 Bohr, and the confinement is 1 to 3.3 Ha instead
+# of the 15 Ha of the start. At 0.05 GPa the inner radius of the 3p confinement has gone to its lower bound of
+# 0.5 Bohr (0.8 Bohr at 0.2 GPa): the confining potential then acts over the whole orbital.
 #
-# This second optimisation is stopped before it is finished (continued to 60 evaluations the enthalpy still
-# falls by a few tenths of a meV per evaluation), and it takes longer than the first one, because some trial
-# steps land on bases for which the calculation converges slowly.
+# This second optimisation is stopped by its budget, not by convergence, and it takes longer than the first
+# one, because some trial steps land on bases for which the calculation converges slowly.
 #
 # The result is written in SIESTA's `PAO.Basis` format (energies in Ry, as SIESTA expects):
 
@@ -267,21 +266,22 @@ for name, n_orb, volume, energy, pressure in rows:
     print(f"{name:26s} {n_orb:8d} {volume:16.0f} {(energy - e_ref) * 500:24.1f} {pressure:9.2f}")
 
 # %% [markdown]
-# The basis optimised at 0.05 GPa is 71 meV per atom lower in energy than the default DZP basis, with slightly
-# less orbital volume, and 20 meV per atom lower than the default TZ2P basis, which has 44 orbitals instead
+# The basis optimised at 0.05 GPa is 40 meV per atom lower in energy than the default DZP basis, with a fifth
+# less orbital volume, and within 12 meV per atom of the default TZ2P basis, which has 44 orbitals instead
 # of 26. The total energy is variational in the basis, so lower is better. The basis optimised at 0.2 GPa is
-# 13 meV per atom above the default DZP, with a quarter less volume: at that pressure the optimiser was asked
+# 39 meV per atom above the default DZP, with 40 % less volume: at that pressure the optimiser was asked
 # to save range, and it did.
 #
-# The pressure in the last column is the stress of the crystal, not the basis pressure. The reference gives
-# zero at this lattice constant; the basis optimised at 0.2 GPa gives -2.0 GPa, which means a shorter
-# equilibrium lattice constant. Short orbitals make the energy depend on the volume of the cell in a way the
-# complete basis does not, and the training looked at energies only. Exercise 4 looks at this.
+# The pressure in the last column is the stress of the crystal, not the basis pressure. Plane waves give almost
+# zero at this lattice constant (their equilibrium is at 5.469 Å, see below) and the default bases about
+# +1 GPa; the basis optimised at 0.2 GPa gives -1.6 GPa, which means a shorter equilibrium lattice constant.
+# Short orbitals make the energy depend on the volume of the cell in a way the complete basis does not, and
+# the training looked at energies only. Exercise 4 looks at this.
 #
-# The last row differs from the third by 0.5 meV per atom. The standard generator works on a logarithmic radial
-# grid and moves each cut-off radius to a grid point, so it does not build exactly the orbitals the optimiser
-# saw (compare the volumes); in tutorial 13 this costs 6 meV per atom. For most purposes the block is good
-# enough; to reproduce the optimised numbers, pass `best_species_data` as done here.
+# The last row agrees with the third to the 0.1 meV per atom shown. The standard generator works on a
+# logarithmic radial grid and moves each cut-off radius to a grid point, so it does not build exactly the
+# orbitals the optimiser saw (compare the volumes); in tutorial 13 the difference is larger. For most purposes
+# the block is good enough; to reproduce the optimised numbers, pass `best_species_data` as done here.
 
 # %% [markdown]
 # ## Equation of state and bands against plane waves
@@ -364,23 +364,24 @@ fig.tight_layout()
 # %% [markdown]
 # The picture is less simple than the total energy suggested.
 #
-# * **Bands.** The basis optimised at 0.05 GPa brings the deviation from plane waves in the window from 77 to
-#   67 meV; the default TZ2P basis reaches 49 meV. The basis optimised at 0.2 GPa is no better than the default
-#   DZP (74 meV).
-# * **Outside the window.** Look at the lowest band at Γ in the panel of the basis optimised at 0.2 GPa: it is
-#   flat and lies about half an eV above the reference. At 0.05 GPa the same defect is smaller, and the default
-#   bases do not have it. The number in the table does not see it, the figure does.
+# * **Bands.** The lower energy does not give better bands: within the window the basis optimised at 0.05 GPa
+#   deviates from plane waves by 62 meV, the default DZP by 48 meV and the default TZ2P by 31 meV. The basis
+#   optimised at 0.2 GPa doubles the deviation of the default DZP (97 meV). The gap is closer to the plane-wave
+#   value with the optimised bases (0.627 eV at 0.05 GPa against 0.610 eV; default DZP 0.579 eV).
+# * **Outside the window.** Look at the lowest band at Γ in the panels of the optimised bases: it is flat and
+#   lies about 0.4 eV above the reference, at both pressures; the default bases do not have this defect. The
+#   number in the table does not see it, the figure does.
 # * **Equation of state.** The optimised bases give a shorter lattice constant and a larger bulk modulus than
-#   the default ones, and more so at the higher pressure (5.423 Å and 104 GPa at 0.2 GPa, against 5.469 Å and
-#   88 GPa with plane waves). In the figure their energy rises too fast on expansion, where short orbitals
-#   cannot follow the atoms. This is the same defect as the negative stress in the table further up.
-# * **The default bases are not at the plane-wave values either**: even TZ2P gives 5.459 Å and 93 GPa. Part of
-#   that offset comes from the radial grid of the orbital generator and not from the basis (0.008 Å in a test
-#   recorded in `examples/basis_optimisation/README.md`).
+#   the default ones, and more so at the higher pressure (5.430 Å and 104 GPa at 0.2 GPa, 5.459 Å and 95 GPa at
+#   0.05 GPa, against 5.469 Å and 88 GPa with plane waves). In the figure their energy rises too fast on
+#   expansion, where short orbitals cannot follow the atoms. This is the same defect as the negative stress in
+#   the table further up.
+# * **The default bases are not at the plane-wave values either**: DZP and TZ2P give 5.480 Å and 89 GPa, a
+#   lattice constant about 0.01 Å longer than with plane waves.
 #
-# So the optimisation at 0.05 GPa has bought a lower energy and somewhat better bands near the gap, at the
-# price of a slightly worse equation of state and of the bottom of the valence band. Whether that is a good
-# trade depends on what the basis is for. The basis enthalpy rewards a low energy at each training volume, not
+# So the optimisation at 0.05 GPa has bought a lower energy and a better gap, at the price of bands that
+# deviate more within the window, of the bottom of the valence band and of a stiffer equation of state.
+# Whether that is a good trade depends on what the basis is for. The basis enthalpy rewards a low energy at each training volume, not
 # the right energy differences between volumes, and nothing in it looks at bands.
 #
 # `examples/basis_optimisation` repeats this at production level for Si and SiC: optimisation without a limit

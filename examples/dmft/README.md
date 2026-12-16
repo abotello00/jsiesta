@@ -59,6 +59,11 @@ Kohn-Sham bands (the one-shot result), the number of charge cycles, and the work
 
 ## Result of the example
 
+> **Recorded on 2026-12-03 (commit c7c6c6a), not repeated since.** The generated bases changed afterwards (D-080 to
+> D-094: H2O about +22 meV, V about +100 meV per atom) and `srvo3/srvo3.fdf` now writes the Sr 5p and V 4p shells
+> explicitly (D-092). The Kohn-Sham step 0 alone gives a `t2g` band width of 2.5471 eV with the current code
+> (2026-12-15, commit 190a2a9; recorded below: 2.5500 eV).
+
 Measured on one node with 24 cores (TRIQS 3.3.1, 200000 Monte Carlo cycles per rank, `beta` = 40 /eV), 12 DMFT
 iterations on the Kohn-Sham bands followed by 10 charge cycles; 2 h 56 min, of which 2 h for the cRPA interaction.
 

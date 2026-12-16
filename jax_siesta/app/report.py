@@ -50,7 +50,8 @@ def header_lines(
 
     Algorithm:
         Formats the provenance block (``provenance_lines``), ``calc.info`` (from ``Calculation.from_fdf`` /
-        ``from_structure``), ``calc.settings_in_effect()`` and ``describe_species`` of every species.
+        ``from_structure``), ``calc.settings_in_effect()`` and ``describe_species`` of every species (with the
+        projector line, which says whether the species has spin-orbit coupling).
 
     Parameters:
         calc: The calculation about to run.
@@ -91,7 +92,7 @@ def header_lines(
             lines.append(f"  {lbl}: pseudopotential {binfo['pseudopotential']}")
         if binfo.get("source") not in (None, "generated"):
             lines.append(f"  {lbl}: basis read from {binfo['source']}")
-        lines += describe_species(sp)
+        lines += describe_species(sp, calc.config.nspin)
     return lines
 
 
@@ -533,7 +534,7 @@ def grid_cell_sampling_lines(results: Results) -> list[str]:
 
 
 def dipole_lines(results: Results) -> list[str]:
-    """The dipole moment of the cell, for cells with vacuum along at least one lattice vector.
+    r"""The dipole moment of the cell, for cells with vacuum along at least one lattice vector.
 
     Theory:
         The dipole is defined along the directions with vacuum only (``jax_siesta.observables.multipoles``); a

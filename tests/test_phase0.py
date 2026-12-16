@@ -208,8 +208,14 @@ def test_core_pytrees_and_protocols() -> None:
 def test_cpp_xla_ffi_ping_roundtrip() -> None:
     info = ffi_backend_info()
     assert info["ffi_version"] == 300
-    x = jnp.array([0.5, -1.5, 3.0, 7.25], dtype=jnp.float64)
-    y = jax.jit(ffi_ping)(x)
+    # jsiesta_ffi_ping is registered for the CPU platform only (a health check of the bridge, no CUDA kernel), and
+    # the library has no CPU-only dispatch to reuse (every other FFI target is registered for CPU and CUDA by
+    # register_grid_xc_target). Commit the input to the CPU and compile there, so that the call works whatever the
+    # default backend is (with a GPU default: "No registered implementation ... for platform CUDA", job 30625541).
+    cpu = jax.devices("cpu")[0]
+    x = jax.device_put(jnp.array([0.5, -1.5, 3.0, 7.25], dtype=jnp.float64), cpu)
+    with jax.default_device(cpu):
+        y = jax.jit(ffi_ping)(x)
     assert jnp.allclose(y, 2.0 * x + 1.0)
 
 

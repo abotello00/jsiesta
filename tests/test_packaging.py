@@ -24,7 +24,7 @@ import jax_siesta.core.ffi as ffi
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PYPROJECT = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-SI_TOTAL_EV = -229.758466  # examples/si_bulk with the development environment (jax 0.4.38, Libxc 6.2.2)
+SI_TOTAL_EV = -229.758552  # examples/si_bulk with the development environment (jax 0.12.1, Libxc 6.2.2; the same with jax 0.4.38)
 
 
 def _fake_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:

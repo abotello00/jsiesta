@@ -10,7 +10,7 @@
 # to see what the optimisation does to the orbitals of each element, and to find out with an equation of state
 # and a band structure that a lower energy is not yet a better basis.
 #
-# Run time: about a quarter of an hour on a laptop CPU.
+# Run time: about twenty minutes on a laptop CPU.
 
 # %%
 import json
@@ -85,8 +85,8 @@ print(f"\n{details['n_orb']} orbitals, extended to {details['n_orb_extended']} f
 print("seconds:", {key: round(val, 2) for key, val in timings.items()})
 
 # %% [markdown]
-# Nearly all radii have a positive slope: at this pressure the starting orbitals are longer than they are
-# worth. The largest slopes belong to the first zeta of Si 3p, the longest orbital, and to the second zetas of
+# Most radii have a positive slope (the first zetas of the s shells excepted): at this pressure the starting
+# orbitals are longer than they are worth. The largest slopes belong to the first zeta of Si 3p, the longest orbital, and to the second zetas of
 # carbon. The slopes in `V0` look small, but `V0` can move by tens of Hartree, and they are all positive: the
 # 15 Ha of the start is too strong for every shell. The slopes in `ri` are negative, so the confinement should
 # start further out. All of this is local information, valid near the starting point.
@@ -123,14 +123,14 @@ print()
 print(format_pao_basis_block(result.best_species_specs))
 
 # %% [markdown]
-# The orbitals of carbon shrink most (first zetas from 4.5 and 5.5 Bohr to 3.2 and 3.9 Bohr), those of silicon
-# less (5.3 and 6.8 to 4.9 and 5.9 Bohr). The confinement is relaxed from 15 Ha to between 1 and 7 Ha, and
-# carbon keeps a stronger one than silicon.
+# The orbitals of carbon shrink most in proportion (first zetas from 4.5 and 5.4 Bohr to 3.5 and 3.8 Bohr),
+# those of silicon less (5.4 and 6.8 to 5.1 and 5.5 Bohr). The confinement is relaxed from 15 Ha to between 1
+# and 6 Ha, and carbon keeps a stronger one than silicon.
 #
 # The optimisation was stopped by the budget, not by convergence, and the enthalpy is flat in several
-# directions: with a budget of 25 evaluations the same start gives -278.58 eV, and second-zeta radii that
-# differ from the ones above by several tenths of a Bohr. Read the parameters as one good basis, not as the
-# optimum; exercise 3 of tutorial 12 and a larger budget tell you how far they are from it.
+# directions: with an earlier version of the code, a budget of 25 evaluations ended at second-zeta radii that
+# differed from those of 31 evaluations by several tenths of a Bohr. Read the parameters as one good basis, not
+# as the optimum; exercise 3 of tutorial 12 and a larger budget tell you how far they are from it.
 
 # %%
 start_species = objective.basis_at(u0)[2]
@@ -177,13 +177,14 @@ for name, n_orb, n_edges, energy, pressure in rows:
     print(f"{name:26s} {n_orb:8d} {n_edges:16d} {(energy - e_ref) * 500:24.1f} {pressure:9.2f}")
 
 # %% [markdown]
-# The optimised basis is 65 meV per atom lower in energy than the default DZP basis, and its Hamiltonian has
-# 8 % fewer matrix elements. The default TZ2P basis is another 21 meV per atom lower, with almost three times
-# the matrix elements of a DZP basis. The stress, however, is not closer to the reference: 0.2 GPa against 2.6
-# GPa for TZ2P and 4.0 GPa for the default DZP. As in tutorial 12, the training used energies only.
+# The optimised basis is 62 meV per atom lower in energy than the default DZP basis, and its Hamiltonian has
+# 17 % fewer matrix elements. The default TZ2P basis is another 21 meV per atom lower, with almost three times
+# the matrix elements of a DZP basis. The stress, however, is not closer to the reference: 0.7 GPa against 4.3
+# GPa for TZ2P and 4.9 GPa for the default DZP (plane waves, with their larger equilibrium lattice constant of
+# 4.380 Å, also give a positive pressure at 4.36 Å). As in tutorial 12, the training used energies only.
 #
-# Rebuilding the orbitals from the block with the standard generator costs 6 meV per atom, because that
-# generator moves each radius to a point of its radial grid.
+# Rebuilding the orbitals from the block with the standard generator changes the energy by 0.8 meV per atom
+# (here it lowers it), because that generator moves each radius to a point of its radial grid.
 
 # %% [markdown]
 # ## Equation of state and bands against plane waves
@@ -265,19 +266,20 @@ fig.tight_layout()
 
 # %% [markdown]
 # Here the wider look changes the verdict. The optimised basis has the lower energy and the better gap
-# (1.362 eV against 1.364 eV with plane waves; the default DZP gives 1.263 eV), but:
+# (1.364 eV, as with plane waves; the default DZP gives 1.309 eV), but:
 #
-# * the bands within 5 eV of the Fermi level deviate by 88 meV from the reference, against 47 meV for the
-#   default DZP basis and 19 meV for TZ2P; the figure shows that the conduction bands are responsible;
-# * the lattice constant is 0.02 Å too short and the bulk modulus 18 % too large (248 GPa against 211 GPa),
-#   where the default DZP basis is within 0.002 Å and 3 %. On expansion the energy rises too fast, because the
+# * the bands within 5 eV of the Fermi level deviate by 102 meV from the reference, against 29 meV for the
+#   default DZP basis and 15 meV for TZ2P; the figure shows that the conduction bands are responsible;
+# * the lattice constant is 0.017 Å too short and the bulk modulus 19 % too large (250 GPa against 211 GPa),
+#   where the default DZP basis is within 0.01 Å and 2 %. On expansion the energy rises too fast, because the
 #   short orbitals of this basis cannot follow the atoms.
 #
 # A basis pressure of 0.2 GPa is too high for this material: it buys a low energy at the training volumes and
 # fewer matrix elements with a wrong dependence on the volume. The production run in
 # `examples/basis_optimisation` does both materials at 0.05 and 0.2 GPa, converged to 5 meV in the enthalpy.
-# At 0.05 GPa the bands of SiC deviate by 28 meV and the bulk modulus is 6 % too large; at 0.2 GPa it confirms
-# what is seen here. The lesson of both tutorials: optimise with the basis enthalpy, then judge by the
+# There (recorded before the changes of the basis generator of decisions D-080 to D-094) the bands of SiC
+# deviate by 28 meV at 0.05 GPa and the bulk modulus is 6 % too large; at 0.2 GPa it confirms what is seen
+# here. The lesson of both tutorials: optimise with the basis enthalpy, then judge by the
 # quantities you need, and choose the pressure by that judgement.
 #
 # ## Exercises

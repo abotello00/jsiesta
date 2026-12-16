@@ -80,6 +80,12 @@
 - **Local RI exchange (D-094):** `HFX.Method LocalRI` (opt-in, `hfx/local_ri.py`, `cpp/src/lri.cpp`), energies
   only; good for molecules (0.2 meV per atom), bulk Si 4.7 meV per atom off; `python -m
   jax_siesta.testing.bench_hfx`. Open: forces, auxiliary functions beyond L = 4, screening in the contraction.
+- **Spin-orbit projectors (D-095):** nspin 8 uses the lj projectors of the PSML or ion file on every route, other
+  modes the scalar set (`select_psml_set`); spin-orbit without lj projectors and `spin-orbit+onsite` are input
+  errors. Before D-095 spin-orbit with a generated basis could run without coupling; earlier spin-orbit numbers
+  with generated bases are suspect. Bi atom against SIESTA: spin-orbit energy within 1e-5 eV.
+- **Docs:** tutorials and examples executed with 190a2a9 (2026-12-15); checks made by hand are described in
+  `docs/development/validation_runs.rst`.
 - **Review plan:** Phases 0 to 3 done (D-079 to D-094).
 
 ## Hybrid functionals (branch `feature/hybrid-functionals`, D-055 to D-058)
@@ -120,7 +126,7 @@
   `tests/test_downfold_charge.py`, `examples/dmft`): Kohn-Sham step in jsiesta, DMFT step in TRIQS/CTHYB, coupled
   by files. SrVO3 `t2g` on Snellius (`reports/downfold/csc_run1`): `Z` 0.58, cycle converged to solver noise, effect
   of charge self-consistency small (band width +3.6 meV). TRIQS 3.3.1 environment on Snellius:
-  `/home/abotello/triqs33env` with `/home/abotello/.TRIQS/share/triqs/triqsvars.sh`; start it with `mpirun`, not
+  `~/triqs33env` with `~/.TRIQS/share/triqs/triqsvars.sh`; start it with `mpirun`, not
   `srun`. Model files checked with TRIQS (D-071). Open: total energy, double counting, entangled bands.
 - Stage 8 result (`tests/test_downfold_model.py`, tutorial `docs/tutorials/10_effective_model.py`): one call
   `Results.downfold(orbitals, bands=...)` (`jax_siesta/downfold/model.py`) or `%block Downfold.Orbitals` in the
@@ -168,7 +174,7 @@
 
 ## Environment
 
-- `.venv` (Python 3.11) from `requirements-dev.txt`: jax/jaxlib 0.4.38, numpy 2.2.6, scipy 1.14.1, spglib 2.8.0,
+- `.venv` (Python 3.12 since D-097; the old 3.11 one is kept as `.venv-py311`) from `requirements-dev.txt`: jax/jaxlib 0.12.1, numpy 2.2.6, scipy 1.15.3, spglib 2.8.0,
   mcp 1.27, sphinx 8.2.3, ruff 0.15.7, mypy 2.4.1, dftd3 1.7.0 (optional extra `[dispersion]`), myst-nb 1.4.0,
   jupytext 1.19.7, matplotlib 3.11.2 (documentation notebooks). The package is installed in editable mode (`jsiesta` script).
 - `make ffi` builds `cpp/build/libjsiesta_ffi` with Libxc from `LIBXC_ROOT` (else `/opt/etsf`); releases 5.1 to 7.x
@@ -281,8 +287,12 @@
 - **Restart-file exchange with SIESTA not measured:** `test_siesta_reads_jsiesta_files_and_jsiesta_reads_siesta_files`
   needs `siesta_bin` and `pseudodojo_sr_pbe_dir`; it has never run. `nspin` 4 and 8 file conventions are checked only
   against a transcription of `diag3k`.
-- **A100 reference replay:** the SIESTA-parity tests have not been replayed on the GPU against a reference cache
-  (`make refs-cache`).
+- **A100 check of 190a2a9 (D-096):** results agree with the CPU; record in `reports/perf/job30625541/`. On Snellius
+  remove the CUDA module's directories from `LD_LIBRARY_PATH` after the build, or every cuSolver call fails
+  (`docs/development/validation_runs.rst`). jax 0.4.38 compiles the first force call twice as slowly as
+  0.12.1; the pin moved to 0.12.1 (D-097). The Snellius budget of the project was reported low on 2026-12-15.
+- **Tests that never run on the laptop:** the Co parity tests (`co_hcp`, `co_afm`) need a SIESTA cache, the
+  PseudoDojo set and the Co pilot directory; D-091 moved them over their bounds unnoticed (widened in D-096).
 
 - **Native-basis runs vs SIESTA not measured (D-053):** the same `.fdf` + PSML in both codes
   (`test_same_fdf_input_in_siesta_and_jsiesta`), and the SIESTA-format text files against SIESTA's own.

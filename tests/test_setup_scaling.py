@@ -8,6 +8,7 @@ placed at their sorted position) must give bitwise identical arrays.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
@@ -26,6 +27,7 @@ from jax_siesta.grid.mesh import _pack_basis_grid_buffers, rhoofd_differentiable
 from jax_siesta.integrals import TwoCenterEvaluator
 from jax_siesta.species import PSMLBasisLoader, build_sparse_pattern
 from jax_siesta.species.psml import _expand_ranges, _triplet_keys
+from device_equality import assert_bitwise_on_cpu, on_gpu
 
 jax.config.update("jax_enable_x64", True)
 PSML_DIR = Path(__file__).resolve().parent / "fixtures" / "psml"
@@ -282,6 +284,11 @@ def _kernels(st, basis, pattern, mesh) -> dict[str, np.ndarray]:  # noqa: ANN001
 
 
 @needs_plan_revision_2
+@pytest.mark.skipif(
+    on_gpu(),
+    reason="checks the bitwise determinism of the CPU OpenMP owner-computes kernels across OMP_NUM_THREADS; with a GPU "
+    "default backend the CUDA kernels run instead (atomicAdd accumulation, no fixed summation order, no OpenMP threads)",
+)
 def test_mesh_kernels_do_not_depend_on_the_thread_count() -> None:
     """rhoofd, vmat and the DM part of dfscf are bitwise equal for 1, 2, 3 and 8 threads (owner-computes)."""
     st, basis, pattern = _si8(0.001)
@@ -319,7 +326,10 @@ np.savez({out!r}, **res)
 def _kernels_in_subprocess(tmp_path: Path, env: dict[str, str]) -> dict[str, np.ndarray]:
     out = tmp_path / "res.npz"
     code = _SUBPROCESS.format(tests=str(Path(__file__).resolve().parent), out=str(out))
-    subprocess.run([sys.executable, "-c", code], check=True, env={**os.environ, **env}, timeout=600)
+    # Allocate device memory on demand: the parent test process may already hold a preallocated XLA pool on the GPU
+    # (A100 job 30625541: the subprocesses ran out of device memory without this); no effect on the CPU.
+    full_env = {**os.environ, "XLA_PYTHON_CLIENT_PREALLOCATE": "false", **env}
+    subprocess.run([sys.executable, "-c", code], check=True, env=full_env, timeout=600)
     with np.load(out) as f:
         return {k: f[k] for k in f.files}
 
@@ -333,8 +343,12 @@ def test_hashed_block_table_and_generic_plan_agree_with_the_atom_block_plan(tmp_
     hashed = _kernels_in_subprocess(tmp_path, {"JSIESTA_GRID_DENSE_BLOCK_LIMIT": "0"})
     generic = _kernels_in_subprocess(tmp_path, {"JSIESTA_GRID_FORCE_GENERIC": "1"})
     for key in ref:
-        assert np.array_equal(hashed[key], ref[key]), key
         scale = np.max(np.abs(ref[key]))
+        # Bitwise on the CPU. On the GPU a hashed table makes the CUDA plan fall back to its per-edge kernel, another
+        # summation order (with atomics), so the two agree to rounding only: the same bound as the generic path below.
+        # The A100 run (reports/perf/job30625541) failed on rho without printing the size of the difference; whole
+        # runs there, GPU hashed against GPU dense, differed by 1.1e-13 eV and 1.3e-12 eV/Ang (H2O).
+        assert_bitwise_on_cpu(hashed[key], ref[key], gpu_atol=1e-10 * scale, err_msg=key)
         # summation order differs; the cell gradient sums terms much larger than itself (5.8e-12 of the largest
         # element seen for Si8)
         np.testing.assert_allclose(generic[key], ref[key], rtol=0, atol=1e-10 * scale, err_msg=key)
@@ -344,6 +358,27 @@ def _status_mib(field: str) -> float:
     m = re.search(rf"^{field}:\s+(\d+)\s+kB", Path("/proc/self/status").read_text(), flags=re.M)
     assert m is not None
     return int(m.group(1)) / 1024.0
+
+
+_PEAK_SUBPROCESS = """
+import json, sys
+from pathlib import Path
+sys.path.insert(0, {tests!r})
+import jax, jax.numpy as jnp
+import test_setup_scaling as t
+from jax_siesta.grid import choose_mesh_dimensions
+st, basis, pattern = t._si8(0.0037)
+mesh = choose_mesh_dimensions(st.cell, 100.0)
+packed = t._pack_basis_grid_buffers(basis, pattern)
+dm = jnp.ones((1, pattern.n_edges)) * 1e-3
+jax.block_until_ready(t.rhoofd_differentiable(dm, st.positions, st.cell, packed, mesh, 1))
+moved = st.positions + 1e-6
+jax.block_until_ready(moved)
+rss0 = t._status_mib("VmRSS")
+Path("/proc/self/clear_refs").write_text("5")
+jax.block_until_ready(t.rhoofd_differentiable(dm, moved, st.cell, packed, mesh, 1))
+print(json.dumps({{"peak": t._status_mib("VmHWM") - rss0, "kept": t._status_mib("VmRSS") - rss0}}))
+"""
 
 
 @needs_plan_revision_2
@@ -357,17 +392,13 @@ def test_grid_plan_build_peak_memory_is_bounded_by_the_plan() -> None:
     a factor 2 and an absolute margin against allocator noise; the previous build (per-entry records of 112 bytes per
     orbital value next to the plan) peaked at 7 to 8 times the kept plan and fails it.
     """
-    st, basis, pattern = _si8(0.0037)
-    mesh = choose_mesh_dimensions(st.cell, 100.0)
-    packed = _pack_basis_grid_buffers(basis, pattern)
-    dm = jnp.ones((1, pattern.n_edges)) * 1e-3
-    jax.block_until_ready(rhoofd_differentiable(dm, st.positions, st.cell, packed, mesh, 1))
-    moved = st.positions + 1e-6
-    jax.block_until_ready(moved)
-    rss0 = _status_mib("VmRSS")
-    Path("/proc/self/clear_refs").write_text("5")
-    jax.block_until_ready(rhoofd_differentiable(dm, moved, st.cell, packed, mesh, 1))
-    peak = _status_mib("VmHWM") - rss0
-    kept = _status_mib("VmRSS") - rss0
+    # Measured in a new process: in a process that has run other tests the allocator hands the plan memory that was
+    # freed before, the resident size then does not grow and nothing is measured (seen in a full run with jax 0.12.1:
+    # kept 0.5 MiB).
+    code = _PEAK_SUBPROCESS.format(tests=str(Path(__file__).resolve().parent))
+    env = {**os.environ, "XLA_PYTHON_CLIENT_PREALLOCATE": "false"}
+    out = subprocess.run([sys.executable, "-c", code], check=True, env=env, timeout=600, capture_output=True, text=True)
+    res = json.loads(out.stdout.strip().splitlines()[-1])
+    peak, kept = res["peak"], res["kept"]
     assert kept > 5.0, kept  # the plan was built here
     assert peak <= 2.0 * kept + 64.0, (peak, kept)

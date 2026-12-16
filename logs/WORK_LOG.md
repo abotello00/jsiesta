@@ -805,3 +805,18 @@
   per atom off for bulk Si, no forces; four-centre route remains the default.
 - Full suite on the tree with D-092 to D-094: 648 passed, 46 skipped, 1 expected failure; Sphinx, ruff, mypy clean.
   Not committed.
+- Tutorials 01 to 10, 12, 13, the quickstart and the examples executed again with commit 190a2a9; conclusions of
+  tutorial 12 changed (optimised Si basis at 0.05 GPa now 12 meV per atom above TZ2P, band rms worse than DZP).
+  New user-guide pages: effective models, hybrid functionals, basis optimisation, spin; `validation_runs` for the
+  checks made by hand (TRIQS, HONPAS, GPU).
+- Spin-orbit ran without coupling for some PSML files; projector set now chosen by the spin mode (D-095).
+- GPU check on Snellius (jobs 30618290, 30618291, 30622470): build and CPU against GPU agree; tests calling
+  cuSolver fail in the new environment; open.
+- Full suite on the tree with D-095, the executed tutorials and the new pages: 654 passed, 46 skipped, 1 expected
+  failure; Sphinx, ruff, mypy clean. Not committed.
+- GPU failures on Snellius traced to the environment: the cuSolver of the CUDA module on LD_LIBRARY_PATH against
+  the one of the pip packages (job 30622470: 28 of 28 in the CUDA test file without the module libraries).
+- GPU check of 190a2a9 on an A100 in the corrected environment (D-096): results agree with the CPU; eight tests
+  failed by construction on the GPU and were rewritten (`tests/device_equality.py`); two Co parity tests that
+  only run with external references fail since D-091, bounds widened. Working tree rerun on the GPU: passes (305 tests of the rest of the suite not rerun there).
+- Development environment moved to jax 0.12.1, Python 3.12, scipy 1.15.3 (D-097).

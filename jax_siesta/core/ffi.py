@@ -31,7 +31,7 @@ import jax
 try:
     from jax import ffi as _jax_ffi  # type: ignore[attr-defined]
 except ImportError:
-    from jax.extend import ffi as _jax_ffi  # type: ignore[no-redef]
+    from jax.extend import ffi as _jax_ffi  # type: ignore[no-redef,attr-defined,unused-ignore]
 
 
 _REGISTERED_TARGETS: set[str] = set()

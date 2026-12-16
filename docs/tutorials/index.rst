@@ -17,7 +17,7 @@ The tutorials live in ``docs/tutorials`` of the repository, each in two forms wi
 
 They need jsiesta installed with its compiled library (:doc:`../getting_started/installation`) and
 ``matplotlib``. The pseudopotentials are the PseudoDojo PBE files in ``examples/pseudos``. Tutorials 1 to 10 run on a
-laptop CPU in one to four minutes each and use less than 1.5 GB of memory.
+laptop CPU (8 threads) in a quarter of a minute to five minutes each and use at most 3 GB of memory.
 
 .. list-table::
    :header-rows: 1
@@ -97,7 +97,8 @@ Suggested paths
 A note on the numbers
 ---------------------
 
-The outputs shown were produced on a laptop CPU with the pseudopotentials of ``examples/pseudos``. Your numbers
+The outputs shown were produced on a laptop CPU with the pseudopotentials of ``examples/pseudos``; the notebooks
+were last executed on 2026-12-15 (commit 190a2a9, tutorial 11 excepted: see its page). Your numbers
 should agree to the digits shown, up to small differences in the last digits between machines. The tutorials use
 parameters chosen to run quickly; tutorial 2 shows how to check whether they are converged enough for your
 purpose.

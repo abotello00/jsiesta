@@ -28,7 +28,7 @@ REFS_CACHE_TESTS := tests/test_siesta_parity.py tests/test_na_pair_exact.py test
 .PHONY: venv ffi lint typecheck docs tutorials features bench kg kg-results test test-refs refs-cache check clean
 
 venv:
-	uv venv --python 3.11 .venv
+	uv venv --python 3.12 .venv
 	uv pip install --python $(PY) -r requirements-dev.txt
 	uv pip install --python $(PY) --no-deps -e .
 

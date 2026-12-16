@@ -19,8 +19,9 @@ jsiesta si.fdf --pseudo-dir ../pseudos > si.out      # an .fdf input and <Label>
 ```
 
 The run prints a SIESTA-style report (basis, SCF table, energies, forces, stress) and writes `si.XV`, `si.DM`,
-`si.FA`, `si.EIG`, `si.bands` and `si.json`. Input keywords that jsiesta does not use are listed in a warning, never
-dropped silently. The same calculation from Python:
+`si.FA`, `si.EIG`, `si.bands` and `si.json`. Input options that jsiesta cannot honour, and labels that look misspelt,
+stop the run with a list of them (`--ignore-unsupported` continues without them); other unused labels are listed in
+a warning. Nothing is dropped silently. The same calculation from Python:
 
 ```python
 import jax_siesta as js
@@ -107,10 +108,10 @@ by editing the core kernels.
 ## Development quick start
 
 ```bash
-make venv          # .venv from requirements-dev.txt (uv, Python 3.11), editable install
+make venv          # .venv from requirements-dev.txt (uv, Python 3.12), editable install
 make ffi           # cpp/build/libjsiesta_ffi with Libxc (LIBXC_ROOT, CMake package or pkg-config)
 make check         # ruff, mypy, Doxygen + Sphinx -W, knowledge graph, pytest with JUnit XML in reports/
-make tutorials     # execute docs/tutorials/*.py into notebooks (about 55 minutes on a laptop, 40 of them for 12 and 13)
+make tutorials     # execute docs/tutorials/*.py into notebooks (about an hour on a laptop, 48 minutes of it for 12 and 13)
 make features      # regenerate the "What it does" table from docs/features.toml
 
 # the case runner used by the validation manifests: energies, forces and stress go to observables.json
@@ -136,8 +137,8 @@ JAX_ENABLE_X64=True .venv/bin/python jax_siesta/testing/run_case.py case.json \
 from jax_siesta.io import read_dm, read_nc_restart, structure_from_xv, write_restart_files
 
 structure = structure_from_xv("si.XV", template=structure)       # cell and positions from SIESTA
-dm0 = read_dm("si.DM", pattern, config.nspin)                    # any nsc, any sparsity pattern, any spin mode
-dm0, h0, ef = read_nc_restart("si.nc", pattern, config.nspin)    # DM and H (Hartree) from a CDF.Save file
+dm0 = read_dm("si.DM", pattern, config.nspin, basis=basis)       # any nsc, any sparsity pattern, any spin mode
+dm0, h0, ef = read_nc_restart("si.nc", pattern, config.nspin, basis=basis)  # DM and H (Hartree) from CDF.Save
 state, mesh = run_scf(structure, basis, pattern, two_center, kmesh, config, initial_dm=dm0, initial_h=h0)
 write_restart_files("out", "si", structure, basis, pattern, two_center.overlap, state, config)
 ```

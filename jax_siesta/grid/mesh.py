@@ -38,7 +38,7 @@ import numpy as np
 try:
     from jax import ffi as _jax_ffi  # type: ignore[attr-defined]
 except ImportError:
-    from jax.extend import ffi as _jax_ffi  # type: ignore[no-redef]
+    from jax.extend import ffi as _jax_ffi  # type: ignore[no-redef,attr-defined,unused-ignore]
 
 from jax_siesta.core.ffi import register_grid_xc_target
 from jax_siesta.core.types import BasisData, SparsePattern, Structure
@@ -492,7 +492,7 @@ def _orb_grid_scatter_differentiable(
         res: tuple[jax.Array, jax.Array, jax.Array, tuple[jax.Array, ...]], v_cot: jax.Array
     ) -> tuple[jax.Array, jax.Array, jax.Array]:
         dm_e, pos, c, stat = res
-        return bwd_call(dm_e, v_cot, pos, c, *stat, n1=n1, n2=n2, n3=n3, nspin=nspin)
+        return bwd_call(dm_e, v_cot, pos, c, *stat, n1=n1, n2=n2, n3=n3, nspin=nspin)  # type: ignore[return-value,unused-ignore]
 
     _scatter.defvjp(_scatter_fwd, _scatter_bwd)
     return _scatter(dm_edges, positions, cell)
@@ -641,7 +641,7 @@ def tau_core_grid_differentiable(
 
     @jax.custom_vjp
     def _tc(pos: jax.Array, c: jax.Array) -> jax.Array:
-        return fwd_call(pos, c, *static_args, n1=n1, n2=n2, n3=n3)
+        return fwd_call(pos, c, *static_args, n1=n1, n2=n2, n3=n3)  # type: ignore[return-value,unused-ignore]
 
     def _tc_fwd(pos: jax.Array, c: jax.Array):
         return _tc(pos, c), (pos, c, static_args)
@@ -715,7 +715,7 @@ def neutral_atom_grid_differentiable(
 
     @jax.custom_vjp
     def _na(pos: jax.Array, c: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array]:
-        return fwd_call(pos, c, *static_args, n1=n1, n2=n2, n3=n3)
+        return fwd_call(pos, c, *static_args, n1=n1, n2=n2, n3=n3)  # type: ignore[return-value,unused-ignore]
 
     def _na_fwd(pos: jax.Array, c: jax.Array):
         outs = _na(pos, c)

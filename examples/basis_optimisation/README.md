@@ -7,6 +7,11 @@ convergence threshold of 5 meV per cell, at two basis pressures. The result is t
 used for: the equation of state and the bands, against plane-wave calculations (ABINIT) with the same PSML
 pseudopotential files.
 
+> **Not recomputed since 2026-12-04** (commit a09189f, before decisions D-080 to D-094). The orbital generator was
+> aligned with SIESTA 5 afterwards and the energies of generated bases moved several times (H2O about +22 meV, V
+> about +100 meV per atom, Si below a meV per cell; D-083, D-091, D-092), so a new run gives other numbers.
+> Tutorials 12 and 13 run a reduced version with the current code.
+
 ## Files
 
 | File | Purpose |

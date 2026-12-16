@@ -282,7 +282,7 @@ reachable, and it is a prerequisite for measuring anything at 512 atoms and abov
 - The kernel breakdown exists for 8, 32 and 64 atoms; B1's scaling beyond that is extrapolated from the linear trend
   of the whole iteration (measured up to the largest A100 size run).
 - The dense-eigensolver benchmark uses random matrices; real H and S have the same cost for a dense solver.
-- The cluster ran jax 0.12.1, the local pin is 0.4.38; the cluster stack was used for all numbers here.
+- The cluster ran jax 0.12.1, the local pin was 0.4.38 then (0.12.1 since D-097); the cluster stack was used for all numbers here.
 
 ## 8. Reproduction
 

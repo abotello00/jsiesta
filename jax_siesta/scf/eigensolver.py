@@ -684,7 +684,9 @@ def _density_from_states(
 
         def _body(carry: tuple[jax.Array | None, jax.Array | None], xs: tuple[jax.Array, ...]) -> tuple[Any, None]:
             dm_c, edm_c = _one(*xs)
-            return (None if dm_c is None else carry[0] + dm_c, None if edm_c is None else carry[1] + edm_c), None
+            dm_acc = None if dm_c is None or carry[0] is None else carry[0] + dm_c
+            edm_acc = None if edm_c is None or carry[1] is None else carry[1] + edm_c
+            return (dm_acc, edm_acc), None
 
         rest = (kp_c[1:], states.evecs[1:], states.w_occ[1:], states.evals[1:])
         first, _ = jax.lax.scan(_body, first, rest)

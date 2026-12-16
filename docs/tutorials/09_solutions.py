@@ -4,7 +4,7 @@
 # Worked solutions for one exercise of each of tutorials 3 to 8. Try the exercise first: the solutions use
 # nothing beyond what the tutorials introduce.
 #
-# Run time: about four minutes.
+# Run time: about three minutes.
 
 # %%
 from pathlib import Path
@@ -53,9 +53,9 @@ for size in ("SZ", "DZP", "TZP"):
     print(f"{size:4s}  a0 = {a0:.4f} Ang   B0 = {b0:6.1f} GPa")
 
 # %% [markdown]
-# The minimal basis gives a lattice constant 0.17 Å too large and a crystal that is much too soft: its
-# orbitals cannot adapt to the solid. From DZP on, the changes (0.004 Å, 2 GPa) are small compared with the
-# error of the functional itself (about 0.04 Å against experiment).
+# The minimal basis gives a lattice constant 0.16 Å larger than DZP and a crystal that is much too soft: its
+# orbitals cannot adapt to the solid. From DZP on, the changes (0.003 Å, 0.5 GPa) are small compared with the
+# error of the functional itself (about 0.05 Å against experiment).
 
 # %% [markdown]
 # ## Tutorial 4, exercise 1: the bands of graphene
@@ -95,7 +95,8 @@ print("bands 4 and 5 at K relative to the Fermi level (eV):", np.round(at_k[3:5]
 
 # %%
 def h2(d):
-    return js.make_structure(np.eye(3) * 6.0, ["H", "H"], [[3.0 - d / 2.0, 3.0, 3.0], [3.0 + d / 2.0, 3.0, 3.0]])
+    # 7 Ang: an H atom reaches 2.8 Ang (orbitals, neutral-atom potential); a smaller box lets the images interact.
+    return js.make_structure(np.eye(3) * 7.0, ["H", "H"], [[3.5 - d / 2.0, 3.5, 3.5], [3.5 + d / 2.0, 3.5, 3.5]])
 
 
 calc = js.Calculation.from_structure(
@@ -122,7 +123,7 @@ fig.tight_layout()
 
 # %% [markdown]
 # PBE gives a bond slightly longer than experiment. The well is visibly asymmetric (steeper on the short
-# side), which is why a cubic is fitted. Without `split_norm_h=0.5` the same calculation gives 0.777 Å: the
+# side), which is why a cubic is fitted. Without `split_norm_h=0.5` the same calculation gives 0.775 Å: the
 # default second zeta of hydrogen is too extended (tutorial 7).
 
 # %% [markdown]
@@ -172,7 +173,7 @@ print("total:", round(float(populations.sum()), 6))
 # %% [markdown]
 # The sign is the opposite of what electronegativity suggests: the oxygen comes out *positive*. Mulliken
 # analysis divides the density by basis function, not by position in space, and the hydrogen orbitals of this
-# basis are long (4.7 Bohr, more than twice the bond length), so they describe density that physically sits
+# basis are long (5.2 Bohr, more than twice the bond length), so they describe density that physically sits
 # on the oxygen. This is a known weakness of Mulliken populations with extended basis sets. They depend strongly
 # on the basis (try `SZ`, and `split_norm_h=0.5`) and are useful for comparing similar systems within one
 # basis, not as absolute charges.

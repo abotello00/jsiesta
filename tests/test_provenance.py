@@ -147,6 +147,9 @@ def test_threads_flag_is_applied_before_the_library_loads(tmp_path: Path) -> Non
     )
     env = {k: v for k, v in os.environ.items() if k not in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS")}
     env[CACHE_ENV] = "off"
+    # The subprocess runs in tmp_path: put the repository first on its path, so that it imports this checkout's
+    # jax_siesta whether or not the package is installed (A100 job 30625541: not installed, ModuleNotFoundError).
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(REPO_ROOT), os.environ.get("PYTHONPATH")) if p)
     res = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env, cwd=tmp_path,
                          timeout=300, check=False)
     result = [ln for ln in res.stdout.splitlines() if ln.startswith("RESULT")]

@@ -114,21 +114,121 @@ def _parse_ion_xml_two_col(radfunc_el: ET.Element | None) -> tuple[np.ndarray, n
     return pts[:, 0], pts[:, 1]
 
 
-def _select_nonlocal_block(
-    root: ET.Element,
-    prefer_lj: bool = False,
-) -> ET.Element | None:
-    """Select the canonical ``<nonlocal-projectors>`` block from PSML v1.0/v1.1."""
-    blocks = root.findall("nonlocal-projectors")
-    if not blocks:
-        return None
-    if len(blocks) == 1:
-        return blocks[0]
-    target_set = "lj" if prefer_lj else "scalar_relativistic"
-    for blk in blocks:
-        if blk.get("set", "").lower() == target_set:
-            return blk
-    return blocks[0]
+# Sets of a PSML file that hold a complete operator without j dependence, in the order of preference.
+_SCALAR_SETS = ("scalar_relativistic", "non_relativistic", "spin_average", "")
+# Sets that are only parts of an operator (the spin-orbit or spin-difference term): never used alone.
+_PARTIAL_SETS = ("spin_orbit", "spin_difference", "up", "down")
+
+
+def _is_j_dependent(block: ET.Element, child: str) -> bool:
+    """Whether a ``<nonlocal-projectors>`` / ``<semilocal-potentials>`` block holds ``j``-dependent (lj) entries."""
+    if block.get("set", "").lower() == "lj":
+        return True
+    # any entry with j (an s channel may be written without j=1/2, as in the synthetic Co fixture)
+    return any(e.get("j") is not None for e in block.findall(child))
+
+
+def select_psml_set(root: ET.Element, tag: str, spin_orbit: bool) -> tuple[ET.Element | None, str]:
+    r"""Choose the ``<nonlocal-projectors>`` or ``<semilocal-potentials>`` block of a PSML file for a spin mode.
+
+    Theory:
+        A fully relativistic PSML file (``relativity="dirac"``) may carry several sets: ``scalar_relativistic``
+        (the :math:`j`-average), ``spin_orbit`` (only the spin-orbit difference, not a complete operator) and
+        ``lj`` (one projector or potential per :math:`l, j = l \pm 1/2`). Spin-orbit coupling needs the ``lj``
+        set; every other spin mode needs a set without :math:`j` dependence. The order of the blocks in the file
+        carries no meaning.
+
+    Algorithm:
+        A block is ``j``-dependent when its ``set`` is ``lj`` or any entry has a ``j`` attribute (the synthetic
+        test fixtures label such a block ``spin_orbit`` and write the ``s`` channel without ``j``). With ``spin_orbit`` the first ``j``-dependent block is
+        returned, else the first complete set without ``j`` (``scalar_relativistic``, ``non_relativistic``,
+        ``spin_average``, unlabelled). Without ``spin_orbit`` the preference is reversed: a set without ``j``,
+        else the ``j``-dependent one (the caller averages it over ``j``). ``spin_orbit`` / ``spin_difference`` /
+        ``up`` / ``down`` sets without ``j`` are never returned.
+
+    Parameters:
+        root: ``<psml>`` element (namespaces stripped).
+        tag: ``"nonlocal-projectors"`` or ``"semilocal-potentials"``.
+        spin_orbit: Whether the run has spin-orbit coupling (``nspin`` 8).
+
+    Returns:
+        ``(block, kind)`` with ``kind`` ``"lj"`` (``j``-dependent), the set name of a block without ``j``
+        (``"scalar_relativistic"``...; ``"unlabelled"`` without a ``set`` attribute), or ``(None, "none")``.
+
+    Invariants:
+        - The result does not depend on the order of the blocks in the file.
+        - With ``spin_orbit`` a ``j``-dependent block is returned whenever the file has one; without it, a block
+          without ``j`` whenever the file has one.
+
+    SIESTA Mapping:
+        ``get_psml_kbprojs`` in ``atom.F`` (``ps_Projector_Filter`` with ``SET_LJ`` when ``lj_projs``, i.e.
+        ``spin%SO_offsite``, else ``SET_SREL`` / ``SET_NONREL`` / ``SET_SPINAVE``) and ``m_ncps_translators``
+        for the semilocal potentials. SIESTA stops where this returns a ``j``-dependent block for a run without
+        spin-orbit (no scalar-relativistic projectors) and where it returns no ``j``-dependent block for a
+        spin-orbit run; those decisions are left to the caller.
+    """
+    child = "proj" if tag == "nonlocal-projectors" else "slps"
+    blocks = root.findall(tag)
+    lj = [b for b in blocks if _is_j_dependent(b, child)]
+    scalar = [b for b in blocks if b not in lj and b.get("set", "").lower() not in _PARTIAL_SETS]
+    scalar.sort(key=lambda b: _SCALAR_SETS.index(b.get("set", "").lower()) if b.get("set", "").lower() in _SCALAR_SETS else len(_SCALAR_SETS))
+    first, second = (lj, scalar) if spin_orbit else (scalar, lj)
+    for group in (first, second):
+        if group:
+            blk = group[0]
+            if blk in lj:
+                return blk, "lj"
+            return blk, blk.get("set", "").lower() or "unlabelled"
+    return None, "none"
+
+
+def psml_relativistic_content(psml_path: str | Path) -> dict[str, Any]:
+    r"""What a PSML file offers for spin-orbit coupling: its relativity and its projector and potential sets.
+
+    Theory:
+        Spin-orbit coupling (``nspin`` 8) is taken from ``j``-dependent Kleinman-Bylander projectors. A file is
+        fully relativistic (``relativity="dirac"``) or not; a fully relativistic file may still lack the ``lj``
+        projectors (only semilocal potentials, or only the ``scalar_relativistic`` and ``spin_orbit`` sets), and
+        then jsiesta cannot honour a spin-orbit run with it.
+
+    Algorithm:
+        Parses the XML and classifies the ``<nonlocal-projectors>`` and ``<semilocal-potentials>`` blocks as in
+        :func:`select_psml_set`.
+
+    Parameters:
+        psml_path: PSML file.
+
+    Returns:
+        A dict with the keys ``relativity`` (str), ``projector_sets`` and ``semilocal_sets`` (tuples of set
+        names), ``has_lj_projectors`` and ``fully_relativistic`` (bool); a set is named ``"lj"`` when it is
+        ``j``-dependent. ``fully_relativistic`` is true for ``relativity="dirac"`` or any ``lj`` /
+        ``spin_orbit`` set.
+
+    Invariants:
+        Reads the file only; never raises for a well-formed PSML file.
+
+    SIESTA Mapping:
+        ``ps_PseudoAtomSpec_Get(relativity=...)`` and the set filters of libpsml used in ``atom.F``.
+    """
+    root = ET.fromstring(Path(psml_path).read_bytes())
+    _strip_xml_namespaces(root)
+    spec = root.find("pseudo-atom-spec")
+    relativity = (spec.get("relativity", "") if spec is not None else "").lower()
+
+    def names(tag: str, child: str) -> tuple[str, ...]:
+        return tuple(
+            "lj" if _is_j_dependent(b, child) else (b.get("set", "").lower() or "unlabelled") for b in root.findall(tag)
+        )
+
+    proj = names("nonlocal-projectors", "proj")
+    semi = names("semilocal-potentials", "slps")
+    return {
+        "relativity": relativity,
+        "projector_sets": proj,
+        "semilocal_sets": semi,
+        "has_lj_projectors": "lj" in proj,
+        "fully_relativistic": relativity == "dirac" or any(s in ("lj", "spin_orbit") for s in proj + semi),
+    }
 
 
 def _radial_hartree_potential(r: np.ndarray, rho: np.ndarray) -> np.ndarray:
@@ -331,16 +431,24 @@ class PSMLBasisLoader:
             symbol: Element/species label (e.g. ``"Si"``, ``"Co"``).
             psml_path: Path to ``.psml`` XML pseudopotential file.
             ion_path: Optional path to ``.ion.json`` PAO radial basis table.
-            **kwargs: Optional ``rcut_bohr`` or ``zeta_count`` overrides when generating PAOs.
+            **kwargs: Optional ``rcut_bohr`` or ``zeta_count`` overrides when generating PAOs;
+                ``prefer_lj_projectors`` (spin-orbit run): the ``j``-dependent projectors of the ``.ion.xml`` file
+                when it has them, else the ``lj`` set of the PSML file (:func:`select_psml_set`, independent of
+                the order of its blocks), else the ``.ion.xml`` projectors without ``j``. Without it the
+                ``.ion.xml`` projectors are used when present (``lj`` ones are averaged over ``j`` by
+                ``build_basis``), else the set of the PSML file without ``j`` (or its ``lj`` set).
 
         Returns:
             Immutable ``SpeciesData`` PyTree.
 
         Invariants:
-            Raises ``ValueError`` if ``psml_path`` ends with ``.psf`` or lacks ``<psml>``.
+            - Raises ``ValueError`` if ``psml_path`` ends with ``.psf`` or lacks ``<psml>``, or when the file has
+              only semilocal potentials and no ``.ion.xml`` projectors (the nonlocal part would be zero).
+            - ``has_spin_orbit`` is true exactly when the projectors taken are ``j``-dependent.
 
         SIESTA Mapping:
-            Replaces ``read_psml`` and ``read_ion`` in ``m_psml_parse`` and ``atom.F``.
+            Replaces ``read_psml`` and ``read_ion`` in ``m_psml_parse`` and ``atom.F``; the projector set as
+            ``get_psml_kbprojs`` (``lj`` set for off-site spin-orbit).
         """
         p = Path(psml_path)
         if p.suffix.lower() == ".psf":
@@ -531,11 +639,20 @@ class PSMLBasisLoader:
         kb_rcut: list[float] = []
         has_soc = False
 
+        # The projectors of the .ion.xml file are used when it has them, as SIESTA does with User.Basis; their j is
+        # read (a SIESTA spin-orbit run writes lj projectors with a j attribute), so that a run without spin-orbit
+        # averages them over j instead of adding both (before, every .ion.xml projector was taken as j-independent).
+        # With spin-orbit (prefer_lj_projectors) and an .ion.xml file without j, the lj set of the PSML file is used
+        # (before, the PSML lj set was used even when the .ion.xml file had SIESTA's own lj projectors).
         prefer_lj = bool(kwargs.get("prefer_lj_projectors", False))
-        if ion_xml_root is not None and not prefer_lj and ion_xml_root.find("kbs/projector") is not None:
+        ion_projs = ion_xml_root.findall("kbs/projector") if ion_xml_root is not None else []
+        ion_has_j = bool(ion_projs) and all(pr.get("j") is not None for pr in ion_projs)
+        psml_nl, psml_kind = select_psml_set(root, "nonlocal-projectors", spin_orbit=prefer_lj)
+        use_ion_kbs = bool(ion_projs) and (not prefer_lj or ion_has_j or psml_kind != "lj")
+        if use_ion_kbs:
             kb_raw_pairs: list[tuple[np.ndarray, np.ndarray]] = []
             max_kb_rc = 4.0
-            for proj in ion_xml_root.findall("kbs/projector"):
+            for proj in ion_projs:
                 parsed = _parse_ion_xml_two_col(proj.find("radfunc"))
                 if parsed is None:
                     continue
@@ -546,14 +663,16 @@ class PSMLBasisLoader:
                 max_kb_rc = max(max_kb_rc, rc_kb)
                 kb_raw_pairs.append((r_k, y_k))
                 kb_l.append(l_val)
-                kb_j2.append(0)
+                j_attr = proj.get("j")
+                kb_j2.append(int(round(2.0 * float(j_attr))) if (ion_has_j and j_attr is not None) else 0)
                 kb_energies.append(ekb)
                 kb_rcut.append(rc_kb)
+            has_soc = ion_has_j
             kb_r_unif = _uniform_grid_from_sources([r for r, _ in kb_raw_pairs], max_kb_rc, min_points=201)
             for (r_k, y_k), l_k in zip(kb_raw_pairs, kb_l, strict=True):
                 kb_projs.append(_spline_resample(r_k, y_k, kb_r_unif, power=l_k))
         else:
-            nl_el = _select_nonlocal_block(root, prefer_lj=prefer_lj)
+            nl_el = psml_nl
             raw_kb_records: list[tuple[np.ndarray, np.ndarray, float]] = []
             max_kb_rc = 4.0
             if nl_el is not None:
@@ -585,11 +704,24 @@ class PSMLBasisLoader:
                     kb_j2.append(j2_val)
                     kb_energies.append(ekb)
                     kb_rcut.append(rc_kb)
-            kb_r_unif = np.linspace(0.0, max_kb_rc, 201 if raw_kb_records else 161, dtype=np.float64)
+            # Cubic splines on a uniform grid of 0.005 Bohr (801 points for 4 Bohr). It was 201 points with linear
+            # interpolation: Bi (libpsml 83_Bi_r, semicore 5d) lost 0.31 eV per atom against the projectors SIESTA
+            # tabulates from the same file (0.4 meV now). Not as fine as the file's grid: the logarithmic grids of
+            # the synthetic fixtures would give 4000 points and several GB in the symmetry tests.
+            kb_r_unif = np.linspace(
+                0.0, max_kb_rc, max(201, int(np.ceil(max_kb_rc / 0.005)) + 1) if raw_kb_records else 161,
+                dtype=np.float64,
+            )
             for r_proj, chi_raw, rc_kb in raw_kb_records:
-                chi_u = np.where(kb_r_unif <= rc_kb, np.interp(kb_r_unif, r_proj, chi_raw, right=0.0), 0.0)
+                chi_u = np.where(kb_r_unif <= rc_kb, _spline_resample(r_proj, chi_raw, kb_r_unif), 0.0)
                 kb_projs.append(chi_u)
 
+        if not kb_projs and root.find("semilocal-potentials") is not None:
+            # Without this the nonlocal part would silently be zero.
+            raise ValueError(
+                f"{p}: the PSML file has semilocal potentials but no Kleinman-Bylander projectors, and no .ion.xml "
+                "file provides them; this loader does not build projectors (generate_species_from_psml does)."
+            )
         if not kb_projs:
             kb_r_unif = np.linspace(0.0, 4.0, 161, dtype=np.float64)
             kb_projs = [np.zeros_like(kb_r_unif)]

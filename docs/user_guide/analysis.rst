@@ -117,8 +117,8 @@ vectors:
 
 .. code-block:: text
 
-   jsiesta: Frontier levels (8 SCF k-points): HOMO -4.4065 eV, LUMO -2.2288 eV, gap 2.1777 eV (indirect)
-   jsiesta:   HOMO at k = (0.0000, 0.0000, 0.0000), LUMO at k = (0.0000, 0.0000, 0.5000); smallest direct gap 2.8538 eV at k = (0.0000, 0.0000, 0.0000)
+   jsiesta: Frontier levels (8 SCF k-points): HOMO -4.4116 eV, LUMO -2.2345 eV, gap 2.1771 eV (indirect)
+   jsiesta:   HOMO at k = (0.0000, 0.0000, 0.0000), LUMO at k = (0.0000, 0.0000, 0.5000); smallest direct gap 2.8542 eV at k = (0.0000, 0.0000, 0.0000)
 
 (bulk Si with a single-zeta basis on a 2x2x2 grid, which is why the gap is large).
 

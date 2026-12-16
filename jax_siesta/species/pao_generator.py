@@ -79,6 +79,7 @@ from scipy.optimize import brentq
 from scipy.sparse.linalg import LinearOperator, eigsh
 
 from jax_siesta.core.types import HARTREE_TO_EV, RY_TO_HARTREE, SpeciesData
+from jax_siesta.species.psml import select_psml_set
 
 _L_MAP = {"s": 0, "p": 1, "d": 2, "f": 3, "g": 4}
 _BOHR_PER_UNIT = {
@@ -1100,8 +1101,8 @@ def _build_vlocal_and_kbs_from_semilocal(
 # ---------------------------------------------------------------------------
 
 
-def _parse_psml_for_atom(psml_path: str | Path) -> dict[str, Any]:
-    """Parse raw PSML XML fields on its native grid for 1D atomic PAO generation."""
+def _parse_psml_for_atom(psml_path: str | Path, spin_orbit: bool = False) -> dict[str, Any]:
+    """Parse raw PSML XML fields on its native grid for 1D atomic PAO generation (projector set for ``spin_orbit``)."""
     p = Path(psml_path)
     if p.suffix.lower() == ".psf":
         raise ValueError(f"Legacy .psf format is unsupported ({p}); provide a .psml file.")
@@ -1170,9 +1171,11 @@ def _parse_psml_for_atom(psml_path: str | Path) -> dict[str, Any]:
         rho_core_raw = np.zeros_like(r_raw)
         r_core = r_raw
 
-    # Semilocal potentials (if present)
+    # Semilocal potentials (if present): always a set without j dependence, which is what the atomic solver of the
+    # orbitals needs. A file with only the lj set gives V_l = [(l+1) V_{l+1/2} + l V_{l-1/2}] / (2l+1), as SIESTA's
+    # m_ncps_translators does (before, the first block was read and, for an lj block, the last j of each l won).
     v_sl_raw: dict[int, tuple[np.ndarray, np.ndarray]] = {}
-    sl_block = root.find("semilocal-potentials")
+    sl_block, sl_kind = select_psml_set(root, "semilocal-potentials", spin_orbit=False)
     if sl_block is not None:
         for sl in sl_block.findall("slps"):
             lr = sl.get("l", "s").lower()
@@ -1181,7 +1184,17 @@ def _parse_psml_for_atom(psml_path: str | Path) -> dict[str, Any]:
                 np.fromstring((sl.findtext("radfunc/data") or "").strip(), sep=" ", dtype=np.float64)
                 * e_scale
             )
-            v_sl_raw[lq] = (r_raw[: len(vals)], vals)
+            j_attr = sl.get("j")
+            if sl_kind == "lj" and j_attr is not None and lq > 0:
+                weight = (2.0 * float(j_attr) + 1.0) / (2.0 * (2 * lq + 1))
+                if lq in v_sl_raw:
+                    r_prev, v_prev = v_sl_raw[lq]
+                    n = min(len(v_prev), len(vals))
+                    v_sl_raw[lq] = (r_raw[:n], v_prev[:n] + weight * vals[:n])
+                else:
+                    v_sl_raw[lq] = (r_raw[: len(vals)], weight * vals)
+            else:
+                v_sl_raw[lq] = (r_raw[: len(vals)], vals)
 
     # Local potential & KB projectors (if already split)
     v_loc_raw: tuple[np.ndarray, np.ndarray] | None = None
@@ -1190,20 +1203,42 @@ def _parse_psml_for_atom(psml_path: str | Path) -> dict[str, Any]:
         vals = np.fromstring(vl_el.text.strip(), sep=" ", dtype=np.float64) * e_scale
         v_loc_raw = (r_raw[: len(vals)], vals)
 
-    kb_raw: list[tuple[int, int, float, float, np.ndarray, np.ndarray]] = []
-    for blk in root.findall("nonlocal-projectors"):
-        for pr in blk.findall("proj"):
+    # Kleinman-Bylander projectors: the lj set for spin-orbit, a set without j otherwise, whatever the order of the
+    # blocks in the file (select_psml_set). Before, the first block was taken, so a fully relativistic file listing
+    # its scalar-relativistic set first gave no spin-orbit coupling with nspin 8, and without a message.
+    # The orbitals are always solved with the set chosen without spin-orbit ("kb_raw_scalar"), so that a spin-orbit
+    # species differs from the other only by its projectors.
+    def read_kb_block(blk: ET.Element | None, kind: str) -> list[tuple[int, int, float, float, np.ndarray, np.ndarray]]:
+        out: list[tuple[int, int, float, float, np.ndarray, np.ndarray]] = []
+        for pr in blk.findall("proj") if blk is not None else []:
             lr = pr.get("l", "s").lower()
             lq = _L_MAP[lr] if lr in _L_MAP else int(lr)
             ekb = float(pr.get("ekb", "0.0")) * e_scale
             j_attr = pr.get("j")
-            j2 = int(round(2.0 * float(j_attr))) if j_attr is not None else 0
-            rc_kb = float(pr.get("rcut", "2.0")) * l_scale
+            j2 = int(round(2.0 * float(j_attr))) if (kind == "lj" and j_attr is not None) else 0
             pdata = np.fromstring((pr.findtext("radfunc/data") or "").strip(), sep=" ", dtype=np.float64)
-            kb_raw.append((lq, j2, ekb, rc_kb, r_raw[: len(pdata)], pdata))
-        break  # take canonical block first
+            if pr.get("rcut") is not None:
+                rc_kb = float(pr.get("rcut", "0")) * l_scale
+            else:
+                # ONCVPSP files give no rcut: the extent of the table (as PSMLBasisLoader), at least 2.0 Bohr. It was
+                # a fixed 2.0 Bohr, which cut the projectors of heavier atoms (Bi: 86 % of the norm of the worst one
+                # lies beyond 2 Bohr; a Bi atom was 10.4 eV too low). The floor keeps the files whose projectors end
+                # before 2 Bohr (all of examples/pseudos) exactly as before.
+                nz = np.nonzero(np.abs(pdata) > 1e-10)[0]
+                rc_idx = min(int(nz[-1]) + 2, len(pdata) - 1) if len(nz) else 0
+                rc_kb = max(float(r_raw[rc_idx]), 2.0 * l_scale)
+            out.append((lq, j2, ekb, rc_kb, r_raw[: len(pdata)], pdata))
+        return out
+
+    blk, kb_kind = select_psml_set(root, "nonlocal-projectors", spin_orbit=spin_orbit)
+    kb_raw = read_kb_block(blk, kb_kind)
+    blk_s, kind_s = select_psml_set(root, "nonlocal-projectors", spin_orbit=False)
+    kb_raw_scalar = kb_raw if blk_s is blk else read_kb_block(blk_s, kind_s)
 
     return {
+        "kb_raw_scalar": kb_raw_scalar,
+        "projector_set": kb_kind,
+        "semilocal_set": sl_kind,
         "symbol": symbol,
         "atomic_number": atomic_number,
         "z_val": z_val,
@@ -1344,6 +1379,7 @@ def generate_species_from_psml(
     split_norm: float = 0.15,
     pao_table_spacing_bohr: float = PAO_TABLE_SPACING_BOHR,
     na_table_spacing_bohr: float = NA_TABLE_SPACING_BOHR,
+    spin_orbit: bool = False,
 ) -> tuple[SpeciesData, dict[str, Any]]:
     r"""Generate complete confined NAO ``SpeciesData`` directly from a ``.psml`` file.
 
@@ -1389,6 +1425,16 @@ def generate_species_from_psml(
         orbitals measured differ from SIESTA's by at most 4e-5 in R(r) (1.4e-4 for the semicore Sr 4p), against
         1.4e-4 (s, p) and 2.7e-4 (O 3d) before.
 
+        The projector set is chosen by ``select_psml_set``, independently of the order of the blocks in the file.
+        With ``spin_orbit`` it is the ``lj`` set (``has_spin_orbit`` true), else a set without ``j`` dependence,
+        the ``lj`` set only when the file has no other (``build_basis`` then averages it over ``j``). The orbitals
+        are solved with the semilocal potentials of a set without ``j`` (from a file with only ``lj`` potentials,
+        :math:`V_l = [(l+1)V_{l+1/2} + l V_{l-1/2}]/(2l+1)`) and, for an ``l`` without one, with the projectors
+        chosen without spin-orbit, so they are the same for both values of ``spin_orbit``. A file with ``lj``
+        semilocal potentials but no projectors gets projectors without ``j`` (built here), so no spin-orbit
+        coupling; ``diagnostics["projector_set"]`` (``"lj"``, ``"scalar_relativistic"``, ...,
+        ``"semilocal"``) records what the species holds, for the caller to refuse a spin-orbit run.
+
     Parameters:
         psml_path: Path to ``.psml`` XML file.
         basis_spec: Either a full :class:`SpeciesBasisSpec` (explicit ``rc``, ``V0``, ``ri``, ``q``)
@@ -1400,6 +1446,8 @@ def generate_species_from_psml(
         pao_table_spacing_bohr: Largest spacing of the orbital table (default ``PAO_TABLE_SPACING_BOHR``).
         na_table_spacing_bohr: Largest spacing of the table of ``V_NA``, ``rho_NA``, ``V_loc`` and the core
             charge (default ``NA_TABLE_SPACING_BOHR``).
+        spin_orbit: Take the ``j``-dependent (``lj``) projectors, for a run with spin-orbit coupling (``nspin``
+            8). SIESTA's ``lj_projs`` (``spin%SO_offsite``).
 
     Returns:
         Tuple ``(species_data, diagnostics)`` with orbital eigenvalues and cutoff metadata.
@@ -1416,9 +1464,11 @@ def generate_species_from_psml(
         A perturbative polarisation shell takes the radius of its parent, as SIESTA's ``P`` flag.
         SIESTA (``atom.F``, ``comBasis``) tabulates each function on 500 points up to its own radius by polynomial
         interpolation and does not renormalise; here one table per species is shared by its orbitals, hence the
-        fixed largest spacing.
+        fixed largest spacing. The projector set follows ``get_psml_kbprojs`` (``atom.F``) with
+        ``lj_projs = spin%SO_offsite`` (``initatom.f``); the semilocal potentials of a file with only the ``lj``
+        set are averaged as in ``m_ncps_translators``.
     """
-    parsed = _parse_psml_for_atom(psml_path)
+    parsed = _parse_psml_for_atom(psml_path, spin_orbit=spin_orbit)
     z_val = float(parsed["z_val"])
     shells_occ = parsed["shells_occ"]
     if isinstance(basis_spec, str):
@@ -1501,14 +1551,22 @@ def generate_species_from_psml(
     else:
         raise ValueError(f"PSML {psml_path} contains neither <local-potential> nor <semilocal-potentials>.")
 
-    # Build lookup of per-l radial potentials for the atomic KS solver
+    # Build lookup of per-l radial potentials for the atomic KS solver (used for an l without a semilocal potential).
+    # The orbitals are those of the scalar operator, the projector set chosen without spin-orbit whatever the spin
+    # mode, so that a spin-orbit species differs from the other by its projectors only; lj projectors (a file without
+    # a scalar set) enter with the weights (2j+1)/(2(2l+1)) of their j-average, the operator build_basis uses
+    # without spin-orbit (before, all lj projectors entered with weight 1).
     kb_by_l: dict[int, list[tuple[np.ndarray, float]]] = {}
-    for chi, lq, ekb, j2 in zip(kb_projs_r, kb_l, kb_energies, kb_j2, strict=True):
-        if j2 == 0:
-            kb_by_l.setdefault(lq, []).append((chi, ekb))
-    if not kb_by_l:
-        for chi, lq, ekb in zip(kb_projs_r, kb_l, kb_energies, strict=True):
-            kb_by_l.setdefault(lq, []).append((chi, ekb))
+    if parsed["v_loc_raw"] is not None:
+        solver_kbs = [
+            (np.where(r <= rc_kb, _resample_psml(r, r_p, pdata, beyond=0.0), 0.0), lq, ekb, j2)
+            for lq, j2, ekb, rc_kb, r_p, pdata in parsed["kb_raw_scalar"]
+        ] if parsed["kb_raw_scalar"] is not parsed["kb_raw"] else list(zip(kb_projs_r, kb_l, kb_energies, kb_j2, strict=True))
+    else:
+        solver_kbs = list(zip(kb_projs_r, kb_l, kb_energies, kb_j2, strict=True))
+    for chi, lq, ekb, j2 in solver_kbs:
+        weight = (j2 + 1.0) / (2.0 * (2 * lq + 1)) if (j2 > 0 and lq > 0) else 1.0
+        kb_by_l.setdefault(lq, []).append((chi, ekb * weight))
 
     def _channel_pot(lq: int) -> tuple[np.ndarray, list[tuple[np.ndarray, float]] | None]:
         if lq in v_sl_map:
@@ -1940,6 +1998,10 @@ def generate_species_from_psml(
         "ionic_charge": spec.ionic_charge,
         "kb_energies_ha": kb_energies,
         "kb_rcut_bohr": kb_rcut,
+        # Which <nonlocal-projectors> set the species holds ("lj", "scalar_relativistic"..., "semilocal" when built
+        # here from the semilocal potentials, "none") and which semilocal set the orbitals were solved with.
+        "projector_set": parsed["projector_set"] if parsed["v_loc_raw"] is not None else "semilocal",
+        "semilocal_set": parsed["semilocal_set"],
         # Free-atom quantities on the logarithmic grid, for generators that solve the radial equation themselves
         # (jax_siesta.species.basis_grad): they depend on the pseudopotential and on the ionic charge only.
         "atom_tables": {

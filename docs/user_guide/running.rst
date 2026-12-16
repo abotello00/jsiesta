@@ -304,13 +304,13 @@ Every run records where its numbers came from: the report starts with a compact 
 .. code-block:: text
 
    jsiesta: provenance (full record in <label>.json; JSIESTA_PROVENANCE=minimal drops host and paths):
-     code        jsiesta 0.1.0, git a09189f82782 (uncommitted changes)
-     run         2026-12-14T14:46:51Z on om01, Linux-7.3.6-x86_64-with-glibc2.44, Python 3.11.18
+     code        jsiesta 0.1.0, git 190a2a90bb37 (uncommitted changes)
+     run         2026-12-15T13:42:27Z on myhost, Linux-7.3.6-x86_64-with-glibc2.44, Python 3.11.18
      libraries   jax 0.4.38, jaxlib 0.4.38, numpy 2.2.6, scipy 1.14.1, spglib 2.8.0
-     compiled    .../jax_siesta/_lib/libjsiesta_ffi.so (Libxc 6.2.2, CUDA no, Release build, GNU 16.2.1, FFI header of jaxlib 0.4.38)
+     compiled    .../jsiesta/cpp/build/libjsiesta_ffi.so (Libxc 6.2.2, CUDA no, Release build, GNU 16.2.1, FFI header of jaxlib 0.4.38)
      devices     cpu: TFRT_CPU_0
      threads     C++ kernels 8 (expected), XLA CPU 8 (expected), OpenBLAS 8/8; compilation cache off
-     environment JSIESTA_COMPILATION_CACHE=off
+     environment JSIESTA_COMPILATION_CACHE=off, XDG_CACHE_HOME=/home/user/.cache
      input       /home/user/si_bulk/si.fdf (sha256 0674db614413)
      pseudos     Si Si.psml (d74058dc9ee3)
 
@@ -348,8 +348,8 @@ size; a small run adds about 2 MB. ``JSIESTA_COMPILATION_CACHE=<dir>`` chooses a
 
 The **Python interface** keeps the cache off unless asked (a library should not write into the home directory
 unasked): set ``JSIESTA_COMPILATION_CACHE=<dir>`` before importing ``jax_siesta``, or call
-``jax_siesta.enable_compilation_cache(dir)``. Measured on a laptop CPU (8 threads), wall time from the start of
-the process, two runs each:
+``jax_siesta.enable_compilation_cache(dir)``. Measured on a laptop CPU (Intel i7-10510U, 8 threads; 2026-12-15),
+wall time of the command, two runs each; repeated runs on this machine vary by 20 to 50 %:
 
 .. list-table::
    :header-rows: 1
@@ -361,15 +361,15 @@ the process, two runs each:
      - cache on, second run
      - third run
    * - ``examples/si_bulk`` (2 atoms, 5 iterations)
-     - 5.9 s, 6.1 s
-     - 7.2 s
-     - 3.8 s
-     - 3.8 s
+     - 7.9 s, 8.0 s
+     - 9.7 s
+     - 5.9 s
+     - 5.7 s
    * - ``examples/h2o`` (3 atoms, 10 iterations)
-     - 5.8 s, 5.8 s
-     - 5.5 s (after the Si runs had filled the cache with shared functions)
-     - 3.7 s
-     - 3.7 s
+     - 6.6 s, 7.1 s
+     - 8.0 s (after the Si runs)
+     - 5.7 s
+     - 5.6 s
 
 The first run with an empty cache is slower (it writes the executables); results do not depend on whether an
 executable came from the cache.

@@ -584,7 +584,7 @@ _SPIN_MODES = {
     "none": 1, "non-polarized": 1, "nonpolarized": 1, "unpolarized": 1,
     "polarized": 2, "collinear": 2,
     "non-collinear": 4, "noncollinear": 4, "non-colinear": 4,
-    "spin-orbit": 8, "spinorbit": 8, "soc": 8, "so": 8, "spin-orbit+onsite": 8, "spin-orbit+offsite": 8,
+    "spin-orbit": 8, "spinorbit": 8, "soc": 8, "so": 8, "spin-orbit+offsite": 8,
 }
 # vdW-DF functionals of SIESTA (XC.Functional VDW): not implemented.
 VDW_DF_AUTHORS = ("DRSLL", "LMKLL", "KBM", "C09", "BH", "VV")
@@ -1268,6 +1268,11 @@ def parse_fdf(fdf_path: str | Path, ignore_unsupported: bool = False) -> dict[st
     nspin = int(USER_DEFAULTS["nspin"])
     if "spin" in scalars:
         spin_tok = scalars["spin"][0].lower() if scalars["spin"] else ""
+        if spin_tok in ("spin-orbit+onsite", "so+onsite"):
+            raise InputError(
+                "Spin spin-orbit+onsite (SIESTA's on-site approximation of the spin-orbit term) is not implemented; "
+                "jsiesta has the off-site form with j-dependent projectors: use 'Spin spin-orbit'."
+            )
         if spin_tok not in _SPIN_MODES:
             raise InputError(f"Spin {spin_tok!r} is not supported (none, polarized, non-collinear, spin-orbit).")
         nspin = _SPIN_MODES[spin_tok]

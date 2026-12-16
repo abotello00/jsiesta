@@ -2732,3 +2732,96 @@
   Other schemes (global RI, ISDF, ACE) were set aside without measurement. The Gaussian fit costs about 10 s per
   run for water DZP in both routes (no disk cache).
 
+## D-095: Projector set of a PSML file chosen by the spin mode; spin-orbit input that cannot be honoured is an error (2026-12-15)
+
+- **Defect (since the first commit):** the generator took the first `<nonlocal-projectors>` block of a PSML file
+  in every spin mode. With a fully relativistic file that lists the scalar-relativistic block first, `Spin
+  spin-orbit` with a generated basis ran without spin-orbit coupling and without a message: Bi atom, non-collinear
+  and spin-orbit both -2116.9265 eV. On the `User.Basis` route the j of the ion projectors was dropped: no
+  spin-orbit coupling there either, and an ion file with lj projectors used without spin-orbit counted
+  projectors twice.
+- **What SIESTA 5.4.2 does (`initatom.f`, `atom.F` `get_psml_kbprojs`):** with spin-orbit the lj set, and it stops
+  if the file has none; without, the scalar-relativistic set, and it stops if only lj projectors exist.
+- **Decision (`species/psml.py` `select_psml_set`, `pao_generator.py`, `app/basis.py`):** spin-orbit runs use the
+  j-dependent projectors on every route, other runs the scalar set, independent of block order; a file with only
+  lj projectors is averaged over j with a warning (SIESTA stops). Orbitals always come from the scalar or
+  j-averaged potentials, so they are the same in both modes. `InputError`: spin-orbit when no species has
+  j-dependent projectors, or a fully relativistic file without them; `Spin spin-orbit+onsite` (was run as the
+  off-site form). Warning when only some species have them. Each species reports its projector set.
+  `Calculation.with_config` rebuilds the species when the spin-orbit mode changes.
+- **Three more defects found next to it:** (1) the generator cut a projector without an `rcut` attribute at 2.0
+  Bohr: 86 % of the norm of the Bi projectors lost, atom 10.4 eV too low; no file in `examples/pseudos` is
+  affected. (2) `psml.py` resampled projectors linearly on 201 points: 0.31 eV per Bi atom; now a cubic spline on
+  0.005 Bohr. (3) A file with semilocal potentials, no projectors and no ion file gave a zero nonlocal part; now
+  an error.
+- **Measured (Bi atom, SZ, PBE):** spin-orbit minus non-collinear 0 before, -0.670 eV now. Against SIESTA 5.4.2
+  with its ion file: -0.7646242 against -0.764614 eV (frozen case `bi_atom_spin_orbit`); both totals 21 meV from
+  SIESTA's, not traced. Te atom: -0.560 eV and 1.729 mu_B with the old code, -0.4235 eV and 1.783 now (not
+  compared with SIESTA).
+- **Suspect earlier results:** the spin-orbit comparison with the meta-GGA build of SIESTA (D-058 and nearby) ran
+  on linearly interpolated projectors and could not be repeated here (no reference configured); the statement of
+  D-028 that j-averaging is what SIESTA does was wrong.
+- **Not checked:** GPU; Te against SIESTA; the fully relativistic PseudoDojo comparison below nspin 8.
+
+
+## D-096: GPU check of the review branch on an A100; test changes that follow from it (2026-12-15)
+
+- **Runs (Snellius, `gpu_a100`, commit 190a2a9; record in `reports/perf/job30625541/`, not in git):** jobs
+  30618290 (first check), 30622470 (diagnosis), 30625541 (check in the corrected environment), 30625542 (timing),
+  30633810 (classification of failures, timing with jax 0.12.1); CPU jobs 30634244 and 30634411 for the Co
+  parity tests. 2.17 GPU-hours.
+- **Environment defect, not a code defect:** with the libraries of the CUDA module on `LD_LIBRARY_PATH` every
+  cuSolver call of jaxlib fails (`gpusolverDnCreate failed`); the module is needed for the build only. Recipe in
+  `docs/development/validation_runs.rst`.
+- **Result:** CUDA build without warnings. Seven calculations on CPU and GPU of one node agree to 3e-12 eV and
+  3e-11 eV/Å (slab with dipole correction: 5e-7 eV/Å, 13 against 18 iterations). CUDA and profiling tests 28 of
+  28, device paths 85 of 85, hybrid tests 29 of 29, frozen SIESTA references 26 passed. The hashed pair table on
+  the GPU falls back to the per-edge kernel with the right message and makes a Si run about twice as slow.
+- **Eight tests failed on the GPU only, by their construction:** six compare two runs bit for bit (the CUDA mesh
+  kernels accumulate with atomics; differences 1e-15 to 6e-12, and for a metal slab 15 against 12 iterations of
+  one configuration); `ffi_ping` has no CUDA registration; a subprocess could not import the package.
+  **Decision:** `tests/device_equality.py`: bitwise on the CPU as before, a bound on the GPU; the thread-count
+  test skips on the GPU; the ping runs on the CPU device; the subprocess gets `PYTHONPATH`. The GPU bounds were
+  written without a GPU.
+- **Timing against the recorded A100 numbers:** those were taken with jax 0.12.1. With that version 190a2a9 is
+  faster than the tree they were recorded with (cold total Si64 16.0 against 18.2 s, Si512 63.2 against 98.4 s).
+  With the pinned jax 0.4.38 the first force call compiles twice as slowly (Si64 first-geometry forces and stress
+  +99 % PBE, +106 % R2SCAN; cold total +25 to +29 %). Si512: SCF 23.8 against 50.5 s, 1.64 against 1.85 s per
+  iteration. Peak host/device memory: Si216 11.8/3.5 GB, Si512 30.5/9.0 GB.
+- **Found by the cache replay, not a GPU matter:** the two Co parity tests against SIESTA (`co_hcp`, `co_afm`;
+  they need references that the laptop does not have) pass at a09189f and baf5c72 and fail from bc2da03. Cause
+  shown by switching it off: D-091, +7.0 to +7.6 meV per Co atom in the kinetic energy, +3.7 meV in the total,
+  away from SIESTA (co_afm total: +1.8 to +9.2 meV per cell). Same direction and size as for V in D-091.
+  **Decision:** bounds widened to 1.3 times the measured residuals (hcp kinetic 2.0e-2 to 2.8e-2 eV, KB 5.0e-3
+  to 7.5e-3; co_afm components 6.0e-3 to 1.5e-2). That the radial integral, not SIESTA's table, is the accurate
+  one rests on the V 3s measurement of D-091; it was not measured for Co.
+- **Not covered:** dftd3 and
+  doxygen are absent on the cluster (two tests); one cache-replay test misses its cache entry.
+- **Working tree after 190a2a9 on the A100 (jobs 30634584, 30634585; 2.71 GPU-hours in all):** the rewritten tests
+  pass on the GPU (one failure: doxygen absent); measured differences are 130 to 6e4 times below their bounds,
+  except default against switched-off preconditioner on the metal slab, where six repeated runs of one
+  configuration took 12 to 15 iterations and differed by up to 1.4e-6 eV and 1.0e-4 eV/Å (CPU: bitwise equal);
+  that bound was then set to 2e-5 eV and 1e-3 eV/Å. Spin-orbit (D-095) on CPU and GPU: Bi atom equal, Bi2
+  forces to 4e-13 eV/Å. Co tests pass with the widened bounds; `co_hcp` total energy in SIESTA mode is at 2.17e-2
+  of 2.5e-2. Of the rest of the suite 235 tests ran on the GPU for this tree and 305 did not (time limit); those
+  passed on the GPU at 190a2a9.
+
+## D-097: Development environment on jax 0.12.1 and Python 3.12 (2026-12-16)
+
+- **Why:** on the A100 jax 0.4.38 compiles the first force call twice as slowly as 0.12.1 (D-096), and the
+  recorded GPU timings were taken with 0.12.1.
+- **Decision:** `requirements-dev.txt` pins jax and jaxlib 0.12.1 and scipy 1.15.3 (jax 0.12.1 needs scipy 1.15
+  and Python 3.12); `make venv` and CI use Python 3.12. The package still declares Python 3.11 and jax 0.4.38 as
+  the oldest supported, and the wheel is still built against the header of jaxlib 0.4.38; neither is tested any
+  more by the suite. The laptop library built with the 0.4.38 header was kept and runs under jaxlib 0.12.1.
+- **What had to change:** eight mypy errors from the new jax stubs (ignores, and an explicit `None` check in the
+  chunked density-matrix sum of `eigensolver.py`); `test_grid_plan_build_peak_memory_is_bounded_by_the_plan`
+  measured nothing late in a full run (resident size did not grow, 0.5 MiB) and now measures in a new process.
+- **Not done:** tutorials and example outputs were not executed again with the new versions; Python 3.11 with an
+  older jax is not exercised anywhere.
+- **A100 under jax 0.12.1 (job 30644493; 3.40 GPU-hours in all for D-096 and this):** every test that ran has the
+  outcome it had under 0.4.38 (CUDA and profiling 28, device paths 85, spin-orbit 6, hybrids 29, frozen
+  references 26, forces 4; failures only for absent doxygen and dftd3). CPU against GPU as before (3e-12 eV,
+  8e-11 eV/Å). Si64 cold: forces 4.69 s, total 14.65 s (11.18 and 21.61 s under 0.4.38). About 270 tests of the
+  general suite did not run on the GPU under 0.12.1 (time limit); they passed there under 0.4.38.
+

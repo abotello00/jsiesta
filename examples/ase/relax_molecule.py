@@ -58,7 +58,8 @@ for warm in (True, False):
     converged = opt.run(fmax=0.02, steps=30)
     wall = time.perf_counter() - t0
     d, angle = geometry(atoms)
-    iterations = [s["n_iterations"] for s in atoms.calc.steps]
+    # A forces request after an energy-only one at the same geometry adds a record without an SCF (forces_only).
+    iterations = [s["n_iterations"] for s in atoms.calc.steps if not s.get("forces_only")]
     print(f"[{tag}] converged={converged} after {opt.nsteps} BFGS steps, {len(iterations)} single points, {wall:.1f} s")
     print(f"[{tag}] SCF iterations per single point: {iterations} (total {sum(iterations)})")
     print(f"[{tag}] E - E(start) = {atoms.get_potential_energy(force_consistent=True) - e0:.4f} eV, "

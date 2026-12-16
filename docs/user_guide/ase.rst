@@ -176,17 +176,17 @@ Output (laptop, Intel i7-10510U, 8 threads, with another test run in parallel; w
 
 .. code-block:: text
 
-   [warm] converged=True after 3 BFGS steps, 4 single points, 4.4 s
+   [warm] converged=True after 3 BFGS steps, 4 single points, 4.2 s
    [warm] SCF iterations per single point: [12, 9, 7, 7] (total 35)
-   [warm] E - E(start) = -0.1236 eV, max force 0.0096 eV/Ang, O-H 0.9659 Ang, H-O-H 103.89 deg
-   [cold] converged=True after 3 BFGS steps, 4 single points, 5.5 s
+   [warm] E - E(start) = -0.1234 eV, max force 0.0182 eV/Ang, O-H 0.9661 Ang, H-O-H 103.86 deg
+   [cold] converged=True after 3 BFGS steps, 4 single points, 3.6 s
    [cold] SCF iterations per single point: [12, 10, 10, 10] (total 42)
-   [cold] E - E(start) = -0.1236 eV, max force 0.0096 eV/Ang, O-H 0.9659 Ang, H-O-H 103.89 deg
+   [cold] E - E(start) = -0.1234 eV, max force 0.0182 eV/Ang, O-H 0.9661 Ang, H-O-H 103.86 deg
 
 **Which fmax.** The mesh breaks the translation invariance (the egg-box effect, see
 :doc:`../tutorials/02_convergence`): the forces are exact derivatives of the energy on the mesh, but that energy
 ripples as an atom moves with respect to the mesh points. The ripple is of order 0.01 eV/Ang in the forces at
-moderate cutoffs (the water tutorial finds a sum of forces of 0.08 eV/Ang at 250 Ry with a hard oxygen
+moderate cutoffs (the water tutorial finds a sum of forces of 0.01 eV/Ang at 250 Ry with the PseudoDojo oxygen
 pseudopotential). An ``fmax`` well below the size of the ripple at the cutoff in use makes the optimiser chase the
 mesh; 0.01 to 0.02 eV/Ang is sensible at 200 to 300 Ry, and below that raise ``mesh_cutoff_ry`` first. The
 residual sum of the forces, ``abs(atoms.get_forces().sum(axis=0)).max()``, is a direct measure of the ripple.
@@ -211,12 +211,13 @@ The stress passes ASE's finite-difference check, so cell filters work. From ``ex
 
 .. code-block:: text
 
-   FrechetCellFilter + BFGS from a = 5.30: converged=True in 3 steps, a = 5.4883 Ang, remaining pressure 0.076 GPa (7.4 s)
+   FrechetCellFilter + BFGS from a = 5.30: converged=True in 4 steps, a = 5.4898 Ang, remaining pressure -0.004 GPa (6.5 s)
 
 The number of mesh points is fixed by ``mesh_cutoff_ry`` and the cell, so it can jump during a large change of the
 cell; that makes the energy discontinuous. Give ``mesh_shape=(n1, n2, n3)`` to keep the mesh fixed (the run above
-kept 20 x 20 x 20 throughout). With ``fmax=0.002`` the same relaxation reached the same lattice constant but then
-cycled for 40 steps between two small shears, energies 4e-6 eV apart, with shear stresses of +-0.008 GPa; the
+kept 20 x 20 x 20 throughout). With ``fmax=0.002`` the same relaxation reached the same lattice constant after
+4 steps but then cycled between two small shears until the limit of 60 steps, energies 2e-6 eV apart, with shear
+stresses below 0.002 GPa (2026-12-15; before the changes of D-083 to D-092 the shears were +-0.008 GPa); the
 stress of such a sheared cell agrees with finite differences of the energy to 4e-6 eV/Ang^3, so this is the
 optimiser on a very flat surface, not an inconsistent stress. Use ``fmax`` of about 0.01 for cells at these
 settings.
@@ -242,16 +243,17 @@ The same script fits ASE's Birch-Murnaghan form to seven volumes; the pressure f
 .. code-block:: text
 
     a (Ang)   V (Ang^3/cell)   F (eV)        pressure from stress (GPa)
-    5.3192     37.624       -229.74549     10.488
-    5.3566     38.425       -229.79108      7.810
-    5.3936     39.225       -229.82399      5.411
-    5.4300     40.026       -229.84537      3.190
-    5.4660     40.826       -229.85624      1.200
-    5.5015     41.627       -229.85773     -0.561
-    5.5365     42.427       -229.85090     -2.141
-   Birch-Murnaghan: a0 = 5.4898 Ang, B0 = 90.4 GPa (17.5 s)
+    5.3192     37.624       -229.74567     10.484
+    5.3566     38.425       -229.79125      7.807
+    5.3936     39.225       -229.82417      5.410
+    5.4300     40.026       -229.84553      3.182
+    5.4660     40.826       -229.85637      1.190
+    5.5015     41.627       -229.85784     -0.565
+    5.5365     42.427       -229.85099     -2.141
+   Birch-Murnaghan: a0 = 5.4897 Ang, B0 = 90.5 GPa (18.5 s)
 
-The whole script (equation of state and cell relaxation) took 25 s and 1.0 GB. The settings are small, not
+The whole script (equation of state and cell relaxation) took 26 s and 0.9 GB (laptop, Intel i7-10510U, 8 threads,
+2026-12-15). The settings are small, not
 converged (DZP, 100 Ry, 4 x 4 x 4 k-points). ``jax_siesta.app.assessment.equation_of_state`` does the same scan
 without ASE.
 
@@ -297,7 +299,8 @@ What is reused between steps
   inside ``Calculation.run``). The answer does not depend on it: the tests find 2e-12 eV and 2e-9 eV/Ang between a
   warm-started and a cold single point at the end of a relaxation.
 
-Measured SCF iterations per single point, BFGS relaxations (laptop as above):
+Measured SCF iterations per single point, BFGS relaxations (laptop as above; the first row repeated on
+2026-12-15 with the same counts, the others measured before the basis changes of D-080 to D-094):
 
 .. list-table::
    :header-rows: 1

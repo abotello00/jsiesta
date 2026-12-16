@@ -88,16 +88,25 @@ print("exit status:", run.returncode, run.stderr)
 # %% [markdown]
 # Reading the output from the top:
 #
+# * **Provenance.** The version of the code and of the libraries, the machine, and a checksum of the input and
+#   of every pseudopotential, so that the numbers below can be traced back to what produced them.
+# * **Options in effect.** Every setting of the run; those taken from the defaults are marked `*`.
 # * **Species and basis.** For silicon the DZP basis has two radial functions for the 3s shell, two for 3p and
 #   one d polarisation function: 2 + 2x3 + 5 = 13 orbitals per atom. Each has a cut-off radius beyond which it
 #   is exactly zero. That is what makes the Hamiltonian sparse.
-# * **System.** 26 orbitals, 8 valence electrons, 64 k-points, and the mesh chosen for the requested cutoff.
+# * **System.** 26 orbitals, 8 valence electrons, the k-points, and the mesh chosen for the requested cutoff.
+#   The 4 x 4 x 4 grid has 64 points; pairs k and -k give the same energies (time-reversal symmetry), so only 36
+#   of them are diagonalised.
 # * **SCF table.** Each line is one iteration. `dDmax` and `dHmax` are the largest changes of the density
 #   matrix and of the Hamiltonian; the cycle stops when both are below their tolerances.
 # * **Final energy.** `Total` is the Kohn-Sham energy. `FreeEng` includes the electronic entropy term and is
 #   the quantity the forces are derivatives of; for an insulator they coincide.
 # * **Forces and stress.** By symmetry the forces vanish here. The stress is small because 5.47 Ang is close to
 #   the equilibrium lattice constant of this functional and basis.
+# * **Frontier levels and populations.** The highest occupied and lowest unoccupied levels on the SCF k-points
+#   (the true gap of silicon lies between them; tutorial 4 computes it) and the Mulliken charges of the atoms.
+# * **Timings and memory.** The first SCF iteration includes the compilation of the SCF step; the others show
+#   what an iteration costs.
 #
 # The exit status is 0 for a converged run.
 
@@ -146,7 +155,7 @@ for name, value in results.energies_ev.items():
 # ## Changing a setting
 #
 # `Calculation` objects are immutable; `with_config` returns a modified copy. Using the crystal symmetry gives
-# the same energy with 8 k-points instead of 64:
+# the same energy with 8 k-points instead of 36:
 
 # %%
 sym = calc.with_config(use_symmetry=True).run()

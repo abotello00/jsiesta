@@ -182,6 +182,9 @@ def test_noncollinear_hybrid_is_covariant_under_a_rotation_of_the_spin_axes(monk
         return h_x, e_x
 
     monkeypatch.setattr(Nao2GtoExchange, "matrix_and_energy", spy)
+    # nspin = 8 serves here as the complex-spinor route without spin-orbit coupling (H has no lj projectors),
+    # which the input check refuses for a user run; it is lifted for this identity only.
+    monkeypatch.setattr("jax_siesta.app.calculation.spin_orbit_messages", lambda *args: [])
     moments = np.array([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]])
 
     def run(nspin: int, m: np.ndarray):  # type: ignore[no-untyped-def]

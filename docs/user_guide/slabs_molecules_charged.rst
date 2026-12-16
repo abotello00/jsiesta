@@ -75,8 +75,8 @@ dipole of a cell depends on where the cell is cut and is not defined: those comp
 
 .. code-block:: text
 
-   jsiesta: Electric dipole (Debye) =            -            -    -1.972119
-   jsiesta: Electric dipole (e*Ang) =            -            -    -0.410584
+   jsiesta: Electric dipole (Debye) =            -            -    -1.972738
+   jsiesta: Electric dipole (e*Ang) =            -            -    -0.410713
    jsiesta:   (defined along the vacuum direction(s) a3 only; '-' = undefined in a periodic direction)
 
 A bulk cell prints no dipole. For a charged cell the dipole depends on the origin; jsiesta takes the mean atomic
@@ -85,7 +85,7 @@ position and says so. ``results.dipole`` holds the full record
 property.
 
 **What to expect for water.** The dipole needs a converged basis. With the inputs of ``examples/h2o`` (PBE, DZP,
-8 Ang box) jsiesta gives 1.429 D and SIESTA 5.4.2 1.430 D (the two agree to 2e-5 e Bohr with the same basis
+8 Ang box) jsiesta gives 1.430 D and SIESTA 5.4.2 1.430 D (the two agree to 2e-5 e Bohr with the same basis
 and mesh); the PBE value in a complete basis is about 1.80 D and experiment 1.855 D. Measured with jsiesta:
 
 .. list-table::
@@ -163,14 +163,14 @@ prints
 
    slab corrections   dipole correction on, external field - *
    jsiesta: electrostatics: slab normal along a3, cut in the vacuum at 0.6188 of a3; dipole correction on
-   jsiesta:   Dipole corr =           0.098073
-   jsiesta: Dipole moment along the slab normal (a3) = -1.972117 Debye
-   jsiesta: Electric field of the dipole correction = 0.477724 V/Ang
+   jsiesta:   Dipole corr =           0.098134
+   jsiesta: Dipole moment along the slab normal (a3) = -1.972736 Debye
+   jsiesta: Electric field of the dipole correction = 0.477874 V/Ang
 
 and ``energies_ev["dipole_correction"]`` holds :math:`E_{\mathrm{dip}}` (included in ``total``). The potential
 files (``SaveElectrostaticPotential``, ``results.grid_function("v_electrostatic")``) contain the saw-tooth, as
 SIESTA's ``.VH`` does. ``examples/water_layer`` is this input; the planar average of its ``layer.VH.cube`` is
-flat at 2.953 eV above the layer and at -2.780 eV below it.
+flat at 2.954 eV above the layer and at -2.780 eV below it.
 
 **Measured** for that water layer (one molecule per 3.6 x 3.6 Ang cell, LDA, SZ, 0.2 Ang mesh spacing along
 the normal), as a function of the cell length :math:`L` along the normal:
@@ -185,29 +185,29 @@ the normal), as a function of the cell length :math:`L` along the normal:
      - :math:`E_{\mathrm{dip}}` (eV)
      - Vacuum slope, uncorrected (eV/Ang)
    * - 12
-     - -474.23207
-     - -474.13001
-     - 0.0980
+     - -474.21037
+     - -474.10824
+     - 0.0981
      - -0.497
    * - 16
-     - -474.20578
-     - -474.13001
+     - -474.18405
+     - -474.10824
      - 0.0735
      - -0.369
    * - 20
-     - -474.19026
-     - -474.13001
+     - -474.16852
+     - -474.10824
      - 0.0588
      - -0.294
    * - 24
-     - -474.18001
-     - -474.13001
+     - -474.15827
+     - -474.10824
      - 0.0490
      - -0.244
 
 The corrected energy varies by 8e-7 eV between 12 and 24 Ang; the uncorrected one converges to it as
-:math:`a + b/L + c/L^2` with :math:`b` = -1.1735 eV Ang against :math:`-2\pi p^2/A` = -1.1760 eV Ang. With the
-correction the vacuum slopes are below 1e-4 eV/Ang and the step at the cut equals :math:`4\pi p/A` to 4e-5 eV.
+:math:`a + b/L + c/L^2` with :math:`b` = -1.1742 eV Ang against :math:`-2\pi p^2/A` = -1.1767 eV Ang. With the
+correction the vacuum slopes are below 1e-4 eV/Ang and the step at the cut equals :math:`4\pi p/A` to 5e-5 eV.
 Against SIESTA 5.4.2 with the same basis and mesh: ``DUext`` 0.098133 eV in both programs, the dipole to 1e-6 e
 Bohr and the change of the total energy and of the forces caused by the correction to 5e-7 eV and 5e-6 eV/Ang.
 
@@ -263,8 +263,8 @@ gives no correction for other cells). The report prints
 .. code-block:: text
 
    jsiesta:      Madelung =           2.042804
-   jsiesta:         Total =        -481.203669
-   jsiesta: Total without Madelung correction = -483.246473 eV
+   jsiesta:         Total =        -481.202635
+   jsiesta: Total without Madelung correction = -483.245439 eV
 
 and ``energies_ev`` has ``madelung_correction`` and ``total_uncorrected``. The correction is a constant for a
 given cell: the forces are unchanged, and the stress does not contain its strain derivative. The eigenvalues are
@@ -282,23 +282,23 @@ Measured for H3O+ (LDA, SZ, mesh spacing 0.2 Ang) in cubic boxes of edge :math:`
      - Madelung (eV)
      - IP of water, uncorrected / corrected (eV)
    * - 9
-     - -483.25939
-     - -480.98961
+     - -483.23676
+     - -480.96697
      - 2.2698
      - 11.00 / 13.27
    * - 11
-     - -482.89667
-     - -481.03957
+     - -482.87404
+     - -481.01694
      - 1.8571
      - 11.38 / 13.24
    * - 13
-     - -482.63460
-     - -481.06321
+     - -482.61198
+     - -481.04059
      - 1.5714
      - 11.65 / 13.22
    * - 15
-     - -482.43770
-     - -481.07583
+     - -482.41508
+     - -481.05321
      - 1.3619
      - 11.85 / 13.21
 

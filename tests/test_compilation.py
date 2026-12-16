@@ -19,6 +19,8 @@ from jax_siesta.observables.forces import StaticObservableEvaluator
 from jax_siesta.scf.driver import build_monkhorst_pack_mesh, run_scf
 from jax_siesta.species.psml import PSMLBasisLoader, build_sparse_pattern
 
+from device_equality import assert_bitwise_on_cpu
+
 jax.config.update("jax_enable_x64", True)
 ROOT = Path(__file__).resolve().parent
 PSML_DIR = ROOT / "fixtures" / "psml"
@@ -127,8 +129,12 @@ def test_symmetric_scf_of_a_new_geometry_with_the_same_group_order_compiles_noth
     jax.clear_caches()
     _, _, _, state_fresh = _symmetric_scf(afm, config, case["k_grid"], mesh)
     for name in ("h_sparse", "dm_out"):
-        diff = float(jnp.max(jnp.abs(getattr(state_reused, name) - getattr(state_fresh, name))))
-        assert diff == 0.0, f"{name} of the reused compilation differs from a fresh one by {diff}"
+        # Bitwise on the CPU. On the GPU the CUDA mesh kernels sum with atomics: h_sparse differed by 1.15e-14,
+        # 3.1e-15 and 3.6e-15 in three A100 runs (reports/perf/job30625541); dm_out was never reached there, so it
+        # is unmeasured. 1e-10 is ~1e4 times the largest h_sparse difference and still a rounding-level bound for
+        # Hamiltonian and density-matrix entries of order one.
+        assert_bitwise_on_cpu(getattr(state_reused, name), getattr(state_fresh, name), gpu_atol=1e-10,
+                              err_msg=f"{name} of the reused compilation differs from a fresh one")  # fmt: skip
 
     # One atom moved along [111]: the group drops to 12 operations, a new compilation is legitimate.
     moved = replace(ferro, positions=ferro.positions.at[1].add(0.05))

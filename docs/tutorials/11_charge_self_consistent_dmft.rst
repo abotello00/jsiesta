@@ -5,6 +5,16 @@ This is a worked example, not a notebook: it needs `TRIQS <https://triqs.github.
 and a few hours on a compute node, so the numbers and figures below come from one recorded run. Everything needed
 to repeat it is in ``examples/dmft`` of the repository.
 
+.. note::
+
+   The recorded run was made on 2026-12-03 (commit c7c6c6a) and has not been repeated since. The generated
+   bases changed afterwards (decisions D-080 to D-094; total energies of generated bases moved, H\ :sub:`2`\ O by
+   about +22 meV and V by about +100 meV per atom), and the ``PAO.Basis`` block of ``srvo3.fdf`` was rewritten
+   for the stricter parser of D-092 (explicit Sr 5p and V 4p shells instead of ``P`` on the s shells). The
+   Kohn-Sham step 0 alone (``csc_dft_step.py`` without ``--interaction``, laptop, 2026-12-15, commit 190a2a9)
+   now gives a ``t2g`` band width of 2.5471 eV (recorded: 2.5500 eV) and a Fermi level of -4.4550 eV
+   (recorded: -4.9327 eV; the absolute levels moved for every system, by -0.41 eV for the silicon of tutorial 4).
+
 :doc:`Tutorial 10 <10_effective_model>` derived a lattice model of SrVO\ :sub:`3` from a Kohn-Sham calculation:
 three ``t2g`` orbitals, their hopping integrals and their screened interaction. Here the model is solved with
 dynamical mean-field theory (DMFT), and the result is fed back into the Kohn-Sham calculation until both agree.

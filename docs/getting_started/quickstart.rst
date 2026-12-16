@@ -1,8 +1,8 @@
 Quick start
 ===========
 
-The repository ships ready-to-run inputs in ``examples/`` and four PseudoDojo pseudopotentials (H, C, O, Si) in
-``examples/pseudos``.
+The repository ships ready-to-run inputs in ``examples/`` and six PseudoDojo pseudopotentials (H, C, O, Si, Sr, V)
+in ``examples/pseudos``.
 
 The SIESTA way
 --------------
@@ -21,23 +21,34 @@ Run it:
    jsiesta si.fdf --pseudo-dir ../pseudos > si.out
 
 ``jsiesta < si.fdf > si.out`` works too, as with SIESTA, if ``Si.psml`` is in the same directory or in
-``SIESTA_PS_PATH``. The output lists the basis, the SCF iterations and the results:
+``SIESTA_PS_PATH``. The output starts with the provenance of the run and the options in effect, lists the basis,
+the SCF iterations and the results (excerpt):
 
 .. code-block:: text
 
+   jsiesta: k-grid                     : 4 x 4 x 4, 36 k-points (time-reversal pairs folded)
+   jsiesta: mesh                       : 24 x 24 x 24, cutoff 159.61 Ry (requested 150.00 Ry)
+   ...
            iscf     Eharris(eV)        E_KS(eV)     FreeEng(eV)     dDmax    dHmax(eV)    Ef(eV)
-      scf:    1     -229.909946     -229.909344     -229.909344  0.017536    0.040663  -3.678421
+      scf:    1     -229.758758     -229.758510     -229.758510  0.006080    0.028079  -3.383434
       ...
-      scf:    5     -229.909441     -229.909441     -229.909441  0.000001    0.000023  -3.701912
+      scf:    5     -229.758552     -229.758552     -229.758552  0.000000    0.000029  -3.398980
 
    SCF cycle converged after 5 iterations
 
    jsiesta: Final energy (eV):
-   jsiesta:         Total =        -229.909441
+   ...
+   jsiesta:         Total =        -229.758552
    ...
    jsiesta: Atomic forces (eV/Ang):
    jsiesta: Stress tensor (static) (eV/Ang**3):
-   jsiesta: Pressure (static):       2.816424 kBar  = 0.281642 GPa
+   jsiesta: Pressure (static):      -0.997018 kBar  = -0.099702 GPa
+
+   jsiesta: Frontier levels (36 SCF k-points): HOMO -3.7690 eV, LUMO -3.0110 eV, gap 0.7581 eV (indirect)
+   ...
+   jsiesta: Peak resident memory: 526.8 MiB
+
+   Job completed
 
 and the directory now holds ``si.XV``, ``si.DM`` (restart), ``si.FA`` (forces), ``si.EIG`` (eigenvalues),
 ``si.bands`` (band structure, because the input has a ``BandLines`` block) and ``si.json`` (all results, machine

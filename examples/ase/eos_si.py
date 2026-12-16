@@ -53,7 +53,7 @@ atoms = bulk("Si", "diamond", a=5.30)
 atoms.calc = calc
 opt = BFGS(FrechetCellFilter(atoms), logfile=str(OUT / "cell_bfgs.log"))
 # fmax in eV/Ang (for the cell degrees of freedom: virial / number of atoms). 0.01 is reached in a few steps; at
-# fmax 0.002 BFGS cycles between two shears with energies 4e-6 eV apart at these settings, although the stress
+# fmax 0.002 BFGS cycles between two shears with energies 2e-6 eV apart at these settings, although the stress
 # agrees with finite differences of the energy to 4e-6 eV/Ang^3 (see docs/user_guide/ase.rst).
 converged = opt.run(fmax=0.01, steps=20)
 a_relaxed = (4.0 * atoms.get_volume()) ** (1.0 / 3.0)

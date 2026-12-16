@@ -5,6 +5,10 @@ A recorded run (laptop, Intel i7-10510U, 4 cores and 8 threads; SIESTA route 202
 bulk silicon at a basis pressure of 0.05 GPa, is done by [siesta-opt](https://gitlab.com/abotello/Siesta_basis_opt)
 (commit 95d3505) driving SIESTA 5.4.2, and inside jsiesta.
 
+> **Not recomputed since 2026-12-07** (before decisions D-083 to D-094, which moved the energies of generated bases
+> again: H2O about +22 meV, V about +100 meV per atom, Si below a meV per cell). Repeating it needs siesta-opt with
+> SIESTA 5.4.2 for the first route and about half an hour on this laptop for the three jsiesta routes.
+
 ## Settings
 
 Si diamond, 5.47 Å, PBE, `examples/pseudos/Si.psml`, 6x6x6 unshifted k-points, 200 Ry, 25 meV, SCF converged to

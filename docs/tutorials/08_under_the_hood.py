@@ -90,9 +90,9 @@ onsite = (src == dst) & np.all(shifts == 0, axis=1)
 print("overlap of each orbital with itself:", np.round(overlap[onsite][:6], 6))
 
 # %% [markdown]
-# The orbitals are normalised, so these should be 1. They are 1 to about one part in 10⁴: the radial functions
-# are generated on a logarithmic grid and then tabulated on a uniform one, which is where the difference comes
-# from. The generalised eigenproblem uses the overlap as computed, so this is consistent within a calculation.
+# The orbitals are normalised, so these should be 1, and they are to the six digits printed. A visible
+# deviation would point to the radial tables of the integrals (how finely the orbitals are tabulated); the
+# generalised eigenproblem uses the overlap as computed, so the calculation stays consistent either way.
 
 # %% [markdown]
 # ## Stage 4: the self-consistent cycle
@@ -175,8 +175,8 @@ print("largest difference to Results.eigenvalues_ev:", np.abs(mine - theirs).max
 # cycle needs only the minimum number of iterations.
 
 # %%
-write_dm(WORK / "si.DM", pattern, state.dm_out, config.nspin)
-dm0 = read_dm(WORK / "si.DM", pattern, config.nspin)
+write_dm(WORK / "si.DM", pattern, state.dm_out, config.nspin, basis=basis)
+dm0 = read_dm(WORK / "si.DM", pattern, config.nspin, basis=basis)
 history = []
 restarted, _ = run_scf(structure, basis, pattern, two_center, kmesh, config, initial_dm=dm0, callback=history.append)
 print("iterations after restart:", len(history), " first dDmax:", f"{history[0]['d_max']:.1e}")

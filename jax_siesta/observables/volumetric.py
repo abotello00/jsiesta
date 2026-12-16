@@ -353,13 +353,13 @@ def grid_functions(
         elif name == "rho_atoms":
             out[name] = make(name, np.asarray(rho_na)[None], ("total",))
         elif name == "delta_rho":
-            out[name] = make(name, np.asarray(rho_tot - rho_na)[None], ("total",))
+            out[name] = make(name, np.asarray(rho_tot - rho_na)[None], ("total",))  # type: ignore[operator,unused-ignore]
         elif name == "v_hartree":
             out[name] = make(name, np.asarray(v_h)[None], ("total",))
         elif name == "v_na":
             out[name] = make(name, np.asarray(v_na)[None], ("total",))
         elif name == "v_electrostatic":
-            out[name] = make(name, np.asarray(v_na + v_h)[None], ("total",))
+            out[name] = make(name, np.asarray(v_na + v_h)[None], ("total",))  # type: ignore[operator,unused-ignore]
         elif name == "v_total":
             assert rho is not None and v_h is not None
             from jax_siesta.xc.functional import LibxcFFIEvaluator

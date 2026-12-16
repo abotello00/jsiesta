@@ -42,7 +42,7 @@ from jax_siesta.species.pao_generator import (
     charge_confinement_potential,
     generate_species_from_psml,
 )
-from jax_siesta.species.psml import PSMLBasisLoader
+from jax_siesta.species.psml import PSMLBasisLoader, psml_relativistic_content
 
 _L_LETTER = "spdfg"
 
@@ -381,6 +381,7 @@ def build_species(
     energy_shift_ha: float = 0.01 * RY_TO_HARTREE,
     split_norm: float = 0.15,
     ion_path: str | Path | None = None,
+    spin_orbit: bool = False,
 ) -> tuple[SpeciesData, dict[str, Any]]:
     """Build the pseudopotential and basis tables of one species.
 
@@ -389,10 +390,13 @@ def build_species(
         orbitals. With ``ion_path`` the orbitals are those of a SIESTA run (same basis in both codes, the route
         used for the parity tests); otherwise they are generated from the pseudopotential by jsiesta's own atomic
         solver, which follows SIESTA's recipe (energy shift, split norm, perturbative polarisation) but is a
-        separate implementation: radii and energies are close to SIESTA's, not identical.
+        separate implementation: radii and energies are close to SIESTA's, not identical. A spin-orbit run needs
+        the ``j``-dependent (``lj``) projectors of a fully relativistic file, every other run a set without ``j``
+        dependence; ``spin_orbit`` chooses, whatever the order of the sets in the file.
 
     Algorithm:
-        ``PSMLBasisLoader.load_species`` with an ``.ion.xml`` file, else ``generate_species_from_psml``.
+        ``PSMLBasisLoader.load_species`` with an ``.ion.xml`` file (``prefer_lj_projectors=spin_orbit``), else
+        ``generate_species_from_psml`` (``spin_orbit``).
 
     Parameters:
         label: Species label (also the key of the species in the calculation).
@@ -402,10 +406,13 @@ def build_species(
         energy_shift_ha: ``PAO.EnergyShift`` in Hartree (0.01 Ry, the default of SIESTA 5).
         split_norm: ``PAO.SplitNorm``.
         ion_path: SIESTA ``<Label>.ion.xml`` file with the basis to use instead of generating one.
+        spin_orbit: Build the species for a spin-orbit run (``nspin`` 8).
 
     Returns:
-        ``(species, info)``: ``info`` has ``"source"`` (``"generated"`` or the ion file) and, for a generated
-        basis, the generator's ``"shells"`` (radii and confined eigenvalues).
+        ``(species, info)``: ``info`` has ``"source"`` (``"generated"`` or the ion file), for a generated
+        basis the generator's ``"shells"`` (radii and confined eigenvalues), ``"spin_orbit"`` (the argument),
+        ``"relativistic"`` (``psml_relativistic_content`` of the file) and ``"build"`` (the arguments, so that
+        ``Calculation.with_config`` can rebuild the species for another spin mode).
 
     Invariants:
         - ``species.symbol == label``.
@@ -416,12 +423,23 @@ def build_species(
     SIESTA Mapping:
         ``atom.F`` (generation) or ``read_ion`` (``User.Basis``).
     """
+    common: dict[str, Any] = {
+        "spin_orbit": bool(spin_orbit),
+        "relativistic": psml_relativistic_content(psml_path),
+        "build": {
+            "label": label, "psml_path": psml_path, "basis": basis, "xc": xc, "energy_shift_ha": energy_shift_ha,
+            "split_norm": split_norm, "ion_path": ion_path,
+        },
+    }
     if ion_path is not None:
-        species = PSMLBasisLoader().load_species(label, str(psml_path), ion_path=str(ion_path))
-        return replace(species, symbol=label), {"source": str(ion_path)}
+        species = PSMLBasisLoader().load_species(
+            label, str(psml_path), ion_path=str(ion_path), prefer_lj_projectors=bool(spin_orbit)
+        )
+        return replace(species, symbol=label), {"source": str(ion_path), **common}
     try:
         species, diag = generate_species_from_psml(
-            psml_path, basis, xc=atomic_xc_name(xc), energy_shift_ha=energy_shift_ha, split_norm=split_norm
+            psml_path, basis, xc=atomic_xc_name(xc), energy_shift_ha=energy_shift_ha, split_norm=split_norm,
+            spin_orbit=bool(spin_orbit),
         )
     except ValueError as exc:
         if isinstance(basis, SpeciesBasisSpec) and not isinstance(exc, InputError):
@@ -438,21 +456,166 @@ def build_species(
                 f"PAO.Basis, species {label}: the occupied valence shell(s) {', '.join(missing)} of the "
                 "pseudopotential are not in the block (SIESTA stops too: 'Missing occupied shell in PAO.Basis')."
             )
-    return replace(species, symbol=label), {"source": "generated", "shells": diag["shells"]}
+    return replace(species, symbol=label), {
+        "source": "generated", "shells": diag["shells"], "projector_set": diag["projector_set"], **common,
+    }
 
 
-def describe_species(species: SpeciesData) -> list[str]:
+SPIN_ORBIT_PREFIX = "spin-orbit projectors: "
+
+
+def projector_summary(species: SpeciesData, nspin: int) -> str:
+    """One phrase saying which Kleinman-Bylander projectors a species uses in a run with ``nspin``.
+
+    Theory:
+        Spin-orbit coupling comes only from ``j``-dependent (``lj``) projectors; a species without them has no
+        spin-orbit coupling even in an ``nspin`` 8 run, and ``lj`` projectors in a run without spin-orbit are
+        averaged over ``j`` (weights :math:`(2j+1)/(2(2l+1))`).
+
+    Algorithm:
+        Looks at ``species.kb_j2``.
+
+    Parameters:
+        species: Species tables.
+        nspin: Spin mode of the run.
+
+    Returns:
+        Text such as ``"j-dependent (lj), spin-orbit coupling included"``.
+
+    Invariants:
+        Says ``NO spin-orbit coupling`` for an ``nspin`` 8 run exactly when the species has no ``j``-dependent
+        projector.
+
+    SIESTA Mapping:
+        The ``Using lj projectors in PSML file`` / ``Using scalar-relativistic projectors`` lines of ``atom.F``.
+    """
+    has_j = any(int(j2) > 0 for j2 in species.kb_j2)
+    if nspin == 8:
+        return (
+            "j-dependent (lj), spin-orbit coupling included" if has_j
+            else "without j dependence: NO spin-orbit coupling for this species"
+        )  # fmt: skip
+    return "j-dependent (lj), averaged over j (no spin-orbit in this run)" if has_j else "without j dependence"
+
+
+def spin_orbit_messages(
+    species: dict[str, SpeciesData], nspin: int, basis_info: dict[str, dict[str, Any]] | None = None
+) -> list[str]:
+    """Check that the projectors of the species can honour the spin mode; warnings for what is honoured partly.
+
+    Theory:
+        Off-site spin-orbit coupling (SIESTA's default ``Spin spin-orbit``, the only one jsiesta has) is the
+        ``j`` dependence of the Kleinman-Bylander projectors. Without any ``j``-dependent projector an ``nspin``
+        8 run would be a non-collinear run under another name. A scalar-relativistic file among fully
+        relativistic ones gives that species no spin-orbit coupling, which is acceptable for light elements.
+
+    Algorithm:
+        For ``nspin`` 8: a species without ``j``-dependent projectors is an error when its file is fully
+        relativistic (it has spin-orbit information jsiesta does not use: no ``lj`` projectors, or a species built
+        for another spin mode) and a warning when the file is scalar-relativistic; no species with ``j``-dependent
+        projectors at all is an error that names the files. Without spin-orbit, a species with ``lj`` projectors
+        (averaged over ``j``) gives a warning saying where SIESTA differs.
+
+    Parameters:
+        species: Species of the calculation by label.
+        nspin: Spin mode.
+        basis_info: ``Calculation.info["basis"]`` (``build_species`` records ``"relativistic"``,
+            ``"spin_orbit"`` and ``"pseudopotential"``); species without an entry are judged by their tables.
+
+    Returns:
+        Warning lines, each starting with ``SPIN_ORBIT_PREFIX``.
+
+    Invariants:
+        Raises ``InputError`` when an ``nspin`` 8 run cannot have spin-orbit coupling for a species whose file
+        provides it, or for any species.
+
+    SIESTA Mapping:
+        SIESTA (``get_psml_kbprojs`` in ``atom.F``) stops with ``The PSML file does not contain lj projs`` for any
+        species without ``lj`` projectors in an off-site spin-orbit run, scalar-relativistic files included (when
+        it builds the projectors from semilocal potentials instead, a scalar-relativistic file gives ``lj``
+        projectors without splitting, i.e. no spin-orbit coupling for that species). Without spin-orbit it stops
+        for a file with only ``lj`` projectors (``generation of scalar-relativistic part is not available
+        yet``); jsiesta averages them over ``j``.
+    """
+    info = basis_info or {}
+
+    def where(lbl: str) -> str:
+        path = info.get(lbl, {}).get("pseudopotential") or info.get(lbl, {}).get("build", {}).get("psml_path")
+        return f"{lbl} ({path})" if path else lbl
+
+    with_j = [lbl for lbl, sp in species.items() if any(int(j2) > 0 for j2 in sp.kb_j2)]
+    messages: list[str] = []
+    if nspin == 8:
+        errors: list[str] = []
+        scalar_only: list[str] = []
+        for lbl in (lbl for lbl in species if lbl not in with_j):
+            rel = info.get(lbl, {}).get("relativistic") or {}
+            if rel.get("has_lj_projectors"):
+                errors.append(
+                    f"{where(lbl)}: the file has lj projectors but the species was built for a run without "
+                    "spin-orbit; build the calculation with nspin=8 (Spin spin-orbit)"
+                )
+            elif rel.get("fully_relativistic"):
+                errors.append(
+                    f"{where(lbl)}: the file is fully relativistic but has no lj projectors (projector sets: "
+                    f"{', '.join(rel.get('projector_sets', ())) or 'none'}); jsiesta takes spin-orbit coupling only "
+                    "from lj projectors, it does not build them from semilocal potentials or from a spin_orbit set"
+                )
+            else:
+                scalar_only.append(lbl)
+        if errors:
+            raise InputError("Spin spin-orbit cannot be honoured:\n  " + "\n  ".join(errors))
+        if not with_j:
+            raise InputError(
+                "Spin spin-orbit cannot be honoured: no species has j-dependent (lj) projectors, so the run would be "
+                "a non-collinear one without spin-orbit coupling. Use fully relativistic PSML files with lj "
+                "projectors (e.g. PseudoDojo nc-fr) for " + ", ".join(where(lbl) for lbl in species) + "."
+            )
+        for lbl in scalar_only:
+            messages.append(
+                f"{SPIN_ORBIT_PREFIX}{where(lbl)} has no j-dependent projectors (scalar-relativistic file): it "
+                "enters without spin-orbit coupling, a fair approximation for light elements only. SIESTA 5.4.2 "
+                "stops here (it needs lj projectors for every species); use a fully relativistic file to include it."
+            )
+    else:
+        for lbl in with_j:
+            rel = info.get(lbl, {}).get("relativistic") or {}
+            scalar_sets = [s for s in rel.get("projector_sets", ()) if s not in ("lj", "spin_orbit", "spin_difference")]
+            if info.get(lbl, {}).get("source") not in (None, "generated"):
+                messages.append(
+                    f"{SPIN_ORBIT_PREFIX}{where(lbl)}: the .ion.xml file holds lj projectors (written by a spin-orbit "
+                    "run); without spin-orbit they are averaged over j with weights (2j+1)/(2(2l+1))"
+                )
+            elif scalar_sets:
+                messages.append(
+                    f"{SPIN_ORBIT_PREFIX}{where(lbl)} was built for spin-orbit: its lj projectors are averaged over j "
+                    f"instead of using the file's {scalar_sets[0]} set as SIESTA does; rebuild the species for this "
+                    "spin mode"
+                )
+            else:
+                messages.append(
+                    f"{SPIN_ORBIT_PREFIX}{where(lbl)}: the file has only j-dependent (lj) projectors; without "
+                    "spin-orbit they are averaged over j with weights (2j+1)/(2(2l+1)) (the spin-independent part of "
+                    "the fully relativistic operator). SIESTA 5.4.2 stops for such a file without Spin spin-orbit."
+                )
+    return messages
+
+
+def describe_species(species: SpeciesData, nspin: int | None = None) -> list[str]:
     """Text lines describing the basis and projectors of a species (label, charge, shells with cut-off radii).
 
     Theory:
         The quality of a numerical-orbital calculation is set by the number of radial functions per angular
-        momentum and by their cut-off radii, so a run should show them.
+        momentum and by their cut-off radii, so a run should show them; whether spin-orbit coupling is in the
+        projectors too.
 
     Algorithm:
-        Formats ``pao_n``, ``pao_l``, ``pao_zeta`` and ``pao_rcut`` and counts the projectors per ``l``.
+        Formats ``pao_n``, ``pao_l``, ``pao_zeta`` and ``pao_rcut``, counts the projectors per ``l`` and, with
+        ``nspin``, adds ``projector_summary``.
 
     Parameters:
         species: Species tables.
+        nspin: Spin mode of the run; ``None`` leaves the projector kind out.
 
     Returns:
         Lines without trailing newlines.
@@ -475,13 +638,18 @@ def describe_species(species: SpeciesData) -> list[str]:
         lines.append(f"      n={n_q} {_L_LETTER[l_q]}  zeta {zeta}   rc = {rc:8.4f} Bohr")
     kb = ", ".join(f"{species.kb_l.count(l_q)} {_L_LETTER[l_q]}" for l_q in sorted(set(species.kb_l)))
     lines.append(f"      Kleinman-Bylander projectors: {kb}")
+    if nspin is not None:
+        lines.append(f"      projectors: {projector_summary(species, nspin)}")
     return lines
 
 
 __all__ = [
+    "SPIN_ORBIT_PREFIX",
     "atomic_xc_name",
     "build_species",
     "describe_species",
     "find_pseudopotential",
     "parse_pao_basis_block",
+    "projector_summary",
+    "spin_orbit_messages",
 ]

@@ -28,6 +28,14 @@ They can come from a SIESTA input file or from Python objects; both routes build
      - Vacuum directions, dipole moments, the slab dipole correction, external fields, charged cells
    * - :doc:`pseudos_and_basis`
      - Pseudopotential files, basis sizes, ``PAO.Basis``, using SIESTA's basis, optimisation
+   * - :doc:`spin`
+     - Collinear and non-collinear magnetism, spin-orbit coupling, starting moments, magnetic symmetry
+   * - :doc:`hybrid_functionals`
+     - HSE06, PBE0 and B3LYP: input, the four-centre and local RI methods, cost and accuracy settings
+   * - :doc:`effective_models`
+     - Down-folded models: Wannier orbitals, the screened interaction, files for TRIQS, the DFT+DMFT cycle
+   * - :doc:`basis_optimisation`
+     - Optimising a basis by its enthalpy: objectives, methods, stopping, cost, assessment
    * - :doc:`restart_files`
      - Exchanging ``.XV``, ``.DM`` and ``.nc`` files with SIESTA
    * - :doc:`performance`
@@ -50,6 +58,10 @@ Angstrom; the internal objects of the :doc:`../api/index` use Hartree atomic uni
    ase
    slabs_molecules_charged
    pseudos_and_basis
+   spin
+   hybrid_functionals
+   effective_models
+   basis_optimisation
    restart_files
    performance
    siesta_differences

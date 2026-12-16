@@ -15,6 +15,7 @@ from jax_siesta.io.fdf import load_case_json
 from jax_siesta.observables.forces import StaticObservableEvaluator
 from jax_siesta.scf.driver import build_monkhorst_pack_mesh, run_scf
 from jax_siesta.species.psml import PSMLBasisLoader, build_sparse_pattern
+from device_equality import assert_bitwise_on_cpu
 
 jax.config.update("jax_enable_x64", True)
 ROOT = Path(__file__).resolve().parent
@@ -46,5 +47,9 @@ def test_timings_out_reports_every_stage_and_leaves_forces_unchanged(xc: str) ->
     assert set(STAGES) <= set(stages)
     assert all(v >= 0.0 for v in stages.values())
     assert stages["total"] >= max(v for k, v in stages.items() if k != "total")
+    # Bitwise on the CPU. On the GPU (CUDA mesh kernels sum with atomics) the forces of the two evaluations differed by
+    # 3.8e-15, 3.1e-15, 4.0e-15 and 1.0e-15 Ha/Bohr in four failing A100 runs (reports/perf/job30625541); stress and
+    # energy come after the forces and were never reached. 1e-12 (atomic units) is ~250 times the largest.
     for field in ("forces_ha_per_bohr", "stress_ha_per_bohr3", "total_energy_ha"):
-        np.testing.assert_array_equal(np.asarray(getattr(plain, field)), np.asarray(getattr(timed, field)))
+        assert_bitwise_on_cpu(np.asarray(getattr(plain, field)), np.asarray(getattr(timed, field)), gpu_atol=1e-12,
+                              err_msg=field)  # fmt: skip

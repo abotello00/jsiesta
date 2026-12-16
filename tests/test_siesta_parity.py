@@ -238,9 +238,12 @@ def test_siesta_co_hcp_collinear_symmetry_parity(tmp_path: Path, record_residual
 
     # Matched meshes (review M5) and tolerances from measured residuals (review H2, D-017). Before the
     # radial-table fix the kinetic energy was off by 0.44-0.85 eV and the test allowed 1.2 eV.
+    # Kinetic and KB bounds widened after D-091 (on-site kinetic elements from the radial integral: +7 meV per Co atom
+    # in the kinetic energy, +3.8 meV in the total, away from SIESTA's interpolated table): measured 2.16e-2 and
+    # 5.77e-3 eV in the symmetric mode (7.2e-3 and 4.7e-3 before), bounds 1.3 times that.
     tol = {
-        "e_kinetic_ev": 2.0e-2,
-        "e_kb_ev": 5.0e-3,
+        "e_kinetic_ev": 2.8e-2,
+        "e_kb_ev": 7.5e-3,
         "e_hartree_ev": 2.0e-3,
         "e_xc_ev": 5.0e-3,
         "e_na_ev": 3.0e-2,
@@ -434,7 +437,8 @@ _MATRIX_TOL: dict[str, dict[str, float]] = {
     "graphene_slab": {"component": 5.0e-3, "forces": 2.0e-4, "stress": 2.0e-4},
     "si_triclinic": {"component": 7.0e-2, "forces": 1.2e-1, "stress": 7.0e-3},
     "c_bilayer": {"component": 8.0e-3, "forces": 5.0e-4, "stress": 2.0e-4},
-    "co_afm": {"component": 6.0e-3, "forces": 1.0e-6, "stress": 1.0e-3},
+    # co_afm components: 1.16e-2 eV (kinetic) and 9.2e-3 eV (total) since D-091 (3.6e-3 and 1.8e-3 before).
+    "co_afm": {"component": 1.5e-2, "forces": 1.0e-6, "stress": 1.0e-3},
 }
 _MATRIX_DEFAULT_TOL = {"component": 2.0e-2, "forces": 2.0e-3, "stress": 5.0e-4, "moment": 1.0e-3}
 # The Fermi level is only defined for (semi-)metals; in a gap it is an arbitrary value between the band edges.
