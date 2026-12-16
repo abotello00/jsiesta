@@ -13,8 +13,6 @@ import xml.etree.ElementTree as ET
 import jax
 import jax.numpy as jnp
 import pytest
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
 
 from jax_siesta.core import (
     BasisAndPseudos,
@@ -390,6 +388,10 @@ def test_knowledge_graph_links_legacy_siesta_routines(tmp_path: Path) -> None:
 
 
 def test_kg_mcp_stdio_session(tmp_path: Path) -> None:
+    pytest.importorskip("mcp")  # optional: only this test needs it (absent in the CI job that installs the package)
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
     # Build a fresh graph in tmp_path: the test must not depend on whether someone remembered to
     # republish kg/current after editing handoff notes, and must not write into the source tree.
     db = build_kg(REPO_ROOT, out_dir=tmp_path / "kg")
